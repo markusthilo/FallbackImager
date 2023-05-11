@@ -57,7 +57,7 @@ class WindowsImage:
 			self.outdir = ExtPath.mkdir(outdir)
 			self.image_path = ExtPath.child(f'{self.filename}.wim', parent=self.outdir)
 		self.description = description
-		self.log = Logger(self.filename, outdir=self.outdir)
+		self.log = Logger(self.filename, outdir=self.outdir, head='windowsimager.WindowsImage')
 
 	def create(self):
 		'''Create image'''
