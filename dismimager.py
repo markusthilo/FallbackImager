@@ -30,14 +30,13 @@ class DismImage:
 		):
 		'''Definitihons'''
 		self.root_path = Path(root)
+		self.filename = TimeStamp.now_or(filename)
+		self.outdir = ExtPath.mkdir(outdir)
 		if imagepath:
 			self.image_path = Path(imagepath)
-			self.filename = self.image_path.stem
-			self.outdir = self.image_path.parent
 		else:
-			self.filename = TimeStamp.now_or(filename)
-			self.outdir = ExtPath.mkdir(outdir)
 			self.image_path = ExtPath.child(f'{self.filename}.wim', parent=self.outdir)
+		self.name = name
 		self.description = description
 		if compress in ['max', 'fast', 'none']:
 			self.compress = compress
@@ -51,6 +50,7 @@ class DismImage:
 	def create(self):
 		'''Create image'''
 		proc = CaptureImage(self.image_path, self.root_path,
+			name = self.name,
 			description = self.description,		
 			compress = self.compress,
 			echo = self.echo
@@ -65,7 +65,7 @@ class DismImage:
 
 	def verify(self):
 		'''Compare content if image to source'''
-		self.log.info('Image hashes', FileHashes(self.image_path), echo=True)
+		self.log.info(f'\n\n--- Image hashes ---\n{FileHashes(self.image_path)}\n', echo=True)
 		source = {str(path.relative_to(self.root_path)).strip("/\\")
 			for path in ExtPath.walk(self.root_path)}
 		image = set()
@@ -84,9 +84,11 @@ class DismImage:
 		if diff:
 			with self.dropped_path.open(mode='w') as dropped_fh:
 				dropped_fh.write('\n'.join(sorted(diff)))
-			self.log.warning(f'{len(diff)} differences in source and image: {self.dropped_path}')
+			self.log.warning(
+				f'{len(diff)} differences between source and image, see: {self.dropped_path.name}'
+			)
 		else:
-			self.log.info(f'Image content = {self.root_path}', echo=True)
+			self.log.info(f'Image contains all items', echo=True)
 		self.log.close()
 
 class DismImageCli(ArgumentParser):
