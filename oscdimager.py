@@ -3,12 +3,12 @@
 
 __app_name__ = 'OscdImager'
 __author__ = 'Markus Thilo'
-__version__ = '0.0.8_2023-06-13'
+__version__ = '0.0.9_2023-06-21'
 __license__ = 'GPL-3'
 __email__ = 'markus.thilo@gmail.com'
 __status__ = 'Testing'
 __description__ = '''
-Create ISO image using MS OSCDIMG
+Create ISO image from a file structure using MS OSCDIMG
 '''
 
 from pathlib import Path
@@ -24,6 +24,7 @@ from lib.guielements import ExpandedFrame, SourceDirSelector, GridLabel, Filenam
 from lib.guielements import GridSeparator, DirSelector, StringSelector, FileSelector, GridButton
 from isoverify import IsoVerify
 
+__oscdimg_exe_path__ = None
 __oscdimg_exe_name__ = 'oscdimg.exe'
 for __oscdimg_exe_path__ in (
 		Path.cwd()/__oscdimg_exe_name__,
@@ -38,8 +39,6 @@ for __oscdimg_exe_path__ in (
 	):
 	if __oscdimg_exe_path__.is_file():
 		break
-else:
-	__oscdimg_exe_path__ = None
 
 class Oscdimg:
 	'''OSCDIMG via subprocess (oscdimg.exe -h -m -l$label -u2 $source $image)'''
@@ -70,22 +69,17 @@ class Oscdimg:
 		if log:
 			self.log = log
 		else:
-			self.log = Logger(self.filename, outdir=self.outdir, head='oscdimg.Oscdimg', echo=echo)
+			self.log = Logger(self.filename, outdir=self.outdir, head='oscdimager.Oscdimg', echo=echo)
 		if exe:
 			self.exe_path = exe
 		else:
 			if __oscdimg_exe_path__:
 				self.exe_path = __oscdimg_exe_path__
 			else:
-				self.log.error('Path to oscdimg.exe is not given and cannot be found')
+				self.log.error(f'Path to {__oscdimg_exe_name__} is not given and cannot be found')
 		self.cmd_str = f'{self.exe_path} {self.args_str}'
 		self.startupinfo = STARTUPINFO()
 		self.startupinfo.dwFlags |= STARTF_USESHOWWINDOW
-		self.echo = echo
-		if log:
-			selg.log = log
-		else:
-			self.log = Logger(self.filename, outdir=self.outdir, head='oscdimg.Oscdimg', echo=echo)
 
 	def create_iso(self):
 		'''Create image'''
@@ -208,7 +202,7 @@ class OscdimgGui:
 			)
 			return
 		cmd = self.root.settings.section.lower()
-		if oscdimg_exe and oscdimg_exe != __oscdimg_exe_path__:
+		if oscdimg_exe and Path(oscdimg_exe) != __oscdimg_exe_path__:
 			cmd += f' --exe "{oscdimg_exe}"'
 		cmd += f' --{self.root.OUTDIR.lower()} "{outdir}"'
 		cmd += f' --{self.root.FILENAME.lower()} "{filename}"'
