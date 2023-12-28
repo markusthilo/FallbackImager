@@ -3,7 +3,7 @@
 
 __app_name__ = 'WipeR'
 __author__ = 'Markus Thilo'
-__version__ = '0.3.0_2023-12-20'
+__version__ = '0.3.0_2023-12-28'
 __license__ = 'GPL-3'
 __email__ = 'markus.thilo@gmail.com'
 __status__ = 'Testing'
@@ -18,16 +18,9 @@ Be aware that this module is extremely dangerous as it is designed to erase data
 '''
 
 from sys import executable as __executable__
-from time import sleep
 from subprocess import Popen, PIPE
 from pathlib import Path
-from functools import partial
 from argparse import ArgumentParser
-from tkinter import StringVar
-from tkinter.ttk import Frame, Radiobutton, Button, Checkbutton
-from tkinter.messagebox import askyesno, showerror
-from tkinter.filedialog import askopenfilenames
-from tkinter.scrolledtext import ScrolledText
 from lib.timestamp import TimeStamp
 from lib.extpath import ExtPath
 from lib.logger import Logger
@@ -132,7 +125,7 @@ class WipeR:
 				else:
 					self.log.info(msg, echo=True)
 			if stderr := proc.stderr.read():
-				self.log.error(f'zd-win.exe terminated with: {stderr}')
+				self.log.error(f'zd terminated with: {stderr}')
 
 	def mkfs(self, target,
 			fs = 'ntfs',
