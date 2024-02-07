@@ -3,7 +3,7 @@
 
 __app_name__ = 'EwfVerify'
 __author__ = 'Markus Thilo'
-__version__ = '0.3.1_2024-02-01'
+__version__ = '0.4.0_2024-02-07'
 __license__ = 'GPL-3'
 __email__ = 'markus.thilo@gmail.com'
 __status__ = 'Testing'
@@ -14,9 +14,10 @@ Wrapper for ewfverify.
 from sys import executable as __executable__
 from pathlib import Path
 from argparse import ArgumentParser
-from lib.extpath import ExtPath, FilesPercent
+from lib.extpath import ExtPath
 from lib.openproc import OpenProc
 from lib.timestamp import TimeStamp
+from lib.linutils import LinUtils
 from lib.logger import Logger
 
 __executable__ = Path(__executable__)
@@ -31,16 +32,9 @@ class EwfVerify:
 
 	def __init__(self):
 		'''Check if ewfverify are present'''
-		for self.ewfverify_path in (
-			Path('/usr/bin/ewfverify'),
-			Path('/usr/local/bin/ewfverify'),
-			__parent_path__/'bin/ewfverify',
-			__parent_path__/'ewfverify'
-		):
-			if self.ewfverify_path.is_file():
-				break
-		if not self.ewfverify_path.is_file():
-			raise RuntimeError('Unable to use ewfverify from ewf-tools')
+		self.ewfverify_path = LinUtils.find_bin('ewfverify', __parent_path__)
+		if not self.ewfverify_path:
+			raise RuntimeError('Unable to find ewfverify from libewf')
 
 	def check(self, image, outdir=None, filename=None, echo=print, log=None):
 		'''Verify image'''
