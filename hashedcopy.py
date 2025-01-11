@@ -3,7 +3,7 @@
 
 __app_name__ = 'HashedCopy'
 __author__ = 'Markus Thilo'
-__version__ = '0.5.3_2025-01-10'
+__version__ = '0.5.3_2025-01-11'
 __license__ = 'GPL-3'
 __email__ = 'markus.thilo@gmail.com'
 __status__ = 'Testing'
@@ -12,6 +12,7 @@ Safe copy with log and hashes.
 '''
 
 from pathlib import Path
+from threading import Thread
 from argparse import ArgumentParser
 from lib.pathutils import PathUtils, Progressor
 from lib.timestamp import TimeStamp
