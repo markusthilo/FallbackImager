@@ -8,7 +8,7 @@
 /* blockdev --setro */
 
 /* Version */
-const char *VERSION = "0.0.1_2025-06-30";
+const char *VERSION = "0.0.1_2026-02-23";
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,7 +16,7 @@ const char *VERSION = "0.0.1_2025-06-30";
 #include <unistd.h>
 
 const int STRLEN = 256;		// device names cannot be larger (e.g. nvme0n1p1  
-const int LISTLEN = 256;	// if you have morer blockdevices, there will be a problem
+const int LISTLEN = 256;	// if you have more blockdevices, there will be a problem
 const char *DISKSTATS = "/proc/diskstats";	// here are the blockdevices listed
 const int SKIP = 13;	// number of chars to skip to get device name 
 const char *SETRO = "blockdev --setro /dev/";	// execute this to set read-only
@@ -43,7 +43,7 @@ void help(const int r) {
 	printf("Author: Markus Thilo\n");
 	printf("License: GPL-3\n");
 	printf("This CLI tool is part of the FallbackImager project:\n");
-	printf("https://github.com/markusthilo/FallbackImager\n\n");
+	printf("https://codeberg.org/markusthilo/FallbackImager\n\n");
 	exit(r);
 }
 
