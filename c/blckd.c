@@ -8,7 +8,7 @@
 /* blockdev --setro */
 
 /* Version */
-const char *VERSION = "0.0.1_2026-02-23";
+const char *VERSION = "0.0.1_2026-02-24";
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,26 +24,36 @@ const int SLEEP = 10000;	// microseconds to wait before next check
 
 /* Print help text */
 void help(const int r) {
-	printf(" _     _      _       _\n");
-	printf("| |__ | | ___| | ____| |\n");
-	printf("| '_ \\| |/ __| |/ / _` |\n");
-	printf("| |_) | | (__|   < (_| |\n");
-	printf("|_.__/|_|\\___|_|\\_\\__,_|\n\n");
-	printf("v%s\n\n", VERSION);
-	printf("Endless loop to check for new block devices and set to read only\n\n");
-	printf("Usage:\n");
-	printf("blckd [OPTION]\n\n");
-	printf("OPTION:\n");
-	printf("    -h / --help  : print this help\n");
-	printf("    -r / --setro : set new block devices to read only\n\n");
-	printf("Default: print new devices to stdout, do not set to read only\n\n");
-	printf("Disclaimer:\n");
-	printf("The author is not responsible for any loss of data.\n");
-	printf("Obviously, this tool is dangerous as it is designed to erase data.\n\n");
-	printf("Author: Markus Thilo\n");
-	printf("License: GPL-3\n");
-	printf("This CLI tool is part of the FallbackImager project:\n");
-	printf("https://codeberg.org/markusthilo/FallbackImager\n\n");
+	printf(
+		" _     _      _       _\n"
+		"| |__ | | ___| | ____| |\n"
+		"| '_ \\| |/ __| |/ / _` |\n"
+		"| |_) | | (__|   < (_| |\n"
+		"|_.__/|_|\\___|_|\\_\\__,_|\n"
+		"\n"
+		"v%s\n"
+		"\n"
+		"Endless loop to check for new block devices and set to read only\n"
+		"\n"
+		"Usage:\n"
+		"blckd [OPTION]\n"
+		"\n"
+		"OPTION:\n"
+		"    -h / --help  : print this help\n"
+		"    -r / --setro : set new block devices to read only\n"
+		"\n"
+		"Default: print new devices to stdout, do not set to read only\n"
+		"\n"
+		"Disclaimer:\n"
+		"The author is not responsible for any loss of data.\n"
+		"Obviously, this tool is dangerous as it is designed to erase data.\n"
+		"\n"
+		"Author: Markus Thilo\n"
+		"License: GPL-3\n"
+		"This CLI tool is part of the FallbackImager project:\n"
+		"https://codeberg.org/markusthilo/FallbackImager\n"
+		"\n", VERSION
+	);
 	exit(r);
 }
 
