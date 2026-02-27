@@ -1,30 +1,25 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
-from os import getuid, getenv
+from subprocess import Popen, PIPE, STDOUT, run
+from os import getuid, getenv, getpid
+from time import time
+from hashlib import md5
+from base64 import b32encode
 from pathlib import Path
 from os import access, R_OK
-from subprocess import Popen, PIPE, STDOUT, run
-from threading import Thread
 from json import loads
-from re import findall
-from time import strftime
-from hashlib import md5
+from shlex import join as cmd_join, quote
 from getpass import getpass
-import shlex
+from threading import Thread
 
 class PipedPopen(Popen):
 	'''Popen using PIPE for stdin, stdout and stderr'''
 
 	def __init__(self, cmd, repr=None, start_new_session=False):
 		'''Generate string from list'''
+		self._repr = repr if repr else join_cmd(cmd)
 		super().__init__(cmd, stdin=PIPE, stdout=PIPE, stderr=PIPE, text=True, start_new_session=start_new_session)
-		if repr:
-			self._repr = repr
-		else:
-			self._repr = cmd[0]
-			for arg in cmd[1:]:
-				self._repr += f' {arg}' if arg.isdigit() or arg.startswith('-') else f' "{arg}"'
 
 	def __repr__(self):
 		'''String representation'''
@@ -65,6 +60,12 @@ class CoreUtils:
 		'''Find process id to given program name'''
 		ret = run(['ps', '-C', name, '-o', 'pid='], capture_output=True, text=True)
 		return tuple(int(line.strip()) for line in ret.stdout.split('\n') if line)
+
+	@staticmethod
+	def gen_uniq(len=None):
+		'''Generate unique string from md5 of time * pid'''
+		string = b32encode(md5(str(time()*getpid()).encode()).digest()).decode().rstrip('=')
+		return string[:len] if len else string
 
 	@staticmethod
 	def get_blockdevs(no_zram=False, no_loop=False):
@@ -165,6 +166,15 @@ class CoreUtils:
 			return
 
 	@staticmethod
+	def get_label(dev):
+		'''Return label of given device = partition'''
+		try:
+			return loads(run(['lsblk', '--json', '-o', 'LABEL', f'{dev}'],
+				capture_output=True, text=True).stdout)['blockdevices'][0]['label']
+		except IndexError:
+			return
+
+	@staticmethod
 	def dev_is_type(dev, tp):
 		'''Use lsblk with JSON output to check if device is of given type'''
 		try:
@@ -219,41 +229,32 @@ class CoreUtils:
 	def _gen_cmd(self, cmd):
 		'''Build a command to run as subprocess from args'''
 		new_cmd = list()
-		cmd_str = ''
-		if len(cmd) > 0:
-			if self._sudo:
-				new_cmd.extend(['sudo', '-n'])
-				if not self._no_pw_sudo and self._password:
-					new_cmd.extend(['-S', '-k'])
-			new_cmd.append(cmd[0])
-			cmd_str = f'{cmd[0]}'
-			for arg in cmd[1:]:
-				arg_str = f'{arg}'
-				new_cmd.append(arg_str)
-				cmd_str += f' {arg_str}' if isinstance(arg, int) or arg_str.startswith('-') else f' "{arg_str}"'
-		return new_cmd, cmd_str
+		if self._sudo:
+			new_cmd.extend(['sudo', '-n'])
+			if not self._no_pw_sudo and self._password:
+				new_cmd.extend(['-S', '-k'])
+		new_cmd.extend(cmd)
+		return new_cmd
 
 	def popen(self, cmd, start_new_session=False):
 		'''Launch process'''
-		cmd, cmd_str = self._gen_cmd(cmd)
+		proc = PipedPopen(self._gen_cmd(cmd), repr=join_cmd(cmd), start_new_session=start_new_session)
 		if self._password:
-			proc = PipedPopen(cmd, repr=cmd_str, start_new_session=start_new_session)
 			proc.stdin.write(password)
-			return proc
-		return PipedPopen(cmd, repr=cmd_str, start_new_session=start_new_session)
+		return proc
 
 	def run(self, cmd):
 		'''Run command using sudo if password was given'''
-		cmd, cmd_str = self._gen_cmd(cmd)
+		cmd = self._gen_cmd(cmd)
 		if self._password:
 			ret = run(cmd, input=self.password, capture_output=True, text=True)
 		else:
 			ret = run(cmd, capture_output=True, text=True)
-		return ret.stdout, ret.stderr, cmd_str
+		return ret.stdout, ret.stderr
 
 	def sudo_works(self):
 		'''Return True if given sudo password is correct'''
-		stdout, stderr, cmd_str = self.run(['whoami'])
+		stdout, stderr = self.run(['whoami'])
 		return stderr == ''
 
 	def set_password(self, password):
@@ -266,79 +267,65 @@ class CoreUtils:
 		print(message)
 		self.set_password(getpass())
 
-	def thread(self, cmd, event):
-		'''Run command in thread'''
-		def _stdout(proc, event):
-			for line in proc.stdout:
-				event(line.strip())
-		proc = self.popen(cmd)
-		thread = Thread(target=_stdout, args=(proc, event))
-		thread.start()
-		return thread, proc
-
-	def diskdetails(self, dev):
-		'''Use lsblk with JSON output to get enhanced infos about block devoce'''
-		details = dict()
-		stdout, stderr, cmd_str = self.run(['lsblk', '--json', '-O', '-b', f'{dev}'])
-		if stderr:
-			details
-		try:
-			for key, value in loads(stdout)['blockdevices'][0].items():
-				try:
-					details[key] = int(value)
-				except:
-					pass
-				try:
-					details[key] = value.strip()
-				except:
-					pass
-				try:
-					details[key] = value
-				except:
-					details[key] = ''
-		except IndexError:
-			pass
-		return details
-
-	def get_file_size(self, path):
-		'''Return file size in bytes as int'''
-		stdout, stderr, cmd_str = self.run(['stat', '-c', '%s', f'{path}'])
-		try:
-			return int(stdout)
-		except:
-			return
-
-	def fdisk(self, path):
+	def fdisk_l(self, path=None):
 		'''Use fdisk -l to read partition table'''
-		return self.run('fdisk', '-l', f'{path}')
+		cmd = ['fdisk', '-l']
+		if path:
+			cmd.append(f'{path}')
+		stdout, stderr = self.run(cmd)
+		if stderr:
+			raise ChildProcessError(stderr)
+		return stdout
+
+	def chown(self, path):
+		'''Set current user as owner of given file or directory'''
+		user = self.whoami()
+		stdout, stderr = self.run(['chown', f'{user}:{user}', f'{path}'])
+		if stderr:
+			raise ChildProcessError(stderr)
 
 	def mkdir(self, path, exists_ok=False):
 		'''Generate directory with root privileges'''
 		cmd = ['mkdir']
 		if exists_ok:
 			cmd.append('-p')
-		return self.run(cmd, f'{path}')
+		cmd.append(f'{path}')
+		stdout, stderr = self.run(cmd)
+		if stderr:
+			raise ChildProcessError(stderr)
+		self.chown(path)
+		return Path(path)
 
-	def mount(self, part, mnt=None):
+	def mount(self, part, mnt=None, ro=True):
 		'''Create dir to mount and mount given partition'''
-		if mnt:
-			mountpoint = mnt
+		if not mnt:
+			parent = self.mkdir(f'/run/media/{self.whoami()}', exists_ok=True)
+			if label := self.get_label(part):
+				name = label
+			elif uuid := self.get_uuid(part):
+				name = uuid
+			else:
+				name = self.gen_uniq()
+			mnt = f'{parent}/{name}'
+			try:
+				mnt = self.mkdir(mnt)
+			except:
+				try:
+					mnt = self.mkdir(f'{parent}/{self.gen_uniq()}')
+				except:
+					raise OSError('Cannot create mountpoint')
 		else:
-			parent = f'/run/media/{self.whoami()}'
-			stdout, stderr = self.mkdir(parent, exists_ok=True)
-			if stderr:
-				return stdout, stderr
-			name = self.get_uuid(part)
-			if not name:
-				name = md5(strftime('%s').encode()).hexdigest().upper()
-			mountpoint = f'{parent}/{name}'
-		stdout, stderr = self.mkdir(mountpoint, exists_ok=True)
+			mnt = self.mkdir(mnt, exists_ok=True)
+		cmd = ['mount', '-o']
+		if ro:
+			cmd.append('ro')
+		else:
+			cmd.append('rw,umask=0000')
+		cmd.extend([part, mnt])
+		stdout, stderr = self.run(cmd)
 		if stderr:
-			return stdout, stderr
-		stdout, stderr = self.run('mount', '-o', 'rw,umask=0000', part, mountpoint)
-		if stderr:
-			return stdout, stderr
-		return mountpoint, ''
+			raise ChildProcessError(stderr)
+		return mnt
 
 	def umount(self, target, rmdir=False):
 		'''Use umount'''
@@ -403,10 +390,6 @@ class CoreUtils:
 		mount_stdout, mount_stderr = self.mount(part, target)
 		return root_stdout + part_stdout + mount_stdout, root_stderr + part_stderr + mount_stderr
 
-	def chown(self, user, group, path):
-		'''Set user and group of given file or directory'''
-		return self.run('chown', f'{user}:{group}', f'{path}')
-
 	def killall(self, name):
 		'''Use killall to terminate process'''
 		return self.run('killall', name)
@@ -414,3 +397,23 @@ class CoreUtils:
 	def poweroff(self):
 		'''Poweroff machine'''
 		return self.run('shutdown', '--poweroff')
+
+	### future ###
+
+	def get_file_size(self, path):
+		'''Return file size in bytes as int'''
+		stdout, stderr, cmd_str = self.run(['stat', '-c', '%s', f'{path}'])
+		try:
+			return int(stdout)
+		except:
+			return
+
+	def thread(self, cmd, event):
+		'''Run command in thread'''
+		def _stdout(proc, event):
+			for line in proc.stdout:
+				event(line.strip())
+		proc = self.popen(cmd)
+		thread = Thread(target=_stdout, args=(proc, event))
+		thread.start()
+		return thread, proc
