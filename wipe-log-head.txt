@@ -1,9 +1,0 @@
-This data carrier was completely deleted (wiped).
-The WipeR/WipeW module of the free, open source software FallbackImager was used.
-
-Dieser Datenträger wurde vollständig gelöscht (wiped).
-Hierfür wurde das Modul WipeR/WipeW der freien, quelloffenen Software FallbackImager eingesetzt.
-
-Project page: https://github.com/markusthilo/FallbackImager
-
-Protocol of the deletion/Protokoll des Löschens:
