@@ -17,7 +17,7 @@ from classes.coreutils import CoreUtils
 from classes.logger import Logger
 from ewfverify import EwfVerify
 
-class EwfAcquire(EwfVerify):
+class EwfAcquire:
 	'''Acquire E01/EWF image'''
 
 	def __init__(self, src_paths, target_path,
@@ -46,14 +46,19 @@ class EwfAcquire(EwfVerify):
 		zero_sectors = False,
 		unbuffered = False,
 		target2 = None,
-		utils = None,
+		coreutils = None,
 		echo = print,
 		kill = None
 	):
 		'''Define job'''
 		self._kill = kill
 		self._echo = echo
-		self._utils = utils if utils else CoreUtils()	### utils ###
+		self._cu = coreutils if coreutils else CoreUtils()
+		for src_path in src_paths:
+			if src_path.is_block_device():
+				pass
+
+
 		self.details = self._utils.diskdetails(src_paths[0])	### analyze_source
 		if self.details:
 			if len(src_paths) > 1:
@@ -290,7 +295,7 @@ if __name__ == '__main__':	# start here if called as application
 		help='Specify the file containing the table of contents (TOC) of an optical disc (CUE format)',
 		metavar='FILE'
 	)
-	arg_parser.add_argument('-v', '--verify', action='store_true', help='Verify image after ewfacquire has finished')
+	arg_parser.add_argument('-v', '--verify', action='store_true', help='Run ewfverify after ewfacquire has finished')
 	arg_parser.add_argument('-w', '--zero_sectors', action='store_true', help='Zero sectors on read error (mimic EnCase like behavior)')
 	arg_parser.add_argument('-x', '--unbuffered', action='store_true', help='Use the chunk data instead of the buffered read and write functions.')
 	arg_parser.add_argument('-2', '--secondary_target', type=Path,
@@ -301,9 +306,20 @@ if __name__ == '__main__':	# start here if called as application
 			metavar='FILE'
 		)
 	args = arg_parser.parse_args()
-	utils = CoreUtils()
-	if not utils.are_readable(args.source) and not utils.i_have_root():
-		utils.read_password()
+	try:
+		coreutils = CoreUtils()
+	except:
+		coreutils = None
+		for msg in ('Root privileges required, enter password', 'Wrong password, try again', 'Wrong again, last try'):
+			print(msg)
+			try:
+				coreutils = CoreUtils(password=getpass())
+			except:
+				continue
+			else:
+				break
+			if not coreutils:
+				raise OSError('No valid password given')
 	ewfacquire = EwfAcquire(args.source, args.target,
 		codepage = args.codepage,
 		chunk_size = args.chunk_size,

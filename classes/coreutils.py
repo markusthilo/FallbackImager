@@ -211,27 +211,27 @@ class CoreUtils:
 
 	def __init__(self, password=None):
 		'''Generate object to use shell commands that need root privileges'''
+		self._sudo = True
+		self._password = None
 		if self.i_am_root():
-			self._i_am_root = True
 			self._sudo = False
-			self._no_pw_sudo = False
+			return
+		if self._sudo_works():
 			self._password = None
-		else:
-			self._i_am_root = False
-			self._sudo = True
-			if self.no_pw_sudo():
-				self._no_pw_sudo = True
-				self._password = None
-			else:
-				self._no_pw_sudo = False
-				self._password = password
+			return
+		if not password:
+			raise OSError('Password for sudo is required')
+		self._password = password
+		if self._sudo_works():
+			return
+		raise OSError('Password for sudo does not work')
 
 	def _gen_cmd(self, cmd):
 		'''Build a command to run as subprocess from args'''
 		new_cmd = list()
 		if self._sudo:
 			new_cmd.extend(['sudo', '-n'])
-			if not self._no_pw_sudo and self._password:
+			if self._password:
 				new_cmd.extend(['-S', '-k'])
 		new_cmd.extend(cmd)
 		return new_cmd
@@ -252,30 +252,21 @@ class CoreUtils:
 			ret = run(cmd, capture_output=True, text=True)
 		return ret.stdout, ret.stderr
 
-	def sudo_works(self):
+	def _sudo_works(self):
 		'''Return True if given sudo password is correct'''
 		stdout, stderr = self.run(['whoami'])
 		return stderr == ''
 
-	def set_password(self, password):
-		'''Set sudo password'''
-		self._password = password
-		return self.sudo_works()
-
-	def read_password(self, message='Give password for sudo'):
-		'''Get sudo password on command line'''
-		print(message)
-		self.set_password(getpass())
+	def file(self, path):
+		'''Get filetype of given path'''
+		return self.run(['file', f'{path}'])
 
 	def fdisk_l(self, path=None):
 		'''Use fdisk -l to read partition table'''
 		cmd = ['fdisk', '-l']
 		if path:
 			cmd.append(f'{path}')
-		stdout, stderr = self.run(cmd)
-		if stderr:
-			raise ChildProcessError(stderr)
-		return stdout
+		return self.run(cmd)
 
 	def chown(self, path):
 		'''Set current user as owner of given file or directory'''
@@ -327,20 +318,31 @@ class CoreUtils:
 			raise ChildProcessError(stderr)
 		return mnt
 
-	def umount(self, target, rmdir=False):
+	def umount(self, mnt, rmdir=False):
 		'''Use umount'''
-		run(['sync'], check=True)
-		if rmdir:
-			if LinUtils.is_part(target):
-				mountpoint = LinUtils.mountpoint(target)
-				print(mountpoint)
-			else:
-				mountpoint = target
-		umount_stdout, umount_stderr = self.run('umount', f'{target}')
+		if not isinstance(mnt, Path):
+			mnt = Path(mnt)
+		stdout, stderr = self.run(['umount', f'{mnt}'])
+		if stderr:
+			raise OSError(stderr)
 		if not rmdir:
-			return umount_stdout, umount_stderr
-		rmdir_stdout, rmdir_stderr = self.run('rmdir', f'{mountpoint}')
-		return umount_stdout + rmdir_stdout, umount_stderr + rmdir_stderr
+			return mnt
+		stdout, stderr = self.run(['rmdir', f'{mnt}'])
+		if stderr:
+			raise OSError(stderr)
+		return mnt
+
+	def set_ro(self, dev):
+		'''Set block device to read only'''
+		stdout, stderr = self.run(['blockdev', '--setro', f'{dev}'])
+		if stderr:
+			raise OSError(stderr)
+
+	def set_rw(self, dev):
+		'''Set block device to read and write access'''
+		stdout, stderr = self.run(['blockdev', '--setrw', f'{dev}'])
+		if stderr:
+			raise OSError(stderr)
 
 	def init_blkdev(self, dev, mbr=False, fs=None, name=None):
 		'''Create partition table, one big partition, filesystem and mount'''
@@ -355,10 +357,10 @@ class CoreUtils:
 			name = 'Volume'
 		stdout, stderr = self._run('parted', '--script', f'{dev}', 'mklabel', table)
 		if stderr:
-			return stdout, stderr
+			raise OSError(stderr)
 		stdout, stderr = self._run('parted', '--script', f'{dev}', 'mkpart', 'primary', tp, '0%', '100%')
 		if stderr:
-			return stdout, stderr
+			raise OSError(stderr)
 		part = self.get_partitions(dev)[0]
 		cmd = ['mkfs', '-t']
 		if fs == 'fat32':
@@ -372,33 +374,14 @@ class CoreUtils:
 		cmd.extend([name, part])
 		stdout, stderr = self.run(cmd)
 		if stderr and not ' lowercase labels ' in stderr:
-			return stdout, stderr
-		return part, ''
+			raise OSError(stderr)
+		return part
 
-	def set_ro(self, dev):
-		'''Set block device to read only'''
-		return self.run('blockdev', '--setro', f'{dev}')
-
-	def set_rw(self, dev):
-		'''Set block device to read and write access'''
-		return self.run('blockdev', '--setrw', f'{dev}')
-
-	def mount_rw(self, part, target):
-		'''Set partition and root device to rw and mount'''
-		root_stdout, root_stderr = self.set_rw(self.get_rootdev_of(part))
-		part_stdout, part_stderr = self.set_rw(part)
-		mount_stdout, mount_stderr = self.mount(part, target)
-		return root_stdout + part_stdout + mount_stdout, root_stderr + part_stderr + mount_stderr
-
-	def killall(self, name):
-		'''Use killall to terminate process'''
-		return self.run('killall', name)
+	### future ###
 
 	def poweroff(self):
 		'''Poweroff machine'''
 		return self.run('shutdown', '--poweroff')
-
-	### future ###
 
 	def get_file_size(self, path):
 		'''Return file size in bytes as int'''
