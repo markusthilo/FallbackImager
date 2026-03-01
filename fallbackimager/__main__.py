@@ -12,11 +12,14 @@ __description__ = "TUI for libewf"
 
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical, Container
-from textual.widgets import DirectoryTree, Log, Button, Footer, Input, Label, Static, ListView, ListItem, Select
+from textual.widgets import DirectoryTree, Log, Button, Footer, Input, Label, Static, ListView, ListItem, Select, Checkbox
 from textual.binding import Binding
 from textual.screen import ModalScreen
+from argparse import ArgumentParser
 from pathlib import Path
 from utils import CoreUtils
+from utils.config import Config, Settings
+from utils.interfaces import BlckD
 
 
 class PasswordDialog(ModalScreen):
@@ -74,25 +77,25 @@ class SelectableDirectoryTree(DirectoryTree):
 
 class FallbackImagerTUI(App):
 	"""FallbackImager Terminal User Interface using Textual"""
-	
-	AVAILABLE_THEMES = [
-		"textual-dark",
-		"textual-light",
-		"textual-ansi",
-		"nord",
-		"gruvbox",
-		"catppuccin-mocha",
-		"catppuccin-latte",
-		"dracula",
-		"tokyo-night",
-		"monokai",
-		"solarized-light",
-		"solarized-dark",
-	]
-	
-	def __init__(self, *args, **kwargs):
-		super().__init__(*args, **kwargs)
+
+	def __init__(self, config: Config | None = None):
+		self._config = config if config else Config()
+		self._settings = Settings()
 		self._cu = None
+		self._blckd = None
+		self._password_attempts = 0
+		try:	# try to load themes from config file, load fallback if necessary
+			if self._settings.theme not in self._config.tui.available_themes:
+				raise KeyError
+		except:
+			self._config.fallback()
+			try:
+				if self._settings.theme not in self._config.tui.available_themes:
+					raise KeyError
+			except:
+				self._config.tui.available_themes = [self._settings.theme]
+		super().__init__()
+		self.theme = self._settings.theme
 	
 	CSS = """
 	Screen {
@@ -133,6 +136,10 @@ class FallbackImagerTUI(App):
 		margin: 0 1;
 	}
 	
+	#writeblock_checkbox {
+		margin: 0 1;
+	}
+	
 	Button {
 		margin: 0 1;
 	}
@@ -159,7 +166,8 @@ class FallbackImagerTUI(App):
 			yield Log(id="log")
 		
 		with Horizontal(id="button_panel"):
-			yield Select([(theme, theme) for theme in self.AVAILABLE_THEMES], value=self.theme, id="theme_select")
+			yield Select([(theme, theme) for theme in self._config.tui.available_themes], value=self._settings.theme, id="theme_select")
+			yield Checkbox("Write Block", value=self._settings.writeblock, id="writeblock_checkbox")
 			yield Button("Copy", id="btn_copy", variant="primary")
 			yield Button("Move", id="btn_move")
 			yield Button("Hash", id="btn_hash")
@@ -170,33 +178,50 @@ class FallbackImagerTUI(App):
 		yield Footer()
 	
 	def on_mount(self) -> None:
+		log = self.query_one("#log", Log)
+		log.write_line("FallbackImager TUI started")
 		if CoreUtils.i_am_root() or CoreUtils.no_pw_sudo():
 			try:
 				self._cu = CoreUtils()
-				log = self.query_one("#log", Log)
-				log.write_line("FallbackImager TUI started")
 				log.write_line("CoreUtils initialized without password")
-			except OSError as e:
-				log = self.query_one("#log", Log)
+				self._init_blckd(log)
+			except Exception as e:
 				log.write_line(f"Error: {e}")
 				self.exit()
 		else:
 			self.push_screen(PasswordDialog(), self.handle_password)
 	
+	def _init_blckd(self, log: Log) -> None:
+		"""Initialize BlckD after CoreUtils is ready"""
+		log.write_line("Initializing BlckD...")
+		self._blckd = BlckD(self._cu)
+		log.write_line("BlckD initialized")
+		log.write_line(f"Write block status: {self._blckd.is_alive()}")
+		log.write_line(f"Write block in settings: {self._settings.writeblock}")
+		if self._settings.writeblock:
+			self._blckd.start()
+			log.write_line("Write blocking enabled on startup from settings")
+
 	def handle_password(self, password: str | None) -> None:
 		log = self.query_one("#log", Log)
 		if password:
 			try:
 				self._cu = CoreUtils(password)
-				log.write_line("FallbackImager TUI started")
 				log.write_line("CoreUtils initialized with password")
-			except OSError as e:
+				self._init_blckd(log)
+				return
+			except Exception as e:
 				log.write_line(f"Error: {e}")
-				self.exit()
+				self._password_attempts += 1
 		else:
 			log.write_line("No password provided")
+			self._password_attempts += 1
+		
+		if self._password_attempts < 3:
+			self.push_screen(PasswordDialog(), self.handle_password)
+		else:
+			log.write_line("Failed to initialize CoreUtils after 3 attempts")
 			self.exit()
-
 	
 	def on_button_pressed(self, event: Button.Pressed) -> None:
 		log = self.query_one("#log", Log)
@@ -206,19 +231,38 @@ class FallbackImagerTUI(App):
 		else:
 			log.write_line(f"Button pressed: {event.button.label}")
 	
+	def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
+		if event.checkbox.id == "writeblock_checkbox":
+			log = self.query_one("#log", Log)
+			if self._blckd.is_alive():
+				self._blckd.stop()
+				log.write_line("Write blocking disabled")
+			else:
+				self._blckd.start()
+				log.write_line("Write blocking enabled")
+			# Update checkbox state based on actual status
+			self.set_timer(0.1, lambda: self.update_writeblock_state())
+	
+	def update_writeblock_state(self) -> None:
+		checkbox = self.query_one("#writeblock_checkbox", Checkbox)
+		if self._blckd.is_alive() != checkbox.value:
+			checkbox.value = self._blckd.is_alive()
+	
 	def on_select_changed(self, event: Select.Changed) -> None:
 		if event.select.id == "theme_select":
 			self.theme = str(event.value)
+			self._settings.theme = str(event.value)
 			log = self.query_one("#log", Log)
 			log.write_line(f"Theme changed to: {event.value}")
 	
 	def action_toggle_theme(self) -> None:
-		current_idx = self.AVAILABLE_THEMES.index(self.theme)
-		next_idx = (current_idx + 1) % len(self.AVAILABLE_THEMES)
-		self.theme = self.AVAILABLE_THEMES[next_idx]
-		self.query_one("#theme_select", Select).value = self.theme
+		current_idx = self._config.tui.available_themes.index(self._settings.theme)
+		next_idx = (current_idx + 1) % len(self._config.tui.available_themes)
+		self.theme = self._config.tui.available_themes[next_idx]
+		self._settings.theme = self._config.tui.available_themes[next_idx]
+		self.query_one("#theme_select", Select).value = self._settings.theme
 		log = self.query_one("#log", Log)
-		log.write_line(f"Theme changed to: {self.theme}")
+		log.write_line(f"Theme changed to: {self._settings.theme}")
 	
 	def action_toggle_file(self) -> None:
 		left_tree = self.query_one("#left_tree", SelectableDirectoryTree)
@@ -246,8 +290,20 @@ class FallbackImagerTUI(App):
 				self.query_one("#right_tree").focus()
 			else:
 				self.query_one("#left_tree").focus()
+	
+	def on_unmount(self) -> None:
+		self._settings.writeblock = self._blckd and self._blckd.is_alive()
+		if self._settings.writeblock:
+			self._blckd.stop()
+		if path := self._settings.save():
+			print(f'Saved settings to {path} on unmounting TUI')
+		self._settings.save()
 
-
-if __name__ == "__main__":
-	app = FallbackImagerTUI()
+if __name__ == "__main__":	# start here
+	arg_parser = ArgumentParser(description=__description__)
+	arg_parser.add_argument('-c', '--config', type=Path,
+			help='Path to config file', metavar='FILE'
+	)
+	args = arg_parser.parse_args()
+	app = FallbackImagerTUI(Config(args.config))
 	app.run()

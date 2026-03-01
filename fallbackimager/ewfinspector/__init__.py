@@ -1,15 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
-__author__ = 'Markus Thilo'
-__version__ = '0.7.0_2025-06-29'
-__license__ = 'GPL-3'
-__email__ = 'markus.thilo@gmail.com'
-__status__ = 'Testing'
-__description__ = '''
-Verify EWF/E01 image using ewfverify.
-'''
-
 from pathlib import Path
 from re import sub
 from argparse import ArgumentParser

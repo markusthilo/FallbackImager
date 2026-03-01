@@ -16,22 +16,31 @@ class BlckD:
 				return
 		raise FileNotFoundError("blckd not found")
 
-	def start(self) -> Popen:
-		"""Start blckd in read-only mode"""
-		self._proc = self._core_utils.popen([self._path], start_new_session=True)
-		return self._proc
+	def start(self) -> Popen | None:
+		"""Launch blckd process / daemon"""
+		try:
+			self._proc = self._core_utils.popen([self._path], start_new_session=True)
+			return self._proc
+		except:
+			return
 	
-	def get_pid(self) -> int:
-		"""Execute command and return output"""
-		return self._proc.pid
+	def get_pid(self) -> int | None:
+		"""Get PID of blckd process"""
+		try:
+			return self._proc.pid
+		except:
+			return
 	
 	def is_alive(self) -> bool:
 		"""Check if process is alive"""
 		try:
 			return self._proc.poll() is None
-		except AttributeError:
+		except:
 			return False
 
 	def stop(self) -> None:
 		"""Stop blckd"""
-		self._proc.terminate()
+		try:
+			self._proc.terminate()
+		except:
+			return

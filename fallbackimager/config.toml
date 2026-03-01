@@ -1,0 +1,130 @@
+# Configuration for FallbackImager
+
+[tui] # user interface 
+
+	available_themes = [
+		"textual-dark",
+		"textual-light",
+		"textual-ansi",
+		"nord",
+		"gruvbox",
+		"catppuccin-mocha",
+		"catppuccin-latte",
+		"dracula",
+		"tokyo-night",
+		"monokai",
+		"solarized-light",
+		"solarized-dark",
+	]
+
+[ewf] # configuration for all libewf tools
+
+# codepage of header section, options: ascii (default),
+# windows-874, windows-932, windows-936, windows-949,
+# windows-950, windows-1250, windows-1251, windows-1252,
+# windows-1253, windows-1254, windows-1255, windows-1256,
+# windows-1257 or windows-1258, "" = default
+codepage = ""
+
+# calculate additional digest (hash) types besides md5
+# options: sha1, sha256, "" = default (md5 only)
+digest_type = ""
+
+# quiet shows minimal status information
+quiet = false
+
+#verbose output to stderr
+verbose = false
+
+# specify the process buffer size (default is the chunk size)
+# 0 = default
+process_buffer_size = 0
+
+# use the chunk data instead of the buffered read and write
+# functions, default = false
+use_chunk_data = false
+
+[ewfacquire]  # configuration for ewfacquire
+
+# specify the number of sectors to read at once (per chunk),
+# options: 16, 32, 64 (default), 128, 256, 512, 1024, 2048, 4096,
+# 8192, 16384 or 32768
+# 0 = default
+number_of_sectors = 0
+
+# specify the number of bytes to acquire (default is all bytes)
+number_of_bytes = 0
+
+# specify the compression values as: level or method:level
+# compression method options: deflate (default)
+# compression level options: none (default), empty-block,
+# fast or best
+# default = ""
+compression_values = ""
+
+# specify the case number, "" = default
+case_number = ""
+
+# specify the description, "" = default
+description = ""
+
+# specify the examiner name, "" = default
+examiner_name = ""
+
+# specify the evidence number, "" = default
+evidence_number = ""
+
+# specify the EWF file format to write to
+# options: ewf, smart, ftk, encase2, encase3, encase4, encase5,
+# encase6 (default), encase7, encase7-v2, linen5, linen6, linen7, ewfx
+# "" = default
+ewf_format = ""
+
+# specify the number of sectors to be used as error granularity
+# 0 = default
+error_granularity = 0
+
+# specify the media type
+# options: fixed (default), removable, optical, memory
+# "" = default
+media_type = ""
+
+# specify the media flags
+# options: logical, physical (default)
+# "" = default
+media_flags = ""
+
+# specify the notes, "" = default
+notes = ""
+
+# specify the offset to start to acquire (default is 0)
+offset = 0
+
+# specify the number of bytes per sector (default is 512)
+# use this to override the automatic bytes per sector detection
+# 0 = default
+bytes_per_sector = 0
+
+# specify the number of retries when a read error occurs
+# (default is 2), default = none
+read_error_retries = ""
+
+# resume acquiry at a safe point
+resume = false
+
+# swap byte pairs of the media data (from AB to BA)
+# use this for big to little endian conversion and vice versa
+swap_byte_pairs = false
+
+# specify the segment file size
+# options: "1.4g" (default), "max", or size with unit (m/mib, g/gib, t/tib)
+# or integer n where segment_size = source_size / n
+# minimum is 1.0 MiB, maximum is 7.9 EiB for encase6 and encase7 format
+# and 1.9 GiB for other formats
+segment_file_size = ""
+
+# zero sectors on read error (mimic EnCase like behavior)
+zero_sectors = false
+
+# use the chunk data instead of the buffered read and write functions
+unbuffered = false

@@ -397,7 +397,7 @@ class CoreUtils:
 			mnt = self.mkdir(mnt, exists_ok=True)
 		cmd = ["mount", "-o"]
 		if ro:
-			cmd.append("ro")
+			cmd.append("ro,umask=0222")
 		else:
 			cmd.append("rw,umask=0000")
 		cmd.extend([part, mnt])
