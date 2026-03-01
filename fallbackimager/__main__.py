@@ -3,7 +3,7 @@
 
 __app_name__ = "FallbackImager"
 __author__ = "Markus Thilo"
-__version__ = "0.7.0_2026-02-28"
+__version__ = "0.7.0_2026-03-01"
 __license__ = "GPL-3"
 __email__ = "markus.thilo@proton.me"
 __status__ = "Testing"
@@ -90,6 +90,10 @@ class FallbackImagerTUI(App):
 		"solarized-dark",
 	]
 	
+	def __init__(self, *args, **kwargs):
+		super().__init__(*args, **kwargs)
+		self._cu = None
+	
 	CSS = """
 	Screen {
 		layout: vertical;
@@ -166,17 +170,33 @@ class FallbackImagerTUI(App):
 		yield Footer()
 	
 	def on_mount(self) -> None:
-		if not CoreUtils().i_am_root() and not CoreUtils().no_pw_sudo():
+		if CoreUtils.i_am_root() or CoreUtils.no_pw_sudo():
+			try:
+				self._cu = CoreUtils()
+				log = self.query_one("#log", Log)
+				log.write_line("FallbackImager TUI started")
+				log.write_line("CoreUtils initialized without password")
+			except OSError as e:
+				log = self.query_one("#log", Log)
+				log.write_line(f"Error: {e}")
+				self.exit()
+		else:
 			self.push_screen(PasswordDialog(), self.handle_password)
 	
 	def handle_password(self, password: str | None) -> None:
 		log = self.query_one("#log", Log)
 		if password:
-			log.write_line("FallbackImager TUI started")
-			log.write_line("Password received")
+			try:
+				self._cu = CoreUtils(password)
+				log.write_line("FallbackImager TUI started")
+				log.write_line("CoreUtils initialized with password")
+			except OSError as e:
+				log.write_line(f"Error: {e}")
+				self.exit()
 		else:
 			log.write_line("No password provided")
 			self.exit()
+
 	
 	def on_button_pressed(self, event: Button.Pressed) -> None:
 		log = self.query_one("#log", Log)

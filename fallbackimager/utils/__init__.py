@@ -9,16 +9,75 @@ from base64 import b32encode
 from pathlib import Path
 from os import access, R_OK
 from json import loads
-from shlex import join as cmd_join, quote
+from shlex import join as join_cmd
 from getpass import getpass
 from threading import Thread
+from typing import Generator
+
+
+class Size(int):
+	"""Byte size with "human readable representation"""
+
+	UNITS = (
+		{"EiB": 2**60, "PiB": 2**50, "TiB": 2**40, "GiB": 2**30, "MiB": 2**20, "kiB": 2**10},
+		{"EB": 10**18, "PB": 10**15, "TB": 10**12, "GB": 10**9, "MB": 10**6, "kB": 10**3}
+	)
+
+	def __new__(cls, arg: int | Path | str ) -> int:
+		"""Create Size from int, str, or Path"""
+		if isinstance(arg, Path):
+			return super().__new__(cls, arg.stat().st_size)
+		elif isinstance(arg, str):
+			for unit, value in (Size.UNITS[0] | Size.UNITS[1]).items():
+				if arg.lower().endswith(unit.lower()):
+					return super().__new__(cls, int(float(arg[:-len(unit)].strip()) * value))
+			if arg[-1] in 'bB':
+				arg = arg[:-1]
+		return super().__new__(cls, int(arg))
+
+	def __repr__(self):
+		"""Generate readable size"""
+		repr = list()
+		i = int(self)
+		for u_dict in self.UNITS:
+			for unit, value in u_dict.items():
+				if i >= value:
+					repr.append(f"{i/value:.3f}"[:5].rstrip(".") + unit)
+					break
+		if len(repr) < 2:
+			repr.append(f"{i}B")
+		return "/".join(repr)
+
+	def __add__(self, addend):
+		""" + """
+		return Size(int.__add__(self, addend))
+
+	def __sub__(self, subtrahend):
+		""" - """
+		return Size(int.__sub__(self, subtrahend))
+
+	def __mul__(self, factor):
+		""" * """
+		return Size(int.__mul__(self, factor))
+
+	def __truediv__(self, quotient):
+		""" / """
+		return Size(int.__floordiv__(self, quotient))
+
+	def __mod__(self, absolut):
+		""" % : Percentage of"""
+		return f"{int.__mul__(self, 100).__floordiv__(absolut)}%"
 
 class PipedPopen(Popen):
 	"""Popen using PIPE for stdin, stdout and stderr"""
 
-	def __init__(self, cmd, repr=None, start_new_session=False):
+	def __init__(self,
+			cmd: list[str, ...],
+			repr: str | None = None,
+			start_new_session: bool = False
+		):
 		"""Generate string from list"""
-		self._repr = repr if repr else join_cmd(cmd)
+		self._repr = repr
 		super().__init__(cmd,
 			stdin = PIPE,
 			stdout = PIPE,
@@ -29,7 +88,7 @@ class PipedPopen(Popen):
 
 	def __repr__(self) -> str:
 		"""String representation"""
-		return self._repr
+		return self._repr if self._repr else join_cmd(f"{arg}" for arg in self.args)
 
 class CoreUtils:
 	"""Wrapper for core utilities"""
@@ -45,7 +104,7 @@ class CoreUtils:
 	def no_pw_sudo() -> bool:
 		"""Return True if sudo does not need password"""
 		ret = run(["sudo", "-n", "whoami"], capture_output=True, text=True)
-		return ret.stderr == ""
+		return not ret.stderr
 
 	@staticmethod
 	def whoami() -> str:
@@ -54,7 +113,7 @@ class CoreUtils:
 		return ret.stdout.rstrip()
 
 	@staticmethod
-	def are_readable(paths) -> bool:
+	def are_readable(paths: list[Path | str, ...]) -> bool:
 		"""Check if every path is readable"""
 		for path in paths:
 			if not access(path, R_OK):
@@ -62,45 +121,53 @@ class CoreUtils:
 		return True
 
 	@staticmethod
-	def get_pid(name) -> tuple[int, ...]:
+	def get_pid(name: str) -> Generator[int, ...]:
 		"""Find process ids to given program name"""
 		ret = run(["ps", "-C", name, "-o", "pid="], capture_output=True, text=True)
-		return tuple(int(line.strip()) for line in ret.stdout.split("\n") if line)
+		return (int(line.strip()) for line in ret.stdout.split("\n") if line)
 
 	@staticmethod
-	def gen_uniq(len=None) -> str:
+	def gen_uniq(len: int | None = None) -> str:
 		"""Generate unique string from md5 of time * pid"""
 		string = b32encode(md5(str(time()*getpid()).encode()).digest()).decode().rstrip("=")
 		return string[:len] if len else string
 
 	@staticmethod
-	def get_blockdevs(no_zram=False, no_loop=False) -> tuple[str, ...]:
+	def get_blockdevs(no_zram: bool = False, no_loop: bool = False) -> Generator[Path, ...]:
 		"""Use lsblk with JSON output to get block devices"""
-		return tuple(
-			dev["path"] for dev in loads(run(["lsblk", "--json", "-o", "PATH"],
+		return (
+			Path(dev["path"]) for dev in loads(run(["lsblk", "--json", "-o", "PATH"],
 				capture_output=True, text=True).stdout)["blockdevices"]
 				if ( not no_zram or	not dev["path"].startswith("/dev/zram") )
 				and ( not no_loop or not dev["path"].startswith("/dev/loop") )
 		)
 
 	@staticmethod
-	def lsblk(dev=None, no_zram=False, no_loop=False) -> dict:
+	def lsblk(
+			dev: Path | str = None,
+			no_zram: bool =False,
+			no_loop: bool = False
+		) -> dict[Path, dict]:
 		"""Use lsblk"""
-		cmd = ["lsblk", "--json", "-o", "PATH,LABEL,TYPE,SIZE,VENDOR,MODEL,REV,SERIAL,FSTYPE,RO,MOUNTPOINTS"]
+		cmd = [
+			"lsblk",
+			"--json", "-b",
+			"-o", "PATH,LABEL,TYPE,SIZE,VENDOR,MODEL,REV,SERIAL,FSTYPE,RO,MOUNTPOINTS"
+		]
 		if dev:
-			cmd.append(dev)
+			cmd.append(f'{dev}')
 		blkdevs = {	# fill dict with json output from lsblk
-			dev["path"]: {
+			Path(dev["path"]): {
 				"label": dev["label"] if dev["label"] else None,
 				"type": dev["type"],
-				"size": dev["size"],
+				"size": Size(dev["size"]),
 				"vendor": dev["vendor"] if dev["vendor"] else None,
 				"model": dev["model"] if dev["model"] else None,
 				"rev": dev["rev"] if dev["rev"] else None,
 				"serial": dev["serial"] if dev["serial"] else None,
 				"fstype": dev["fstype"],
 				"ro": dev["ro"] == "1",
-				"mountpoints": dev["mountpoints"]
+				"mountpoints": tuple(Path(mp) for mp in dev["mountpoints"])
 			} for dev in loads(run(cmd, capture_output=True, text=True).stdout)["blockdevices"]
 				if ( not no_zram or	not dev["path"].startswith("/dev/zram") )
 				and ( not no_loop or not dev["path"].startswith("/dev/loop") )
@@ -108,16 +175,16 @@ class CoreUtils:
 		for outer_path in blkdevs:
 			blkdevs[outer_path]["parent"] = ""
 			for inner_path in blkdevs:
-				if outer_path.startswith(inner_path) and outer_path != inner_path:
+				if outer_path.is_relative_to(inner_path) and outer_path != inner_path:
 					blkdevs[outer_path]["parent"] = inner_path
 					break
 		return blkdevs
 
 	@staticmethod
-	def get_rootdevs(no_zram=False, no_loop=False) -> tuple[str, ...]:
+	def get_rootdevs(no_zram: bool = False, no_loop: bool = False) -> Generator[Path, ...]:
 		"""Get root devices = block devices without partition"""
-		return tuple(
-			dev["path"] for dev in loads(run(["lsblk", "--json", "-o", "PATH,TYPE"],
+		return (
+			Path(dev["path"]) for dev in loads(run(["lsblk", "--json", "-o", "PATH,TYPE"],
 				capture_output=True, text=True).stdout)["blockdevices"]
 				if dev["type"] != "part"
 				and ( not no_zram or not dev["path"].startswith("/dev/zram") )
@@ -125,45 +192,44 @@ class CoreUtils:
 		)
 
 	@staticmethod
-	def get_rootdev_of(dev) -> str | None:
+	def get_rootdev_of(dev: Path | str) -> Path | None:
 		"""Root device of given partition"""
 		for rootdev in CoreUtils.get_rootdevs():
-			if dev.startswith(rootdev):
+			if f'{dev}'.startswith(f'{rootdev}'):
 				return rootdev
 
 	@staticmethod
-	def get_partitions_of(dev) -> tuple[str, ...]:
+	def get_partitions_of(rootdev: Path | str) -> Generator[Path, ...]:
 		"""Use lsblk with JSON output to get partitions of given root device"""
-		return tuple(
-			dev["path"] for dev in loads(run(["lsblk", "--json", "-o", "PATH,TYPE", f"{dev}"],
+		return (
+			Path(dev["path"]) for dev in loads(run(["lsblk", "--json", "-o", "PATH,TYPE", f"{rootdev}"],
 				capture_output=True, text=True).stdout)["blockdevices"]
 				if dev["type"] == "part"
 		)
 
 	@staticmethod
-	def get_mounted() -> tuple[str, ...]:
+	def get_mounted_partitions() -> Generator[Path, ...]:
 		"""Get mounted partitions"""
 		ret = run(["mount"], capture_output=True, text=True)
-		return tuple(line.split(" ", 1)[0] for line in ret.stdout.split("\n") if line.startswith("/dev/"))
+		return (Path(line.split(" ", 1)[0]) for line in ret.stdout.split("\n") if line.startswith("/dev/"))
 
 	@staticmethod
-	def get_occupied() -> tuple:
-		"""Get mounted partition and their root devices"""
-		mounted = CoreUtils.get_mounted()
-		return tuple({CoreUtils.get_rootdev_of(part) for part in mounted} | set(mounted))
+	def get_mounted() -> Generator[Path, ...]:
+		"""Get mounted partitions and their root devices"""
+		mounted_partitions = tuple(CoreUtils.get_mounted_partitions())
+		for rootdev in CoreUtils.get_rootdevs():
+			for part in CoreUtils.get_partitions_of(rootdev):
+				yielded = False
+				if part in mounted_partitions:
+					if yielded:
+						yield part
+					else:
+						yield rootdev
+						yield part
+						yielded = True
 
 	@staticmethod
-	def get_unoccupied(no_zram=False, no_loop=False) -> tuple:
-		"""Set types part and disk not mounted to ro except /dev/zram*"""
-		mounted = CoreUtils.get_mounted()
-		return tuple(
-			set(CoreUtils.get_blockdevs(no_zram=no_zram, no_loop=no_loop))
-			- {CoreUtils.get_rootdev_of(part) for part in mounted}
-			- set(mounted)
-		)
-
-	@staticmethod
-	def get_uuid(dev) -> str | None:
+	def get_uuid(dev: Path | str) -> str | None:
 		"""Return UUID of given device = partition"""
 		try:
 			return loads(run(["lsblk", "--json", "-o", "UUID", f"{dev}"],
@@ -172,7 +238,7 @@ class CoreUtils:
 			return
 
 	@staticmethod
-	def get_label(dev) -> str | None:
+	def get_label(dev: Path | str) -> str | None:
 		"""Return label of given device = partition"""
 		try:
 			return loads(run(["lsblk", "--json", "-o", "LABEL", f"{dev}"],
@@ -181,41 +247,36 @@ class CoreUtils:
 			return
 
 	@staticmethod
-	def dev_is_type(dev, tp) -> bool | None:
+	def dev_is_type(dev: Path, str, tp: str) -> bool | None:
 		"""Use lsblk with JSON output to check if device is of given type"""
 		try:
 			return loads(run(["lsblk", "--json", "-o", "TYPE", f"{dev}"],
 				capture_output=True, text=True).stdout)["blockdevices"][0]["type"] == tp
 		except IndexError:
-			return
+			return	# -> None if dev is not found by lsblk
 
 	@staticmethod
-	def is_disk(dev) -> bool | None:
+	def is_disk(dev: Path | str) -> bool | None:
 		"""Use lsblk with JSON output to check if device is a disk"""
 		return CoreUtils.dev_is_type(dev, "disk")
 
 	@staticmethod
-	def is_partition(dev) -> bool | None:
+	def is_partition(dev: Path | str) -> bool | None:
 		"""Use lsblk with JSON output to check if device is a partition"""
 		return CoreUtils.dev_is_type(dev, "part")
 
 	@staticmethod
-	def is_ro(dev) -> bool | None:
-		"""Return True id device is read only"""
+	def is_ro(dev: Path | str) -> bool | None:
+		"""Return True if device is read only"""
 		try:
-			return 1 == loads(run(["lsblk", "--json", "-o", "RO", f"{dev}"],
-				capture_output=True, text=True).stdout)["blockdevices"][0]["ro"]
+			return loads(run(["lsblk", "--json", "-o", "RO", f"{dev}"],
+				capture_output=True, text=True).stdout)["blockdevices"][0]["ro"] == 1
 		except IndexError:
-			return
-
-	@staticmethod
-	def get_system_time() -> str:
-		"""Give system time in readable form / as string"""
-		return strftime("%G-%m-%d %T %Z/%z")
+			return	# -> None if dev is not found by lsblk
 
 	### root / sudo required ###
 
-	def __init__(self, password=None):
+	def __init__(self, password: str | None = None):
 		"""Generate object to use shell commands that need root privileges"""
 		self._sudo = True
 		self._password = None
@@ -232,24 +293,34 @@ class CoreUtils:
 			return
 		raise OSError("Password for sudo does not work")
 
-	def _gen_cmd(self, cmd) -> list:
+	def _gen_cmd(self, cmd: list[str, ...]) -> list[str, ...]:
 		"""Build a command to run as subprocess from args"""
-		new_cmd = list()
+		popen_cmd = list()
 		if self._sudo:
-			new_cmd.extend(["sudo", "-n"])
+			popen_cmd.extend(["sudo", "-n"])
 			if self._password:
-				new_cmd.extend(["-S", "-k"])
-		new_cmd.extend(cmd)
-		return new_cmd
+				popen_cmd.extend(["-S", "-k"])
+		for arg in cmd:
+			popen_cmd.append(f"{arg}")
+		return popen_cmd
 
-	def popen(self, cmd, start_new_session=False) -> PipedPopen:
+	def _gen_repr(self, cmd: list[str, ...]) -> str:
+		"""Generate readable command from args"""
+		repr = ['sudo'] if self._sudo else []
+		repr.extend(f"{arg}" for arg in cmd)
+		return join_cmd(repr)
+
+	def popen(self, cmd: list[str, ...], start_new_session, bool = False) -> PipedPopen:
 		"""Launch process"""
-		proc = PipedPopen(self._gen_cmd(cmd), repr=join_cmd(cmd), start_new_session=start_new_session)
+		proc = PipedPopen(self._gen_cmd(cmd),
+			repr = self._gen_repr(cmd),
+			start_new_session = start_new_session
+		)
 		if self._password:
 			proc.stdin.write(self._password)
 		return proc
 
-	def run(self, cmd) -> tuple[str, str]:
+	def run(self, cmd: list[str, ...]) -> tuple[str, str]:
 		"""Run command using sudo if password was given"""
 		cmd = self._gen_cmd(cmd)
 		if self._password:
@@ -261,27 +332,38 @@ class CoreUtils:
 	def _sudo_works(self) -> bool:
 		"""Return True if given sudo password is correct"""
 		stdout, stderr = self.run(["whoami"])
-		return stderr == ""
+		return not stderr
 
-	def file(self, path) -> tuple[str, str]:
+	def file(self, path: Path | str) -> str | None:
 		"""Get filetype of given path"""
-		return self.run(["file", f"{path}"])
+		stdout, stderr = self.run(["file", f"{path}"])
+		print(f"{stdout}>\n<{stderr}>")
+		stdout = stdout.strip()
+		if stdout.endswith("(No such file or directory)"):
+			return	# -> None if path is not found
+		try:
+			return stdout.split(':', 1)[1].strip()
+		except IndexError:
+			return "undetected"
 
-	def fdisk_l(self, path=None) -> tuple[str, str]:
+	def fdisk_l(self, path: Path | str = None) -> str | None:
 		"""Use fdisk -l to read partition table"""
 		cmd = ["fdisk", "-l"]
 		if path:
 			cmd.append(f"{path}")
-		return self.run(cmd)
+		stdout, stderr = self.run(cmd)
+		if stderr:
+			return	# -> None if no partition table found
+		return stdout
 
-	def chown(self, path) -> None:
+	def chown(self, path: Path | str) -> None:
 		"""Set current user as owner of given file or directory"""
 		user = self.whoami()
 		stdout, stderr = self.run(["chown", f"{user}:{user}", f"{path}"])
 		if stderr:
 			raise ChildProcessError(stderr)
 
-	def mkdir(self, path, exists_ok=False) -> Path:
+	def mkdir(self, path: Path | str, exists_ok: bool = False) -> Path:
 		"""Generate directory with root privileges"""
 		cmd = ["mkdir"]
 		if exists_ok:
@@ -293,7 +375,7 @@ class CoreUtils:
 		self.chown(path)
 		return Path(path)
 
-	def mount(self, part, mnt=None, ro=True):
+	def mount(self, part: Path | str, mnt: Path | str | bool = None, ro: bool = True) -> Path:
 		"""Create dir to mount and mount given partition"""
 		if not mnt:
 			parent = self.mkdir(f"/run/media/{self.whoami()}", exists_ok=True)
@@ -324,50 +406,50 @@ class CoreUtils:
 			raise ChildProcessError(stderr)
 		return mnt
 
-	def umount(self, mnt, rmdir=False):
+	def umount(self, mnt: Path | str, rmdir: bool = False) -> Path:
 		"""Use umount"""
-		if not isinstance(mnt, Path):
-			mnt = Path(mnt)
 		stdout, stderr = self.run(["umount", f"{mnt}"])
 		if stderr:
 			raise OSError(stderr)
 		if not rmdir:
-			return mnt
+			return Path(mnt)
 		stdout, stderr = self.run(["rmdir", f"{mnt}"])
 		if stderr:
 			raise OSError(stderr)
-		return mnt
+		return Path(mnt)
 
-	def set_ro(self, dev):
+	def set_ro(self, dev: Path | str) -> None:
 		"""Set block device to read only"""
 		stdout, stderr = self.run(["blockdev", "--setro", f"{dev}"])
 		if stderr:
 			raise OSError(stderr)
 
-	def set_rw(self, dev):
+	def set_rw(self, dev: Path | str) -> None:
 		"""Set block device to read and write access"""
 		stdout, stderr = self.run(["blockdev", "--setrw", f"{dev}"])
 		if stderr:
 			raise OSError(stderr)
 
-	def init_blkdev(self, dev, mbr=False, fs=None, name=None):
+	def init_blkdev(self,
+			dev: Path | str,
+			mbr: bool = False,
+			fs: bool = None,
+			name=None
+		) -> Path:
 		"""Create partition table, one big partition, filesystem and mount"""
 		table = "msdos" if mbr else "gpt"
-		if not fs:
-			tp = fs = "ntfs"
-		elif fs == "exfat":
-			tp = "ntfs"
-		else:
-			tp = fs = fs.lower()
-		if not name:
-			name = "Volume"
+		fs = fs.lower() if fs else "ntfs"
+		name = name if name else "Volume"
 		stdout, stderr = self._run("parted", "--script", f"{dev}", "mklabel", table)
 		if stderr:
 			raise OSError(stderr)
 		stdout, stderr = self._run("parted", "--script", f"{dev}", "mkpart", "primary", tp, "0%", "100%")
 		if stderr:
 			raise OSError(stderr)
-		part = self.get_partitions(dev)[0]
+		try:
+			part = self.get_partition_of(dev)[0]
+		except:
+			raise OSError("Cannot determine new partition")
 		cmd = ["mkfs", "-t"]
 		if fs == "fat32":
 			cmd.extend(["vfat", "-n"])
@@ -376,33 +458,20 @@ class CoreUtils:
 		elif fs == "ntfs":
 			cmd.extend(["ntfs", "-f", "-L"])
 		else:
-			cmd.extend([fs.lower(), "-L"])
+			cmd.extend([fs, "-L"])
 		cmd.extend([name, part])
 		stdout, stderr = self.run(cmd)
 		if stderr and not " lowercase labels " in stderr:
 			raise OSError(stderr)
 		return part
 
-	### future ###
-
-	def poweroff(self):
+	def poweroff(self) -> None:
 		"""Poweroff machine"""
 		return self.run("shutdown", "--poweroff")
 
-	def get_file_size(self, path):
-		"""Return file size in bytes as int"""
-		stdout, stderr, cmd_str = self.run(["stat", "-c", "%s", f"{path}"])
-		try:
-			return int(stdout)
-		except:
-			return
-
-	def thread(self, cmd, event):
-		"""Run command in thread"""
-		def _stdout(proc, event):
-			for line in proc.stdout:
-				event(line.strip())
-		proc = self.popen(cmd)
-		thread = Thread(target=_stdout, args=(proc, event))
-		thread.start()
-		return thread, proc
+	def get_size(self, path: Path | str) -> Size:
+		"""Return file size"""
+		stdout, stderr = self.run(["stat", "-c", "%s", f"{path}"])
+		if stderr:
+			raise OSError(stderr)
+		return Size(stdout)
