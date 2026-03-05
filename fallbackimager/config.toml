@@ -17,6 +17,7 @@
 		"solarized-dark",
 	]
 
+
 [ewf] # configuration for all libewf tools
 
 # codepage of header section, options: ascii (default),
@@ -45,6 +46,23 @@ process_buffer_size = 0
 use_chunk_data = false
 
 [ewfacquire]  # configuration for ewfacquire
+
+# directory path for the parent of the EWF/E01 and log/info files
+# %C = case number
+# %D = description
+# %e = examiner name 
+# %E = evidence number
+# %N = notes
+directory = "%C_BU/%E_%D"
+
+# EWF target file name without extension
+target_file = "%E_%D"
+
+# log/info file name with extension
+log_file = "%E_%D_log.txt"
+
+# JSON file with infos
+json_file = "%E_%D_info.json"
 
 # specify the number of sectors to read at once (per chunk),
 # options: 16, 32, 64 (default), 128, 256, 512, 1024, 2048, 4096,

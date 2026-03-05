@@ -469,9 +469,16 @@ class CoreUtils:
 		"""Poweroff machine"""
 		return self.run("shutdown", "--poweroff")
 
-	def get_size(self, path: Path | str) -> Size:
+	def get_file_size(self, path: Path | str) -> Size:
 		"""Return file size"""
 		stdout, stderr = self.run(["stat", "-c", "%s", f"{path}"])
+		if stderr:
+			raise OSError(stderr)
+		return Size(stdout)
+
+	def get_blockdev_size(self, path: Path | str) -> Size:
+		"""Return file size"""
+		stdout, stderr = self.run(["blockdev", "--getsize64", f"{path}"])
 		if stderr:
 			raise OSError(stderr)
 		return Size(stdout)

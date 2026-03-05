@@ -2,9 +2,11 @@
 # -*- coding: utf-8 -*-
 
 from pathlib import Path
-from ..utils import CoreUtils
+from ..utils.config import Config
+from ..utils.settings import Settings
+from ..utils import CoreUtils, Size
 
-class EWFAcquire:
+class EWFImager:
 	'''Acquire E01/EWF image'''
 
 	OPTIONS = {
@@ -76,6 +78,19 @@ class EWFAcquire:
         -2:     specify the secondary target file (without extension) to write
                 to
 
+
+# specify the case number, "" = default
+case_number = ""
+
+# specify the description, "" = default
+description = ""
+
+# specify the examiner name, "" = default
+examiner_name = ""
+
+# specify the evidence number, "" = default
+evidence_number = ""
+
 		codepage = None,
 		chunk_size = None,
 		bytes_to_acquire = None,
@@ -118,41 +133,84 @@ class EWFAcquire:
 
 	def __init__(self,
 		sources: list[Path | str, ...],
-		dst_dir: Path | str,
-		coreutils: CoreUtils = None,
+		destination_dir: Path | str,
+		case_number: str,
+		evidence_number: str,
+		description: str,
+		config: Config | None = None,
+		settings: Settings | None = None,
+		coreutils: CoreUtils | None = None,
 		echo: object = print
 	):
-		self._echo = echo
+		self.sources = sources	# source block devices or files
+		self.case_number = case_number	# case number to store in ewf file
+		self.evidence_number = evidence_number	# evidence number to store in ewf file
+		self.description = description	# description to store in ewf file
+
+		print(config)
+
+		self._config = config if config else Config()
+		self._settings = settings if settings else Settings()
 		self._cu = coreutils if coreutils else CoreUtils()
-
-
+		self._echo = echo
+		self.directory = Path(destination_dir, self._gen_path(self._config.ewfacquire.directory))
+		self.target_file = self.directory / self._gen_path(self._config.ewfacquire.target_file)
+		self.log_file = self.directory / self._gen_path(self._config.ewfacquire.log_file)
+		self.json_file = self.directory / self._gen_path(self._config.ewfacquire.json_file)
 		self.infos = dict()	# infos to build JSON
-		#self._logfh = 
-		for src in sources:
-			src_path = Path(src)
-			if src_path.is_block_device():
-				lsblk = self._cu.lsblk(src_path)
-				self.infos[src_path] = lsblk[src_path]
-				print("\n".join(f"{label}: {lsblk[src_path][key]}" for label, key in self.BLCKDEV_INFO.items()))
-
-				fdisk_l = self._cu.fdisk_l(src_path)
-				print(fdisk_l)
-			elif src_path.is_file():
-				print(f"File: {src_path}")
+		self.source_size = Size(0)	# total size of all sources
 
 	def _log(self, msg: str) -> None:
 		'''Log message'''
 		self._echo(msg)
 		print(msg, file=self._logfh)
 
+	def _gen_path(self, raw: str) -> Path:
+		string = raw.replace("%C", self.case_number).replace("%D", self.description).replace("%e", self._settings.examiner_name)
+		string = string.replace("%E", self.evidence_number).replace("%N", self._settings.notes)
+		for char in " <>:'\"\\|!?=$*%()[]{}":
+			string = string.replace(char, '_')
+		return Path(''.join(char if ord(char) >= 32 else '_' for char in string))
+
 	def run(self):
 		'''Run ewfacquire'''
-		self.log = Logger(self.log_path, kill=self._kill)	### logging ###
-		if self.log2_path:	# additional log file if 2nd destination is given
-			self.log.add(target2.with_suffix('.log.txt'))
-		self.target_dir_path.mkdir(parents=True, exist_ok=True)	# target dir
-		if self.target2_dir_path:	# 2nd target dir if given
-			self.target2_dir_path.mkdir(parents=True, exist_ok=True)
+		self.directory.mkdir(parents=True, exist_ok=True)
+		self._logfh = self.log_file.open("w")
+		for src in self.sources:
+			src_path = Path(src)
+			if src_path.is_block_device():
+				size = self._cu.get_blockdev_size(src)
+				line = f"Source: block device {src}, {size}"
+				self._log(f"{line}\n{'='*len(str(line))}\n")
+				lsblk = self._cu.lsblk(src_path)
+				self.infos[src_path] = lsblk[src_path]
+				self._log("\n".join(f"{label}: {lsblk[src_path][key]}" for label, key in self.BLCKDEV_INFO.items()))
+				fdisk_l = self._cu.fdisk_l(src_path)
+				self._log(fdisk_l)
+			elif not src_path.is_file():
+				size = self._cu.get_file_size(src)
+				line = f"Source: file {src}, {size}"
+				self._log(f"{line}\n{'='*len(str(line))}\n")
+				self._log(self._cu.file(src_path))
+			else:
+				raise ValueError(f"Not a block device or a file: {src_path}")
+			self.source_size += size
+			self._log("\n\n")
+		if isinstance(self._settings.segment_file_size, int) or isinstance(self._settings.segment_file_size, Size):
+			segment_file_size = Size(self._settings.segment_file_size)
+		elif self._settings.segment_file_size.startswith('/'):
+			quot, size_step = self._settings.segment_file_size[1:].split('*', 1)
+			segment_file_size = self.source_size / int(quot)
+			size_step = Size(size_step)
+			if segment_file_size < size_step:
+				segment_file_size = size_step
+		else:
+			segment_file_size = Size(self._settings.segment_file_size)
+		
+
+		self._logfh.close()
+		return ########## DEBUG ############
+
 		self._proc, cmd_str = utils.popen(self._cmd)	### launch ewfacquire process
 		head = [f'Executing: {cmd_str}']
 		self._echo(head[0])

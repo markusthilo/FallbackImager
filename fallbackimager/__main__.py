@@ -18,7 +18,8 @@ from textual.screen import ModalScreen
 from argparse import ArgumentParser
 from pathlib import Path
 from utils import CoreUtils
-from utils.config import Config, Settings
+from utils.config import Config
+from utils.settings import Settings
 from utils.interfaces import BlckD
 
 
