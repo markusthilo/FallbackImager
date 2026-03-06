@@ -12,7 +12,7 @@ class EWFTest(EWFImager):
 		except:
 			pass
 		super().__init__(
-			["/dev/sda"],
+			["/dev/sda1"],
 			"./",
 			"Test01",
 			"0001",
