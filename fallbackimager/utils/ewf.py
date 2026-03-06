@@ -197,14 +197,14 @@ class EWFImager:
 
 	def ewfverify(self) -> PipedPopen:
 		'''Run ewfverify'''
-		cmd = ["ewfverify", "-u"]	# ewfacquire command line to run with Popen
+		cmd = ["ewfverify"]
 		cmd.extend(self._basic_options())
 		if self.target_file.with_suffix(".E01").is_file():
 			self.target_file = self.target_file.with_suffix(".E01")
 		elif self.target_file.with_suffix(".e01").is_file():
 			self.target_file = self.target_file.with_suffix(".e01")
 		cmd.append(f"{self.target_file}")
-		proc = PipedPopen(cmd)	### launch ewfacquire process
+		proc = PipedPopen(cmd)
 		self._log(f"\nRunning: {proc}\n")
 		for stdout in proc.stdout:
 			if line := self._check_stdout(stdout):
@@ -234,7 +234,7 @@ class EWFInspector(EWFImager):
 		self.target_file = Path(target_file)	# ewf/e01 file
 		self._config = config if config else Config()
 		self._echo = echo
-		self._log_file = Path(log) if log else None
+		self.log_file = Path(log) if log else None
 		self._logfh = None
 		self.infos = dict()
 		self.stdout = [f"{self.target_file}", "="*len(f"{self.target_file}"), '']
@@ -246,11 +246,11 @@ class EWFInspector(EWFImager):
 
 	def ewfinfo(self) -> PipedPopen:
 		'''Run ewfinfo'''
-		cmd = ["ewfinfo", "-u"]	# ewfacquire command line to run with Popen
+		cmd = ["ewfinfo"]
 		if self._config.ewf.codepage:
 			cmd.extend(["-A", self._config.ewf.codepage])
 		cmd.append(f"{self.target_file}")
-		proc = PipedPopen(cmd)	### launch ewfacquire process
+		proc = PipedPopen(cmd)
 		for stdout in proc.stdout:
 			self._check_stdout(stdout)
 		return proc

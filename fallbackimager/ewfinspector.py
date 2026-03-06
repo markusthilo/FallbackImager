@@ -4,7 +4,7 @@
 from argparse import ArgumentParser
 from pathlib import Path
 from sys import exit
-from utils.ewf import EWFVerify
+from utils.ewf import EWFInspector
 
 if __name__ == "__main__":
 	arg_parser = ArgumentParser(description="CLI for EWFInspector")
@@ -16,7 +16,7 @@ if __name__ == "__main__":
 			metavar="FILE"
 		)
 	args = arg_parser.parse_args()
-	inspector = EWFInspector(args.target, log=args.log, destination=args.destination)
+	inspector = EWFInspector(args.target[0], log=args.log)
 	inspector.start_log()
 	inspector.ewfverify()
 	inspector.ewfinfo()

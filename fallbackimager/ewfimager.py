@@ -103,9 +103,9 @@ if __name__ == "__main__":
 		coreutils = coreutils
 	)
 	imager.start_log()
-	imager.acquire()
+	imager.ewfacquire()
 	if args.verify:
-		imager.verify()
+		imager.ewfverify()
 	imager.close_log()
 	imager.infos.write()
 	settings.save()

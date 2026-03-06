@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
-from json import dumps
+from json import dumps, loads
 from pathlib import Path
 
 class Json(dict):
@@ -30,3 +30,8 @@ class Json(dict):
 	def write(self) -> None:
 		"""Write to JSON file"""
 		self.path.write_text(self.__repr__())
+
+	def read(self) -> None:
+		"""Read from JSON file"""
+		super().clear()
+		self.update(loads(self.path.read_text()))

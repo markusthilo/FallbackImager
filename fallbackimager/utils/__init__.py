@@ -283,6 +283,19 @@ class CoreUtils:
 		except IndexError:
 			return	# -> None if dev is not found by lsblk
 
+	@staticmethod
+	def get_mountpoints_of(path: Path | str) -> list[Path, ...]:
+		"""Get partition of given device"""
+		dirs = list()
+		for line in run(["mount"], capture_output=True, text=True).stdout.split("\n"):
+			try:
+				part, _, dir, _ = line.split(" ", 3)
+			except ValueError:
+				continue
+			if f"{path}" == part:
+				dirs.append(Path(dir))
+		return dirs
+
 	### root / sudo required ###
 
 	def __init__(self, password: str | None = None):
@@ -383,7 +396,7 @@ class CoreUtils:
 		self.chown(path)
 		return Path(path)
 
-	def mount(self, part: Path | str, mnt: Path | str | bool = None, ro: bool = True) -> Path:
+	def mount(self, part: Path | str, mnt: Path | str | None = None, ro: bool = True) -> Path:
 		"""Create dir to mount and mount given partition"""
 		if not mnt:
 			parent = self.mkdir(f"/run/media/{self.whoami()}", exists_ok=True)
@@ -419,12 +432,13 @@ class CoreUtils:
 		stdout, stderr = self.run(["umount", f"{mnt}"])
 		if stderr:
 			raise OSError(stderr)
-		if not rmdir:
-			return Path(mnt)
-		stdout, stderr = self.run(["rmdir", f"{mnt}"])
+		path = Path(mnt)
+		if not rmdir or not path.is_dir():
+			return path
+		stdout, stderr = self.run(["rmdir", f"{path}"])
 		if stderr:
 			raise OSError(stderr)
-		return Path(mnt)
+		return path
 
 	def set_ro(self, dev: Path | str) -> None:
 		"""Set block device to read only"""
