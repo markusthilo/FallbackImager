@@ -84,18 +84,20 @@ class EWFImager:
 			opts.append("-x")
 		return opts
 
-	def _echo_stdout(self, stdout: str) -> str | None:
+	def _log_stdout(self, stdout: str) -> str | None:
 		'''Echo stdout from ewfacquir or ewfverify'''
-		if ( stdout == "\n"	# empty line
-			or stdout.startswith("acquired ")
+		stdout = stdout.strip()
+		if not stdout:
+			return
+		if ( stdout.startswith("acquired ")
 			or stdout.startswith("completion in ")
 			or stdout.startswith("Status: ")
 			or stdout.startswith("This could take a while.")
 		):
-			self._echo(stdout.strip())
-			return None
-		else:
-			return stdout.strip()
+			self._echo(stdout)
+			return
+		self._log(stdout)
+		return stdout
 
 	def acquire(self) -> PipedPopen:
 		'''Run ewfacquire'''
@@ -171,8 +173,7 @@ class EWFImager:
 		proc = self._cu.popen(cmd)	### launch ewfacquire process
 		self._log(f"\nRunning: {proc}\n")
 		for stdout in proc.stdout:
-			if line := self._echo_stdout(stdout):
-				self._log(line)
+			if line := self._log_stdout(stdout):
 				if line.startswith('MD5 calculated '):
 					self.infos['ewfacquire_calculated_md5'] = line.split(':')[1].strip()
 				elif line.startswith('SHA1 calculated '):
@@ -196,8 +197,7 @@ class EWFImager:
 		proc = PipedPopen(cmd)	### launch ewfacquire process
 		self._log(f"\nRunning: {proc}\n")
 		for stdout in proc.stdout:
-			if line := self._echo_stdout(stdout):
-				self._log(line)
+			if line := self._log_stdout(stdout):
 				if line.startswith('MD5 stored '):
 					self.infos['ewfverify_stored_md5'] = line.split(':')[1].strip()
 				elif line.startswith('SHA1 stored '):
