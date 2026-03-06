@@ -107,6 +107,6 @@ if __name__ == "__main__":
 	if args.verify:
 		imager.verify()
 	imager.close_log()
-	imager.write_json()
+	imager.infos.write()
 	settings.save()
 	exit(0)

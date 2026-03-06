@@ -8,46 +8,25 @@ class Json(dict):
 	"""Read and write JSON files"""
 
 	@staticmethod
-	def _norm(arg):
-		if type(arg).__name__ in ("str", "int", "float", "bool", "None", "list", "dict"):
-			return arg, type(arg).__name__
-		return f"{arg}", "str"
-
-	@staticmethod
-	def _list(old):
-		new = list()
-		for value in old:
-			value_n, value_t = Json._norm(value)
-			if value_t == "list":
-				new.append(Json._list(value_n))
-			if value_t == "dict":
-				new.append(Json._dict(value_n))
-			else:
-				new.append(value_n)
-		return new
-
-	@staticmethod
-	def _dict(old):
-		new = dict()
-		for key, value in old.items():
-			key_n, key_t = Json._norm(key)
-			value_n, value_t = Json._norm(value)
-			if value_t == "list":
-				new[key_n] = Json._list(value_n)
-			if value_t == "dict":
-				new[key_n] = Json._dict(value_n)
-			else:
-				new[key_n] = value_n
-		return new
+	def norm(value: str | int | float | bool | list | set | tuple | dict | Path | None
+	) -> str | int | float | bool | list | dict | None:
+		"""Normalize value for JSON serialization"""
+		if type(value).__name__ in ("str", "int", "float", "bool", "NoneType"):
+			return value
+		if type(value).__name__ in ("list", "set", "tuple"):
+			return [Json.norm(v) for v in value]
+		if type(value).__name__ == "dict":
+			return {Json.norm(k): Json.norm(v) for k, v in value.items()}
+		return f"{value}"
 
 	def __init__(self, path: Path):
-		self._path = Path(path)
+		self.path = Path(path)
 		super().__init__()
 
-	def __repr__(self):
+	def __repr__(self) -> str:
 		"""String representation"""
-		return dumps(self._dict(self), indent=2)
+		return dumps(self.norm(dict(self)), indent=2)
 
 	def write(self) -> None:
 		"""Write to JSON file"""
-		self._path.write_text(self.__repr__())
+		self.path.write_text(self.__repr__())

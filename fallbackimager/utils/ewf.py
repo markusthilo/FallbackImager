@@ -47,8 +47,7 @@ class EWFImager:
 		self.directory = Path(destination_dir, self._gen_path(self._config.ewfacquire.directory))
 		self.target_file = self.directory / self._gen_path(self._config.ewfacquire.target_file)
 		self.log_file = self.directory / self._gen_path(self._config.ewfacquire.log_file)
-		self.json_file = self.directory / self._gen_path(self._config.ewfacquire.json_file)
-		self.infos = dict()	# infos to build JSON
+		self.infos = Json(self.directory / self._gen_path(self._config.ewfacquire.json_file))
 		self.source_size = Size(0)	# total size of all sources
 
 	def start_log(self) -> None:
@@ -64,10 +63,6 @@ class EWFImager:
 	def close_log(self) -> None:
 		'''Close log file'''
 		self._logfh.close()
-
-	def write_json(self) -> None:
-		'''Write acquisition info to JSON file'''
-		self.json_file.write_text(dumps(self.infos, indent=2))
 
 	def _gen_path(self, raw: str) -> Path:
 		string = raw.replace("%C", self.case_number).replace("%D", self.description).replace("%e", self._settings.examiner_name)
@@ -184,8 +179,12 @@ class EWFImager:
 					self.infos['ewfacquire_calculated_sha1'] = line.split(':')[1].strip()
 				elif line.startswith('SHA256 calculated '):
 					self.infos['ewfacquire_calculated_sha256'] = line.split(':')[1].strip()
+		ignore_suffix = (
+			Path(self._config.ewfacquire.log_file).suffix,
+			Path(self._config.ewfacquire.json_file).suffix
+		)
 		for path in self.target_file.parent.glob(f"{self.target_file.name}*"):
-			if path.suffix not in (self.log_file.suffix, self.json_file.suffix):
+			if path.suffix not in ignore_suffix:
 				self._cu.chown(path)
 		return proc
 
@@ -212,7 +211,6 @@ class EWFImager:
 				elif line.startswith('SHA256 calculated '):
 					self.infos['ewfverify_calculated_sha256'] = line.split(':')[1].strip()
 		return proc
-
 
 class EWFInspector:
 	'''Work with an EWF/E10 file'''

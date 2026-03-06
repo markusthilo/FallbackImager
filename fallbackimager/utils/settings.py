@@ -39,7 +39,6 @@ class Settings:
 			text += f"{key} = "
 			text += f'"{self.__dict__[key]}"' if isinstance(self.__dict__[key], str) else f"{repr(self.__dict__[key]).lower()}"
 			text += "\n"
-		print(text)
 		return
 		try:
 			self._path.write_text(text)
