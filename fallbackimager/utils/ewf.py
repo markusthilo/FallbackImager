@@ -47,7 +47,9 @@ class EWFImager:
 		self.directory = Path(destination_dir, self._gen_path(self._config.ewfacquire.directory))
 		self.target_file = self.directory / self._gen_path(self._config.ewfacquire.target_file)
 		self.log_file = self.directory / self._gen_path(self._config.ewfacquire.log_file)
+		self._logfh = None
 		self.infos = Json(self.directory / self._gen_path(self._config.ewfacquire.json_file))
+		self.stdout = None
 		self.source_size = Size(0)	# total size of all sources
 
 	def start_log(self) -> None:
@@ -58,11 +60,15 @@ class EWFImager:
 	def _log(self, msg: str) -> None:
 		'''Log message'''
 		self._echo(msg)
-		print(msg, file=self._logfh)
+		if self.stdout:
+			self.stdout.append(msg)
+		if self._logfh:
+			print(msg, file=self._logfh)
 
 	def close_log(self) -> None:
 		'''Close log file'''
-		self._logfh.close()
+		if self._logfh:
+			self._logfh.close()
 
 	def _gen_path(self, raw: str) -> Path:
 		string = raw.replace("%C", self.case_number).replace("%D", self.description).replace("%e", self._settings.examiner_name)
@@ -84,7 +90,7 @@ class EWFImager:
 			opts.append("-x")
 		return opts
 
-	def _log_stdout(self, stdout: str) -> str | None:
+	def _check_stdout(self, stdout: str) -> str | None:
 		'''Echo stdout from ewfacquir or ewfverify'''
 		stdout = stdout.strip()
 		if not stdout:
@@ -99,7 +105,7 @@ class EWFImager:
 		self._log(stdout)
 		return stdout
 
-	def acquire(self) -> PipedPopen:
+	def ewfacquire(self) -> PipedPopen:
 		'''Run ewfacquire'''
 		cmd = ["ewfacquire", "-u"]	# ewfacquire command line to run with Popen
 		cmd.extend(self._basic_options())
@@ -173,7 +179,7 @@ class EWFImager:
 		proc = self._cu.popen(cmd)	### launch ewfacquire process
 		self._log(f"\nRunning: {proc}\n")
 		for stdout in proc.stdout:
-			if line := self._log_stdout(stdout):
+			if line := self._check_stdout(stdout):
 				if line.startswith('MD5 calculated '):
 					self.infos['ewfacquire_calculated_md5'] = line.split(':')[1].strip()
 				elif line.startswith('SHA1 calculated '):
@@ -189,15 +195,19 @@ class EWFImager:
 				self._cu.chown(path)
 		return proc
 
-	def verify(self) -> PipedPopen:
-		'''Run verify'''
+	def ewfverify(self) -> PipedPopen:
+		'''Run ewfverify'''
 		cmd = ["ewfverify", "-u"]	# ewfacquire command line to run with Popen
 		cmd.extend(self._basic_options())
-		cmd.append(f"{self.target_file.with_suffix(".E01")}")
+		if self.target_file.with_suffix(".E01").is_file():
+			self.target_file = self.target_file.with_suffix(".E01")
+		elif self.target_file.with_suffix(".e01").is_file():
+			self.target_file = self.target_file.with_suffix(".e01")
+		cmd.append(f"{self.target_file}")
 		proc = PipedPopen(cmd)	### launch ewfacquire process
 		self._log(f"\nRunning: {proc}\n")
 		for stdout in proc.stdout:
-			if line := self._log_stdout(stdout):
+			if line := self._check_stdout(stdout):
 				if line.startswith('MD5 stored '):
 					self.infos['ewfverify_stored_md5'] = line.split(':')[1].strip()
 				elif line.startswith('SHA1 stored '):
@@ -212,49 +222,35 @@ class EWFImager:
 					self.infos['ewfverify_calculated_sha256'] = line.split(':')[1].strip()
 		return proc
 
-class EWFInspector:
-	'''Work with an EWF/E10 file'''
+class EWFInspector(EWFImager):
+	"""Investigate an EWF/E01 image"""
 
-	def __init__(self, ewf_path, log=None):
-		'''Initialize the Ewf class'''
-		self.image_path = Path(image_path)
-		self.ewfmount_path = Path(ewfmount_path)
-		self.log = Logger(log=log)
+	def __init__(self,
+		target_file: Path | str,
+		log: Path | str | None = None,
+		config: Config | None = None,
+		echo: object = print
+	):
+		self.target_file = Path(target_file)	# ewf/e01 file
+		self._config = config if config else Config()
+		self._echo = echo
+		self._log_file = Path(log) if log else None
+		self._logfh = None
+		self.infos = dict()
+		self.stdout = [f"{self.target_file}", "="*len(f"{self.target_file}"), '']
 
-	def check(self, image, outdir=None, filename=None, echo=print, log=None, hashes=None, sudo=None):
-		'''Verify image'''
+	def start_log(self) -> None:
+		'''Open new log file'''
+		if self.log_file:
+			self._logfh = self.log_file.open("w")
 
-		mount_path = Path(f'/tmp/{self.image_path.stem}_{self.hashes["md5"]}')
-		try:
-			mount_path.mkdir(exist_ok=True)
-		except Exception as ex:
-			self.log.warning(f'Unable to create directory {mount_path}\n{ex}')
-			return
-		proc = OpenProc([f'{self.ewfmount_path}', f'{self.image_path}', f'{mount_path}'], log=self.log)
-		if proc.echo_output() != 0:
-			self.log.error(f'ewfmount terminated with:\n{proc.stderr.read()}')
-		else:
-			ewf_path = mount_path.joinpath(next(mount_path.iterdir()))
-			xxd = PathUtils.read_bin(ewf_path)
-			self.log.info(f'Image starts with:\n\n{xxd}', echo=True)
-			self.log.info('Trying to read partition table')
-			ret = run(['fdisk', '-l', f'{ewf_path}'], capture_output=True, text=True)
-			if ret.stderr:
-				self.log.warning(ret.stderr)
-			else:
-				msg = ''
-				for line in ret.stdout.split('\n'):
-					if not line:
-						continue
-					line = sub(' {2,}', ' ', line)
-					if line.startswith(f'Disk {ewf_path}:'):
-						msg += f'This might be a disk image\nDisk size:{line.split(":", 1)[1]}\n'
-					elif line.startswith(f'{ewf_path}'):
-						msg += f'Part{line[len(f"{ewf_path}p"):]}\n'
-					else:
-						msg += f'{line}\n'
-				self.log.info(msg, echo=True)
-			ret = run(['umount', f'{mount_path}'], capture_output=True, text=True)
-			if ret.stderr:
-				self.log.warning(ret.stderr)
-			mount_path.rmdir()
+	def ewfinfo(self) -> PipedPopen:
+		'''Run ewfinfo'''
+		cmd = ["ewfinfo", "-u"]	# ewfacquire command line to run with Popen
+		if self._config.ewf.codepage:
+			cmd.extend(["-A", self._config.ewf.codepage])
+		cmd.append(f"{self.target_file}")
+		proc = PipedPopen(cmd)	### launch ewfacquire process
+		for stdout in proc.stdout:
+			self._check_stdout(stdout)
+		return proc

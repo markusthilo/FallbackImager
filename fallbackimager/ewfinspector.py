@@ -8,17 +8,17 @@ from utils.ewf import EWFVerify
 
 if __name__ == "__main__":
 	arg_parser = ArgumentParser(description="CLI for EWFInspector")
-	arg_parser.add_argument("-d", "--destination", type=Path, required=True,
-		help="Set the destination directory, parent of the directory containing the target file(s)", metavar="DIRECTORY"
+	arg_parser.add_argument("-l", "--log", type=Path,
+		help="Write infos to log file", metavar="FILE"
 	)
 	arg_parser.add_argument("target", nargs=1, type=Path,
-			help="The source file(s), device, partition or anything else that works with ewfacquire",
+			help="First E01/EWF file of image",
 			metavar="FILE"
 		)
 	args = arg_parser.parse_args()
-	inspector = EWFInspector(args.target, destination=args.destination)
-	inspector.start.log()
+	inspector = EWFInspector(args.target, log=args.log, destination=args.destination)
+	inspector.start_log()
 	inspector.ewfverify()
+	inspector.ewfinfo()
 	inspector.close_log()
-	inspector.write_json()
 	exit(0)
