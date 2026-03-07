@@ -2,10 +2,11 @@
 # -*- coding: utf-8 -*-
 
 from pathlib import Path
+from . import CoreUtils, PipedPopen
+from .size import Size
 from .config import Config
 from .settings import Settings
 from .json import Json
-from . import CoreUtils, Size, PipedPopen
 
 class EWFImager:
 	'''Acquire E01/EWF image'''

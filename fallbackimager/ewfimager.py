@@ -5,9 +5,9 @@ from argparse import ArgumentParser
 from pathlib import Path
 from sys import exit
 from getpass import getpass
+from utils import CoreUtils, Size, Mount
 from utils.config import Config
 from utils.settings import Settings
-from utils import CoreUtils, Size
 from utils.ewf import EWFImager
 
 if __name__ == "__main__":
@@ -20,13 +20,17 @@ if __name__ == "__main__":
 	)
 	arg_parser.add_argument("-C", "--case_number", type=str, required=True, help="Case number", metavar="STRING")
 	arg_parser.add_argument("-d", "--destination", type=Path, required=True,
-		help="Set the destination directory, parent of the directory containing the target file(s)", metavar="DIRECTORY"
+		help="Set the destination directory or mountable block device (e.g. partition /dev/sdb1).",
+		metavar="DIRECTORY|BLOCKDEVICE"
 	)
 	arg_parser.add_argument("-D", "--description", type=str, required=True,
 		help="Description (example: 'PC01 HD01')", metavar="STRING"
 	)
 	arg_parser.add_argument("-e", "--examiner_name", type=str, help="Examiner name", metavar="STRING")
 	arg_parser.add_argument("-E", "--evidence_number", type=str, required=True, help="Evidence number", metavar="STRING")
+	arg_parser.add_argument("--force_rw_mount", action="store_true",
+		help="Force mount -rw if destination is a partition - CAUTION: possibly sets parent block device to rw!"
+	)
 	arg_parser.add_argument("-m", "--media_type", type=str, choices=("fixed", "removable", "optical", "memory"),
 		help="Media type (default is fixed)", metavar="STRING"
 	)
@@ -92,7 +96,19 @@ if __name__ == "__main__":
 				break
 			if not coreutils:
 				raise OSError("No valid password given")
-	imager = EWFImager(args.sources, args.destination,
+	if args.destination.is_dir():
+		destination = args.destination
+		mount = None
+	elif args.destination.is_block_device():
+		if coreutils.is_ro(args.destination):
+			if args.force_rw_mount:
+				raise FutureWarning
+
+		mount = Mount(args.destination, coreutils, rw=True)
+		destination = mount.mnt
+	else:
+		raise ValueError(f"Destination '{args.destination}' is neither a directory nor a block device")
+	imager = EWFImager(args.sources, destination,
 		case_number = args.case_number,
 		evidence_number = args.evidence_number,
 		description = args.description,
@@ -108,5 +124,7 @@ if __name__ == "__main__":
 		imager.ewfverify()
 	imager.close_log()
 	imager.infos.write()
+	if mount:
+		mount.__del__()
 	settings.save()
 	exit(0)

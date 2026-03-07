@@ -13,69 +13,7 @@ from shlex import join as join_cmd
 from getpass import getpass
 from threading import Thread
 from typing import Generator
-
-
-class Size(int):
-	"""Byte size with "human readable representation"""
-
-	UNITS = {
-		"iec": {"EiB": 2**60, "PiB": 2**50, "TiB": 2**40, "GiB": 2**30, "MiB": 2**20, "kiB": 2**10},
-		"metric": {"EB": 10**18, "PB": 10**15, "TB": 10**12, "GB": 10**9, "MB": 10**6, "kB": 10**3}
-	}
-
-	def __new__(cls, arg: int | Path | str ) -> int:
-		"""Create Size from int, str, or Path"""
-		if isinstance(arg, Path):
-			return super().__new__(cls, arg.stat().st_size)
-		elif isinstance(arg, str):
-			for unit, value in (Size.UNITS["iec"] | Size.UNITS["metric"]).items():
-				if arg.lower().endswith(unit.lower()):
-					return super().__new__(cls, int(float(arg[:-len(unit)].strip()) * value))
-			if arg[-1] in "bB":
-				arg = arg[:-1]
-		return super().__new__(cls, int(arg))
-
-	def __repr__(self):
-		"""Generate readable size"""
-		v = list()
-		i = int(self)
-		for u_dict in self.UNITS.values():
-			for unit, value in u_dict.items():
-				if i >= value:
-					v.append(f"{i/value:.2f}"[:5].rstrip(".") + unit)
-					break
-		if len(v) < 2:
-			v.append(f"{i}B")
-		return "/".join(v)
-
-	def __add__(self, addend):
-		""" + """
-		return Size(int.__add__(self, addend))
-
-	def __sub__(self, subtrahend):
-		""" - """
-		return Size(int.__sub__(self, subtrahend))
-
-	def __mul__(self, factor):
-		""" * """
-		return Size(int.__mul__(self, factor))
-
-	def __truediv__(self, quotient):
-		""" / """
-		return Size(int.__floordiv__(self, quotient))
-
-	def __mod__(self, absolut):
-		""" % : Percentage of"""
-		return f"{int.__mul__(self, 100).__floordiv__(absolut)}%"
-
-	def strsize(self, iec=True, precision=2):
-		"""IEC or metric representation"""
-		i = int(self)
-		for unit, value in self.UNITS['iec' if iec else 'metric'].items():
-			if i >= value:
-				string = f"{i/value:.{precision}f}"
-				return f"{string}{unit}"
-		return f"{i}B"
+from .size import Size
 
 class PipedPopen(Popen):
 	"""Popen using PIPE for stdin, stdout and stderr"""
@@ -175,7 +113,7 @@ class CoreUtils:
 				"rev": dev["rev"] if dev["rev"] else None,
 				"serial": dev["serial"] if dev["serial"] else None,
 				"fstype": dev["fstype"],
-				"ro": dev["ro"] == "1",
+				"ro": dev["ro"] == 1,
 				"mountpoints": tuple(Path(mp) for mp in dev["mountpoints"])
 			} for dev in loads(run(cmd, capture_output=True, text=True).stdout)["blockdevices"]
 				if ( not no_zram or	not dev["path"].startswith("/dev/zram") )
@@ -396,7 +334,7 @@ class CoreUtils:
 		self.chown(path)
 		return Path(path)
 
-	def mount(self, part: Path | str, mnt: Path | str | None = None, ro: bool = True) -> Path:
+	def mount(self, part: Path | str, mnt: Path | str | None = None, ro: bool = False) -> Path:
 		"""Create dir to mount and mount given partition"""
 		if not mnt:
 			parent = self.mkdir(f"/run/media/{self.whoami()}", exists_ok=True)
@@ -427,30 +365,44 @@ class CoreUtils:
 			raise ChildProcessError(stderr)
 		return mnt
 
-	def umount(self, mnt: Path | str, rmdir: bool = False) -> Path:
+	def umount(self, target: Path | str, rmdir: bool = True) -> Path:
 		"""Use umount"""
-		stdout, stderr = self.run(["umount", f"{mnt}"])
+		if rmdir:
+			mnt = Path(target)
+			if mnt.is_block_device():
+				mntpts = self.get_mountpoints_of(target)
+				if not mntpts:
+					raise OSError(f"Unable to unmount and remove dir - '{target}' is not mounted")
+				if len(mntpts) > 1:
+					raise OSError(f"Unable to unmount and remove dirs - '{target}' is mounted multiple times")
+				mnt = mntpts[0]
+			elif not mnt.is_dir():
+				raise OSError(f"Unable to unmount - '{target}' is not a directory nor a block device")
+		stdout, stderr = self.run(["umount", f"{target}"])
 		if stderr:
-			raise OSError(stderr)
-		path = Path(mnt)
-		if not rmdir or not path.is_dir():
-			return path
-		stdout, stderr = self.run(["rmdir", f"{path}"])
+			raise ChildProcessError(stderr)
+		if not rmdir:
+			return mnt
+		stdout, stderr = self.run(["rmdir", f"{mnt}"])
 		if stderr:
-			raise OSError(stderr)
-		return path
+			raise ChildProcessError(stderr)
+		return mnt
 
-	def set_ro(self, dev: Path | str) -> None:
+	def set_ro(self, dev: Path | str) -> Path:
 		"""Set block device to read only"""
+		dev = self.get_rootdev_of(dev)
 		stdout, stderr = self.run(["blockdev", "--setro", f"{dev}"])
 		if stderr:
-			raise OSError(stderr)
+			raise ChildProcessError(stderr)
+		return dev
 
-	def set_rw(self, dev: Path | str) -> None:
+	def set_rw(self, dev: Path | str) -> Path:
 		"""Set block device to read and write access"""
+		dev = self.get_rootdev_of(dev)
 		stdout, stderr = self.run(["blockdev", "--setrw", f"{dev}"])
 		if stderr:
-			raise OSError(stderr)
+			raise ChildProcessError(stderr)
+		return dev
 
 	def init_blkdev(self,
 			dev: Path | str,
@@ -464,10 +416,10 @@ class CoreUtils:
 		name = name if name else "Volume"
 		stdout, stderr = self._run("parted", "--script", f"{dev}", "mklabel", table)
 		if stderr:
-			raise OSError(stderr)
+			raise ChildProcessError(stderr)
 		stdout, stderr = self._run("parted", "--script", f"{dev}", "mkpart", "primary", tp, "0%", "100%")
 		if stderr:
-			raise OSError(stderr)
+			raise ChildProcessError(stderr)
 		try:
 			part = self.get_partition_of(dev)[0]
 		except:
@@ -484,7 +436,7 @@ class CoreUtils:
 		cmd.extend([name, part])
 		stdout, stderr = self.run(cmd)
 		if stderr and not " lowercase labels " in stderr:
-			raise OSError(stderr)
+			raise ChildProcessError(stderr)
 		return part
 
 	def poweroff(self) -> None:
@@ -495,12 +447,29 @@ class CoreUtils:
 		"""Return file size"""
 		stdout, stderr = self.run(["stat", "-c", "%s", f"{path}"])
 		if stderr:
-			raise OSError(stderr)
+			raise ChildProcessError(stderr)
 		return Size(stdout)
 
 	def get_blockdev_size(self, path: Path | str) -> Size:
 		"""Return file size"""
 		stdout, stderr = self.run(["blockdev", "--getsize64", f"{path}"])
 		if stderr:
-			raise OSError(stderr)
+			raise ChildProcessError(stderr)
 		return Size(stdout)
+
+class Mount:
+	"""Mount functionality"""
+
+	def __init__(self, part: Path | str, coreutils: CoreUtils = CoreUtils(), rw: bool | str = True):
+		self._cu = coreutils
+		ro = self._cu.is_ro(part)
+		if rw == True and ro:
+			raise OSError(f"Device is read only, use rw='force' to set {part} to rw")
+		if rw == "force":
+			rw = True
+			if ro:
+				self._cu.set_rw(part)
+		self.mnt = self._cu.mount(part, ro=not rw)
+
+	def __del__(self):
+		self._cu.umount(self.mnt, rmdir=True)
