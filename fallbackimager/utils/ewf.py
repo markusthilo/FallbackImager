@@ -58,7 +58,7 @@ class EWFImager:
 		self.directory.mkdir(parents=True, exist_ok=True)
 		self._logfh = self.log_file.open("w")
 
-	def _log(self, msg: str) -> None:
+	def log(self, msg: str) -> None:
 		'''Log message'''
 		self._echo(msg)
 		if self.stdout:
@@ -103,7 +103,7 @@ class EWFImager:
 		):
 			self._echo(stdout)
 			return
-		self._log(stdout)
+		self.log(stdout)
 		return stdout
 
 	def ewfacquire(self) -> PipedPopen:
@@ -138,23 +138,26 @@ class EWFImager:
 			cmd.extend(["-P", f"{self._config.ewfacquire.bytes_per_sector}"])
 		if self._settings.add_options:
 			cmd.extend(self._settings.add_options)
+		self.infos['source'] = dict()
 		for src in self.sources:
 			src_path = Path(src)
 			if src_path.is_block_device():
 				size = self._cu.get_blockdev_size(src)
 				line = f"Source: block device {src}, {size}"
-				self._log(f"{line}\n{'='*len(str(line))}\n")
+				self.log(f"{line}\n{'='*len(str(line))}\n")
 				lsblk = self._cu.lsblk(src_path)
-				self.infos[src_path] = lsblk[src_path]
-				self._log("\n".join(f"{label}: {lsblk[src_path][key]}" for label, key in self.BLCKDEV_INFO.items()))
-				fdisk_l = self._cu.fdisk_l(src_path)
-				self._log(fdisk_l)
-			elif not src_path.is_file():
+				self.log("\n".join(f"{label}: {lsblk[src_path][key]}" for label, key in self.BLCKDEV_INFO.items()))
+				if self._cu.is_disk(src):
+					self.log(self._cu.fdisk_l(src_path))
+				self.infos['source'][src_path] = lsblk[src_path]
+			elif src_path.is_file():
 				size = self._cu.get_file_size(src)
 				line = f"Source: file {src}, {size}"
-				self._log(f"{line}\n{'='*len(str(line))}\n")
-				self._log(self._cu.file(src_path))
-				self._log("\n")
+				self.log(f"{line}\n{'='*len(str(line))}\n")
+				file_type = self._cu.file(src_path)
+				self.log(file_type)
+				self.log("\n")
+				self.infos['source'][f"{src}"] = {"size": f"{size}", "type": file_type}
 			else:
 				raise ValueError(f"Not a block device or a file: {src_path}")
 			self.source_size += size
@@ -178,23 +181,29 @@ class EWFImager:
 		cmd.extend(["-t", f"{self.target_file}"])
 		cmd.extend(f"{path}" for path in self.sources)
 		proc = self._cu.popen(cmd)	### launch ewfacquire process
-		self._log(f"\nRunning: {proc}\n")
+		self.log(f"\nRunning: {proc}\n")
+		self.infos['ewfacquire_success'] = False
 		for stdout in proc.stdout:
 			if line := self._check_stdout(stdout):
-				if line.startswith('MD5 calculated '):
+				if line.startswith('MD5 hash calculated '):
 					self.infos['ewfacquire_calculated_md5'] = line.split(':')[1].strip()
-				elif line.startswith('SHA1 calculated '):
+				elif line.startswith('SHA1 hash calculated '):
 					self.infos['ewfacquire_calculated_sha1'] = line.split(':')[1].strip()
-				elif line.startswith('SHA256 calculated '):
+				elif line.startswith('SHA256 hash calculated '):
 					self.infos['ewfacquire_calculated_sha256'] = line.split(':')[1].strip()
+				elif line.startswith('ewfacquire: SUCCESS'):
+					self.infos['ewfacquire_success'] = True
 		ignore_suffix = (
 			Path(self._config.ewfacquire.log_file).suffix,
 			Path(self._config.ewfacquire.json_file).suffix
 		)
 		for path in self.target_file.parent.glob(f"{self.target_file.name}*"):
 			if path.suffix not in ignore_suffix:
-				self._cu.chown(path)
-		return proc
+				try:
+					self._cu.chown(path)
+				except:
+					pass
+		return proc.wait()
 
 	def ewfverify(self) -> PipedPopen:
 		'''Run ewfverify'''
@@ -206,22 +215,25 @@ class EWFImager:
 			self.target_file = self.target_file.with_suffix(".e01")
 		cmd.append(f"{self.target_file}")
 		proc = PipedPopen(cmd)
-		self._log(f"\nRunning: {proc}\n")
+		self.log(f"\nRunning: {proc}\n")
+		self.infos['ewfverify_success'] = False
 		for stdout in proc.stdout:
 			if line := self._check_stdout(stdout):
-				if line.startswith('MD5 stored '):
+				if line.startswith('MD5 hash stored '):
 					self.infos['ewfverify_stored_md5'] = line.split(':')[1].strip()
-				elif line.startswith('SHA1 stored '):
+				elif line.startswith('SHA1 hash stored '):
 					self.infos['ewfverify_stored_sha1'] = line.split(':')[1].strip()
-				elif line.startswith('SHA256 calculated '):
+				elif line.startswith('SHA256 hash stored '):
 					self.infos['ewfverify_stored_sha256'] = line.split(':')[1].strip()
-				if line.startswith('MD5 calculated '):
+				if line.startswith('MD5 hash calculated '):
 					self.infos['ewfverify_calculated_md5'] = line.split(':')[1].strip()
-				elif line.startswith('SHA1 calculated '):
+				elif line.startswith('SHA1 hash calculated '):
 					self.infos['ewfverify_calculated_sha1'] = line.split(':')[1].strip()
-				elif line.startswith('SHA256 calculated '):
+				elif line.startswith('SHA256 hash calculated '):
 					self.infos['ewfverify_calculated_sha256'] = line.split(':')[1].strip()
-		return proc
+				elif line.startswith('ewfverify: SUCCESS'):
+					self.infos['ewfverify_success'] = True
+		return proc.wait()
 
 class EWFInspector(EWFImager):
 	"""Investigate an EWF/E01 image"""
@@ -254,4 +266,4 @@ class EWFInspector(EWFImager):
 		proc = PipedPopen(cmd)
 		for stdout in proc.stdout:
 			self._check_stdout(stdout)
-		return proc
+		return proc.wait()

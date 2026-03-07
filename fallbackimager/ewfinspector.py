@@ -18,7 +18,14 @@ if __name__ == "__main__":
 	args = arg_parser.parse_args()
 	inspector = EWFInspector(args.target[0], log=args.log)
 	inspector.start_log()
-	inspector.ewfverify()
-	inspector.ewfinfo()
+	try:
+		inspector.ewfverify()
+	except Exceptions as e:
+		imager.log(f"{type(e).__name__}: {e}")
+	else:
+		try:
+			inspector.ewfinfo()
+		except Exceptions as e:
+			imager.log(f"{type(e).__name__}: {e}")
 	inspector.close_log()
 	exit(0)

@@ -100,12 +100,21 @@ if __name__ == "__main__":
 		destination = args.destination
 		mount = None
 	elif args.destination.is_block_device():
-		if coreutils.is_ro(args.destination):
-			if args.force_rw_mount:
-				raise FutureWarning
-
-		mount = Mount(args.destination, coreutils, rw=True)
-		destination = mount.mnt
+		if mountpoints := coreutils.get_mountpoints_of(args.destination):
+			destination = mountpoints[0]
+			mount = None
+		else:
+			if coreutils.is_ro(args.destination):
+				if not args.force_rw_mount and "yes" != input(f"""
+WARNING: Device {args.destination} is currently read-only.
+Mounting it as read-write may affect the parent block device!
+Do you want to continue and mount as read-write? (yes/no): """).strip().lower():
+					raise SystemExit("Operation cancelled by user.")
+				else:
+					mount = Mount(args.destination, coreutils, rw="force")
+			else:
+				mount = Mount(args.destination, coreutils, rw=True)
+			destination = mount.mnt
 	else:
 		raise ValueError(f"Destination '{args.destination}' is neither a directory nor a block device")
 	imager = EWFImager(args.sources, destination,
@@ -119,12 +128,17 @@ if __name__ == "__main__":
 		coreutils = coreutils
 	)
 	imager.start_log()
-	imager.ewfacquire()
-	if args.verify:
-		imager.ewfverify()
-	imager.close_log()
+	try:
+		imager.ewfacquire()
+		if args.verify:
+			imager.ewfverify()
+	except Exceptions as e:
+		imager.log(f"{type(e).__name__}: {e}")
 	imager.infos.write()
-	if mount:
-		mount.__del__()
+	imager.close_log()
 	settings.save()
+	if mount and input(f"""
+Finished writing to {args.destination}.
+Unmount?  (yes/no): """).strip().lower() in ("y", "yes"):
+		mount.umount()
 	exit(0)

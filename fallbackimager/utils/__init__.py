@@ -11,7 +11,7 @@ from os import access, R_OK
 from json import loads
 from shlex import join as join_cmd
 from getpass import getpass
-from threading import Thread
+from time import sleep
 from typing import Generator
 from .size import Size
 
@@ -194,23 +194,23 @@ class CoreUtils:
 			return
 
 	@staticmethod
-	def dev_is_type(dev: Path, str, tp: str) -> bool | None:
-		"""Use lsblk with JSON output to check if device is of given type"""
+	def dev_type(dev: Path | str) -> str | None:
+		"""Use lsblk with JSON output to get type"""
 		try:
 			return loads(run(["lsblk", "--json", "-o", "TYPE", f"{dev}"],
-				capture_output=True, text=True).stdout)["blockdevices"][0]["type"] == tp
+				capture_output=True, text=True).stdout)["blockdevices"][0]["type"]
 		except IndexError:
 			return	# -> None if dev is not found by lsblk
 
 	@staticmethod
 	def is_disk(dev: Path | str) -> bool | None:
 		"""Use lsblk with JSON output to check if device is a disk"""
-		return CoreUtils.dev_is_type(dev, "disk")
+		return CoreUtils.dev_type(dev) == "disk"
 
 	@staticmethod
 	def is_partition(dev: Path | str) -> bool | None:
 		"""Use lsblk with JSON output to check if device is a partition"""
-		return CoreUtils.dev_is_type(dev, "part")
+		return CoreUtils.dev_type(dev) == "part"
 
 	@staticmethod
 	def is_ro(dev: Path | str) -> bool | None:
@@ -233,6 +233,14 @@ class CoreUtils:
 			if f"{path}" == part:
 				dirs.append(Path(dir))
 		return dirs
+
+	@staticmethod
+	def is_empty_dir(path: Path | str) -> bool | None:
+		"""Return True if directory is empty, False if populated, None if not a directory"""
+		path = Path(path)
+		if not path.is_dir():
+			return
+		return not any(path.iterdir())
 
 	### root / sudo required ###
 
@@ -336,6 +344,9 @@ class CoreUtils:
 
 	def mount(self, part: Path | str, mnt: Path | str | None = None, ro: bool = False) -> Path:
 		"""Create dir to mount and mount given partition"""
+		part = Path(part)
+		if part in self.get_mounted_partitions():
+			raise OSError(f"Unable to mount - '{part}' is already mounted")
 		if not mnt:
 			parent = self.mkdir(f"/run/media/{self.whoami()}", exists_ok=True)
 			if label := self.get_label(part):
@@ -344,14 +355,15 @@ class CoreUtils:
 				name = uuid
 			else:
 				name = self.gen_uniq()
-			mnt = f"{parent}/{name}"
-			try:
-				mnt = self.mkdir(mnt)
-			except:
+			mnt = parent / name
+			if not self.is_empty_dir(mnt):
 				try:
-					mnt = self.mkdir(f"{parent}/{self.gen_uniq()}")
+					mnt = self.mkdir(mnt)
 				except:
-					raise OSError("Cannot create mountpoint")
+					try:
+						mnt = self.mkdir(f"{parent}/{self.gen_uniq()}")
+					except:
+						raise OSError("Cannot create mountpoint")
 		else:
 			mnt = self.mkdir(mnt, exists_ok=True)
 		cmd = ["mount", "-o"]
@@ -359,13 +371,13 @@ class CoreUtils:
 			cmd.append("ro,umask=0222")
 		else:
 			cmd.append("rw,umask=0000")
-		cmd.extend([part, mnt])
+		cmd.extend([f"{part}", f"{mnt}"])
 		stdout, stderr = self.run(cmd)
 		if stderr:
 			raise ChildProcessError(stderr)
 		return mnt
 
-	def umount(self, target: Path | str, rmdir: bool = True) -> Path:
+	def umount(self, target: Path | str, rmdir: bool = True, retries: int = 10) -> Path:
 		"""Use umount"""
 		if rmdir:
 			mnt = Path(target)
@@ -378,7 +390,10 @@ class CoreUtils:
 				mnt = mntpts[0]
 			elif not mnt.is_dir():
 				raise OSError(f"Unable to unmount - '{target}' is not a directory nor a block device")
-		stdout, stderr = self.run(["umount", f"{target}"])
+		for _ in range(retries):
+			stdout, stderr = self.run(["umount", f"{target}"])
+			if not stderr:
+				break
 		if stderr:
 			raise ChildProcessError(stderr)
 		if not rmdir:
@@ -458,7 +473,7 @@ class CoreUtils:
 		return Size(stdout)
 
 class Mount:
-	"""Mount functionality"""
+	"""Mount and keep while objet exists"""
 
 	def __init__(self, part: Path | str, coreutils: CoreUtils = CoreUtils(), rw: bool | str = True):
 		self._cu = coreutils
@@ -471,5 +486,6 @@ class Mount:
 				self._cu.set_rw(part)
 		self.mnt = self._cu.mount(part, ro=not rw)
 
-	def __del__(self):
+	def umount(self) -> None:
+		"""Unmount"""
 		self._cu.umount(self.mnt, rmdir=True)
