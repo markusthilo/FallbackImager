@@ -472,6 +472,23 @@ class CoreUtils:
 			raise ChildProcessError(stderr)
 		return Size(stdout)
 
+class RootDevs:
+	"""Show newly attached block devices"""
+
+	def __init__(self):
+		self._old_devs = set(CoreUtils.get_rootdevs())
+		print(self._old_devs)
+
+	def get_new(self) -> set[Path, ...] | None:
+		"""Return set of newly attached root block devices"""
+		devs = set(CoreUtils.get_rootdevs())
+		if devs == self._old_devs:
+			return
+		if new_devs := devs - self._old_devs:
+			self._old_devs = devs
+			return new_devs
+		self._old_devs = devs
+
 class Mount:
 	"""Mount and keep while objet exists"""
 

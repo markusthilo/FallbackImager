@@ -21,6 +21,81 @@ from utils import CoreUtils
 from utils.config import Config
 from utils.settings import Settings
 from utils.interfaces import BlckD
+from utils.ewf import EWFImager
+
+
+class EWFImagerDialog(ModalScreen):
+	"""Modal dialog for EWF Imager parameters"""
+	
+	CSS = """
+	EWFImagerDialog {
+		align: center middle;
+	}
+	
+	#dialog {
+		width: 70;
+		height: auto;
+		border: thick $primary;
+		background: $surface;
+		padding: 1 2;
+	}
+	
+	.input_row {
+		height: 3;
+		margin: 0 0;
+	}
+	
+	#button_container {
+		align: center middle;
+		height: 3;
+		margin: 1 0;
+	}
+	"""
+	
+	def __init__(self, sources: list[Path], destination: Path):
+		super().__init__()
+		self.sources = sources
+		self.destination = destination
+	
+	def compose(self) -> ComposeResult:
+		with Container(id="dialog"):
+			yield Label("EWF Imager Parameters")
+			with Vertical(classes="input_row"):
+				yield Label("Case Number:")
+				yield Input(placeholder="Case number", id="case_number")
+			with Vertical(classes="input_row"):
+				yield Label("Evidence Number:")
+				yield Input(placeholder="Evidence number", id="evidence_number")
+			with Vertical(classes="input_row"):
+				yield Label("Description:")
+				yield Input(placeholder="Description", id="description")
+			with Vertical(classes="input_row"):
+				yield Label("Examiner Name (optional):")
+				yield Input(placeholder="Examiner name", id="examiner_name")
+			with Vertical(classes="input_row"):
+				yield Label("Media Type:")
+				yield Select([("fixed", "fixed"), ("removable", "removable"), ("optical", "optical"), ("memory", "memory")], value="fixed", id="media_type")
+			with Vertical(classes="input_row"):
+				yield Checkbox("Verify after acquisition", id="verify")
+			with Horizontal(id="button_container"):
+				yield Button("Start", variant="primary", id="start_btn")
+				yield Button("Cancel", variant="default", id="cancel_btn")
+	
+	def on_button_pressed(self, event: Button.Pressed) -> None:
+		if event.button.id == "start_btn":
+			params = {
+				"case_number": self.query_one("#case_number", Input).value,
+				"evidence_number": self.query_one("#evidence_number", Input).value,
+				"description": self.query_one("#description", Input).value,
+				"examiner_name": self.query_one("#examiner_name", Input).value or None,
+				"media_type": self.query_one("#media_type", Select).value,
+				"verify": self.query_one("#verify", Checkbox).value
+			}
+			if not params["case_number"] or not params["evidence_number"] or not params["description"]:
+				return
+			self.dismiss(params)
+		else:
+			self.dismiss(None)
 
 
 class PasswordDialog(ModalScreen):
@@ -74,7 +149,32 @@ class SelectableDirectoryTree(DirectoryTree):
 	def __init__(self, *args, **kwargs):
 		super().__init__(*args, **kwargs)
 		self.selected_files = set()
-
+	
+	def render_label(self, node, base_style, style):
+		"""Override to add visual indicator for selected files"""
+		label = super().render_label(node, base_style, style)
+		if node.data and str(node.data.path) in self.selected_files:
+			label.stylize("bold reverse")
+		return label
+	
+	def on_tree_node_expanded(self, event) -> None:
+		"""Reload tree when a node is expanded"""
+		event.stop()
+	
+	def on_key(self, event) -> None:
+		"""Handle space key for selection"""
+		if event.key == "space":
+			if self.cursor_node and self.cursor_node.data:
+				path = self.cursor_node.data.path
+				if not path.is_dir():
+					file_path = str(path)
+					if file_path in self.selected_files:
+						self.selected_files.remove(file_path)
+					else:
+						self.selected_files.add(file_path)
+					self.cursor_node.refresh()
+					event.prevent_default()
+					event.stop()
 
 class FallbackImagerTUI(App):
 	"""FallbackImager Terminal User Interface using Textual"""
@@ -144,16 +244,20 @@ class FallbackImagerTUI(App):
 	Button {
 		margin: 0 1;
 	}
+	
+	.selected {
+		background: $accent;
+	}
 	"""
 	
 	BINDINGS = [
 		Binding("q", "quit", "Quit"),
 		Binding("tab", "switch_panel", "Switch Panel"),
-		Binding("space", "toggle_file", "Toggle File"),
 		Binding("g", "get_selected", "Get Selected"),
 		Binding("t", "toggle_theme", "Theme"),
+		Binding("r", "refresh_trees", "Refresh"),
 	]
-	
+
 	def compose(self) -> ComposeResult:
 		with Horizontal(id="panels"):
 			with Vertical(id="left_panel"):
@@ -169,7 +273,8 @@ class FallbackImagerTUI(App):
 		with Horizontal(id="button_panel"):
 			yield Select([(theme, theme) for theme in self._config.tui.available_themes], value=self._settings.theme, id="theme_select")
 			yield Checkbox("Write Block", value=self._settings.writeblock, id="writeblock_checkbox")
-			yield Button("Copy", id="btn_copy", variant="primary")
+			yield Button("EWFImager", id="btn_ewfimager", variant="primary")
+			yield Button("Copy", id="btn_copy")
 			yield Button("Move", id="btn_move")
 			yield Button("Hash", id="btn_hash")
 			yield Button("Image", id="btn_image")
@@ -181,6 +286,10 @@ class FallbackImagerTUI(App):
 	def on_mount(self) -> None:
 		log = self.query_one("#log", Log)
 		log.write_line("FallbackImager TUI started")
+		for node in self.query_one("#right_tree", DirectoryTree).root.children:
+			if node.data and str(node.data.path) == "/home":
+				node.expand()
+				break
 		if CoreUtils.i_am_root() or CoreUtils.no_pw_sudo():
 			try:
 				self._cu = CoreUtils()
@@ -191,7 +300,7 @@ class FallbackImagerTUI(App):
 				self.exit()
 		else:
 			self.push_screen(PasswordDialog(), self.handle_password)
-	
+
 	def _init_blckd(self, log: Log) -> None:
 		"""Initialize BlckD after CoreUtils is ready"""
 		log.write_line("Initializing BlckD...")
@@ -202,6 +311,51 @@ class FallbackImagerTUI(App):
 		if self._settings.writeblock:
 			self._blckd.start()
 			log.write_line("Write blocking enabled on startup from settings")
+
+	def handle_ewfimager(self, params: dict | None) -> None:
+		log = self.query_one("#log", Log)
+		if not params:
+			log.write_line("EWF Imager cancelled")
+			return
+		
+		left_tree = self.query_one("#left_tree", SelectableDirectoryTree)
+		sources = [Path(f) for f in left_tree.selected_files]
+		right_tree = self.query_one("#right_tree", DirectoryTree)
+		destination = right_tree.cursor_node.data.path
+		if not destination.is_dir():
+			destination = destination.parent
+		
+		log.write_line(f"Starting EWF acquisition...")
+		log.write_line(f"Sources: {', '.join(str(s) for s in sources)}")
+		log.write_line(f"Destination: {destination}")
+		
+		log.write_line(f"DEBUG: --- stop here ---")
+		return
+
+		try:
+			imager = EWFImager(
+				sources=sources,
+				destination_dir=destination,
+				case_number=params["case_number"],
+				evidence_number=params["evidence_number"],
+				description=params["description"],
+				examiner_name=params["examiner_name"],
+				media_type=params["media_type"],
+				config=self._config,
+				settings=self._settings,
+				coreutils=self._cu,
+				echo=log.write_line
+			)
+			imager.stdout = []
+			imager.start_log()
+			imager.ewfacquire()
+			if params["verify"]:
+				imager.ewfverify()
+			imager.close_log()
+			imager.infos.write()
+			log.write_line("EWF acquisition completed")
+		except Exception as e:
+			log.write_line(f"Error during EWF acquisition: {e}")
 
 	def handle_password(self, password: str | None) -> None:
 		log = self.query_one("#log", Log)
@@ -229,6 +383,24 @@ class FallbackImagerTUI(App):
 		
 		if event.button.id == "btn_quit":
 			self.exit()
+		elif event.button.id == "btn_ewfimager":
+			left_tree = self.query_one("#left_tree", SelectableDirectoryTree)
+			right_tree = self.query_one("#right_tree", DirectoryTree)
+			
+			sources = [Path(f) for f in left_tree.selected_files]
+			if not sources:
+				log.write_line("Error: No source files selected (use space to select)")
+				return
+			
+			if not right_tree.cursor_node or not right_tree.cursor_node.data:
+				log.write_line("Error: No destination selected")
+				return
+			
+			destination = right_tree.cursor_node.data.path
+			if not destination.is_dir():
+				destination = destination.parent
+			
+			self.push_screen(EWFImagerDialog(sources, destination), self.handle_ewfimager)
 		else:
 			log.write_line(f"Button pressed: {event.button.label}")
 	
@@ -265,19 +437,13 @@ class FallbackImagerTUI(App):
 		log = self.query_one("#log", Log)
 		log.write_line(f"Theme changed to: {self._settings.theme}")
 	
-	def action_toggle_file(self) -> None:
-		left_tree = self.query_one("#left_tree", SelectableDirectoryTree)
-		if left_tree.cursor_node:
-			node = left_tree.cursor_node
-			if node.data and node.data.path.is_file():
-				file_path = str(node.data.path)
-				if file_path in left_tree.selected_files:
-					left_tree.selected_files.remove(file_path)
-					node.remove_class("selected")
-				else:
-					left_tree.selected_files.add(file_path)
-					node.add_class("selected")
-	
+	def action_refresh_trees(self) -> None:
+		"""Refresh both directory trees"""
+		self.query_one("#left_tree", SelectableDirectoryTree).reload()
+		self.query_one("#right_tree", DirectoryTree).reload()
+		log = self.query_one("#log", Log)
+		log.write_line("Directory trees refreshed")
+
 	def action_get_selected(self) -> None:
 		left_tree = self.query_one("#left_tree", SelectableDirectoryTree)
 		log = self.query_one("#log", Log)
