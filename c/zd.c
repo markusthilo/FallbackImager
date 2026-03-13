@@ -5,7 +5,7 @@
 /* License: GPL-3 */
 
 /* Version */
-const char *VERSION = "1.0.2_2026-03-08";
+const char *VERSION = "1.0.2_2026-03-13";
 
 #include <stdlib.h>
 #include <stdio.h>
@@ -106,10 +106,6 @@ void help(const int r) {
 	exit(r);
 }
 
-
-
-
-
 /* Set file pointer to given offset */
 void set_pointer(target_t *target, const size_t offset) {
 	const size_t position = target->ptr + offset;
@@ -120,19 +116,15 @@ void set_pointer(target_t *target, const size_t offset) {
 	}
 }
 
-/* Move file pointer by given offset*/
-void move_pointer(target_t *target, const size_t offset) {
-	if ( fseek(target->file, offset, SEEK_CUR) != 0 ) {
-		fprintf(stderr, "Error: could not move pointer to position %ld in %s\n", target->ptr + offset, target->path);
+/* Set file pointer to 0 = beginning */
+void reset_pointer(target_t *target) {
+	target->ptr = target->offset;
+	if ( fseek(target->file, target->ptr, SEEK_SET) != 0 ) {
+		fprintf(stderr, "Error: could not point to the offset %lld of %s\n",
+			target->offset, target->path);
 		fclose(target->file);
 		sysexit(1);
 	}
-}
-
-/* Set file pointer to 0 = beginning */
-void reset_pointer(target_t *target) {
-	rewind(target->file);
-	target->ptr = 0;
 }
 
 /* Check if block is wiped */
@@ -147,63 +139,104 @@ int check_bytes(const uint8_t *block, const config_t *conf, const size_t bs){
 	return 0;
 }
 
-/* Print bad blocks */
-void print_bad_blocks(const badblocks_t *badblocks) {
-	printf("Found %d bad block(s) (OFFSET/ERROR -> r = read error, w = write error, u = unwiped block):",
-		badblocks->cnt);
-	for (int i=0; i<badblocks->cnt; i++) {
-			if ( i % 4 == 0 ) printf("\n");
-			else printf("  ");
-		printf("%*ld/%c", 20, badblocks->offsets[i], badblocks->errors[i]);
-	}
-	printf("\n");
+/* Print bad blocks to stderr */
+void bad_blocks_error(const badblocks_t *badblocks) {
+	fprintf(stderr, ": found ");
+	if ( badblocks->write > 0 ) fprintf(stderr, "%d write error(s) occured, ", badblocks->write);
+	if ( badblocks->read > 0 ) fprintf(stderr, "%d read error(s) occured, ", badblocks->read);
+	if ( badblocks->diff > 0 ) fprintf(stderr, "%d differing block(s), ", badblocks->diff);
 }
 
 /* Check for too many bad blocks */
-void check_max_bad_blocks(const target_t *target, badblocks_t *badblocks) {
-	if ( badblocks->max > badblocks->cnt++ ) return;
-	fclose(target->file);
-	printf("\n\n");
-	print_bad_blocks(badblocks);
-	fprintf(stderr, "Error: aborting because of too many bad blocks\n");
+void check_max_bad_blocks(target_t *target, const badblocks_t *badblocks) {
+	if ( badblocks->read + badblocks->write + badblocks->diff <= badblocks->max ) return;
+	fclose(target);
+	fprintf(stderr, "\nError");
+	bad_blocks_error(badblocks);
+	fprintf(stderr, "aborting\n");
 	sysexit(1);
 }
 
+/* Reset bad blocks counters to 0 */
+void reset_badblocks(badblocks_t *badblocks) {
+	badblocks->read = 0;
+	badblocks->write = 0;
+	badblocks->diff = 0;
+}
+
 /* Handle unwiped block */
-void wipe_error(const target_t *target, badblocks_t *badblocks, const size_t bs) {
-	badblocks->offsets[badblocks->cnt] = target->ptr;
-	badblocks->errors[badblocks->cnt] = 'u';
+void wipe_error(target_t *target, badblocks_t *badblocks) {
+	badblocks->diff++;	// increase wipe errors
 	check_max_bad_blocks(target, badblocks);
 }
 
+
+
 /* Handle read error */
-int read_error(target_t *target, const config_t *conf, badblocks_t *badblocks, const size_t bs) {
-	fprintf(stderr, "\nError: read error at offset %ld\n", target->ptr);
+void read_error(target_t *target, const config_t *conf, badblocks_t *badblocks, const size_t bs) {
 	uint8_t *block = malloc(bs);
 	for (int pass=0; pass<badblocks->retry; pass++) {	// loop retries
 		set_pointer(target, 0);
-		if ( fread(block, bs, 1, target->file) == 1 ) return 0;
+		if ( fread(block, bs, 1, target->file) == 1 ) {
+			free(block);
+			return;
+		}
 	}
-	badblocks->offsets[badblocks->cnt] = target->ptr;	// add this bad block
-	badblocks->errors[badblocks->cnt] = 'r';	// mark as read error
+	free(block);
+	badblocks->read++;	// increase read errors
 	check_max_bad_blocks(target, badblocks);
 	set_pointer(target, bs);	// point to next block
-	return -1;
 }
 
 /* Handle write error */
 void write_error(target_t *target, const config_t *conf, badblocks_t *badblocks, const size_t bs) {
-	fprintf(stderr, "\nError: write error at offset %ld\n", target->ptr);
-	uint8_t *block = malloc(bs);
+
 	for (int pass=0; pass<badblocks->retry; pass++) {	// loop retries
 		set_pointer(target, 0);
 		if ( fwrite(conf->block, bs, 1, target->file) == 1 ) return;
 	}
-	badblocks->offsets[badblocks->cnt] = target->ptr;	// add this bad block
-	badblocks->errors[badblocks->cnt] = 'w';	// mark as read error
+	badblocks->write++;	// increase write errors
 	check_max_bad_blocks(target, badblocks);
-	set_pointer(target, bs);	// go to next block
+	set_pointer(target, bs);	// point to next block
 }
+
+/* Print target, block size, offset, left bytes and value */
+void print_parameters(target_t *target, const config_t *conf) {
+	printf(" %s\nBlock size: %lld bytes\nOffset: %lld bytes\nOmit at end: %lld bytes\nByte value: 0x%02x\n",
+		target->path, conf->bs, target->offset, target->omit, conf->value);
+}
+
+/* Print human readable size */
+void print_size(const LONGLONG size) {
+	if ( size < 0x400LL ) printf("%lld bytes", size);
+	else if ( size < 0x100000LL ) printf("%lld KiB", size>>10);
+	else if ( size < 0x40000000LL ) printf("%lld MiB", size>>20);
+	else if ( size < 0x10000000000LL ) printf("%lld GiB", size>>30);
+	else if ( size < 0x4000000000000LL ) printf("%lld TiB", size>>40);
+	else printf("%lld PiB", size>>50);
+}
+
+/* Print time */
+void print_time(time_t t) {
+	int hours = t / 3600;
+	t -= hours * 3600;
+	int minutes = t / 60;
+	t -= minutes * 60;
+	printf("%02d:%02d:%02d", hours, minutes, t);
+}
+
+/* Print time pass took */
+void print_proc_time(const time_t start_time) {
+	printf(" took ");
+	print_time(time(NULL) - start_time);
+	printf("\n");
+}
+
+
+
+
+
+
 
 /* Print progress */
 clock_t print_progress(const target_t *target) {
