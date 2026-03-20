@@ -97,6 +97,7 @@ class EWFImager:
 		if not stdout:
 			return
 		if ( stdout.startswith("acquired ")
+			or stdout.startswith("verified ")
 			or stdout.startswith("completion in ")
 			or stdout.startswith("Status: ")
 			or stdout.startswith("This could take a while.")

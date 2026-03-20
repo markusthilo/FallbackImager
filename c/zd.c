@@ -5,7 +5,7 @@
 /* License: GPL-3 */
 
 /* Version */
-const char *VERSION = "1.0.2_2026-03-13";
+const char *VERSION = "1.0.2_2026-03-20";
 
 #include <stdlib.h>
 #include <stdio.h>
@@ -170,8 +170,6 @@ void wipe_error(target_t *target, badblocks_t *badblocks) {
 	check_max_bad_blocks(target, badblocks);
 }
 
-
-
 /* Handle read error */
 void read_error(target_t *target, const config_t *conf, badblocks_t *badblocks, const size_t bs) {
 	uint8_t *block = malloc(bs);
@@ -232,28 +230,34 @@ void print_proc_time(const time_t start_time) {
 	printf("\n");
 }
 
-
-
-
-
-
-
 /* Print progress */
-clock_t print_progress(const target_t *target) {
-	printf("\r...%*d%% / %*ld of%*ld bytes",
-		4, (int)((100*target->ptr)/target->size), 20, target->ptr, 20, target->size);
+clock_t print_progress(const target_t *target, const time_t start_time) {
+	float percent = (target->ptr * 100) / target->size;
+	printf("\r... %d%%, ", (int)percent);
+	print_size(target->ptr);
+	printf(" / ");
+	print_size(target->size);
+	printf(", ");
+	time_t passed = time(NULL) - start_time;
+	print_time(passed);
+	if  ( percent > 0 ) {
+		time_t remain = ( passed * (100 - percent) ) / percent;
+		printf(", ETA ");
+		print_time(remain);
+		printf("   ");
+	} else printf("              ");
 	fflush(stdout);
 	return time(NULL);
 }
 
 /* Wipe target, overwrite all */
-void wipe_all(target_t *target, const config_t *conf, badblocks_t *badblocks) {
+void wipe_all(target_t *target, const config_t *conf, badblocks_t *badblocks, time_t start_time) {
 	if ( target->size >= conf->bs ) {
-		clock_t now = print_progress(target);
+		clock_t now = print_progress(target, start_time);
 		for (off_t bc=0; bc<target->blocks; bc++) {
 			if ( fwrite(conf->block, conf->bs, 1, target->file) != 1 )
 				write_error(target, conf, badblocks, conf->bs);
-			if ( time(NULL) > now ) now = print_progress(target);
+			if ( time(NULL) > now ) now = print_progress(target, start_time);
 			target->ptr += conf->bs;
 		}
 	}
@@ -261,7 +265,7 @@ void wipe_all(target_t *target, const config_t *conf, badblocks_t *badblocks) {
 		if ( fwrite(conf->block, target->leftbytes, 1, target->file) != 1 )
 				write_error(target, conf, badblocks, target->leftbytes);
 	target->ptr = target->size;
-	print_progress(target);
+	print_progress(target, start_time);
 }
 
 /* Convert value of a command line argument to integer >= 0, return -1 if NULL */
@@ -274,168 +278,142 @@ int uint_arg(const char *value, const char arg) {
 	sysexit(1);
 }
 
+/* Convert value of a command line argument to longlong integer >= 0, return -1 if NULL */
+int64_t ull_arg(const char *value, const char arg) {
+	if ( value == NULL ) return -1;
+	int64_t res = atoll(value);
+	if ( res >= 1 ) return res;
+	if ( strcmp(value, "0") == 0 ) return 0;
+	fprintf(stderr, "Error: -%c needs an unsigned integer value (bytes)\n", arg);
+	sysexit(1);
+}
+
 /* Main function - program starts here */
 int main(int argc, char **argv) {
 	if ( ( argc > 1 )	// show help
 	&& ( ( ( argv[1][0] == '-' ) && ( argv[1][1] == '-' ) && ( argv[1][2] == 'h' ) )
 	|| ( ( argv[1][0] == '-' ) && ( argv[1][1] == 'h' ) ) ) ) help(0);
 	else if ( argc < 2 ) help(1);	// also show help if no argument is given but return with exit(1)
-	time(&glob_time);	// start messsuring time
 	char opt;	// command line options
 	target_t target;	// drive or file
 	config_t conf;	// options for wipe process
+	conf.bs = 4096; // default block size on normal = selective wipe
 	badblocks_t badblocks;	// to abort after n bad blocks
-	time_t start_time;	// to measure time
 	int todo = 0;	// 0 = selective wipe, 1 = all blocks, 2 = 2pass, 3 = verify
-	char *barg = NULL, *farg = NULL, *marg = NULL, *rarg = NULL;	// pointer to command line args
-	while ((opt = getopt(argc, argv, "avxb:f:m:r:")) != -1)	// command line arguments
+	time_t start_time;	// to measure
+	char *barg = NULL, *earg = NULL, *farg = NULL, *garg = NULL, *marg = NULL, *oarg = NULL, *rarg = NULL;	// args
+	while ((opt = getopt(argc, argv, "ab:e:f:g:m:o:r:vx")) != -1)	// command line arguments
 		switch (opt) {
-			case 'a': if ( todo == 0 ) { todo = 1; break; }
-			case 'x': if ( todo == 0 ) { todo = 2; break; }
-			case 'v': if ( todo == 0 ) { todo = 3; break; }
+			case 'a': if ( todo == 0 ) { todo = 1; conf.bs = 65536; break; }
+			case 'x': if ( todo == 0 ) { todo = 2; conf.bs = 65536; break; }
+			case 'v': if ( todo == 0 ) { todo = 3; conf.bs = 65536; break; }
+			case 'g': if ( todo == 0 ) { todo = 4; conf.bs = 65536; garg = optarg; break; }
 				fprintf(stderr, "Error: too many arguments\n");
-				exit(1);
+				sysexit(1);
 			case 'b': barg = optarg; break;	// get blocksize
 	        case 'f': farg = optarg; break;	// get value to write and/or verify
-			case 'm': marg = optarg; break;	// get value for max badb locks
+			case 'e': earg = optarg; break;	// get value for bytes skip at the end of target
+			case 'm': marg = optarg; break;	// get value for max bad blocks
+			case 'o': oarg = optarg; break;	// get value for offset from the beginning of target
 			case 'r': rarg = optarg; break;	// get value for max retries
-			case '?':
-				switch (optopt) {
-					case 'b': fprintf(stderr, "Error: option -b requires a value (blocksize)\n"); exit(1);
-					case 'f': fprintf(stderr, "Error: option -f requires a value (hex integer)\n"); exit(1);
-					default: help(1);
-				}
+			case '?': fprintf(stderr, "Error: unknown option -%c, try zd-win.exe -h for help\n", optopt);
+				sysexit(1);
 			default: help(1);
 		}
 	if ( argc != optind+1 ) {	// check if there is one input file
-		fprintf(stderr, "Error: one device or file to wipe is required\n");
-		exit(1);
+		fprintf(stderr, "Error: a valid target device or file is required\n");
+		sysexit(1);
 	}
 	target.path = argv[optind];
+	conf.btg = uint_arg(garg, 'g');	// number of blocks to check for guessing option -g
 	int bvalue = uint_arg(barg, 'b');
-	if  ( bvalue == -1 ) conf.bs = 4096;	// default
-	else if ( bvalue < 512 || bvalue > 32768 || bvalue % 512 != 0 ) {
-		fprintf(stderr, "Error: block size has to be n * 512, >=512 and <=32768\n");
-		exit(1);
-	} else conf.bs = bvalue;
+	if  ( bvalue > 0 )
+		if ( bvalue < 4096 || bvalue > 1048576 || bvalue % 4096 != 0 ) {
+			fprintf(stderr, "Error: block size has to be n * 4096, >=4096 and <=1048576\n");
+			exit(1);
+		} else conf.bs = bvalue;
 	conf.bs64 = conf.bs >> 3;	// number of 64 bit blocks = block size / 8
 	conf.block = malloc(conf.bs);
 	conf.value = 0;	//	default is to wipe with zeros
 	conf.value64 = 0;
 	if ( farg != NULL ) {
 		unsigned long int fvalue = strtoul(farg, NULL, 16);
-		if ( fvalue < 0 || fvalue > 0xff ) {	// check for 8 bits
+		if ( fvalue > 0xff ) {	// check for 8 bits
 			fprintf(stderr, "Error: value has to be inbetween 0 and 0xff\n");
 			exit(1);
 		}
-		conf.value = (char) fvalue;
+		conf.value = (BYTE) fvalue;
 		memset(&conf.value64, conf.value, sizeof(conf.value64));
 	}
-	badblocks.max = uint_arg(marg, 'm');
-	if ( badblocks.max == -1 ) badblocks.max = 200;	// default
-	badblocks.retry = uint_arg(rarg, 'r');
-	if ( badblocks.retry == -1 ) badblocks.retry = 200;	// default
-	open_target(&target, "rb");	// determin size
-
-
-/* Open file/device */
-void open_target(target_t *target, char *mode) {
-	target->file = fopen(target->path, mode);
+	badblocks.max = uint_arg(marg, 'm');	// tolerated number of errors
+	if ( badblocks.max < 0 ) badblocks.max = 200;	// default
+	badblocks.retry = uint_arg(rarg, 'r');	// max retries for read/write operations
+	if ( badblocks.retry < 0 ) badblocks.retry = 200;	// default
+	target.offset = ull_arg(oarg, 'o');	// byte offset to start
+	if ( target.offset < 0 ) target.offset = 0;	// default
+	if ( target.offset % 4096 != 0 ) {
+		fprintf(stderr, "Error: offset has to be n * 4096\n");
+		exit(1);
+	}
+	target.omit = ull_arg(earg, 'e');	// bytes to omit at end of target
+	if ( target.omit < 0 ) target.omit = 0;	// default
+	if ( target.omit % 4096 != 0 ) {
+		fprintf(stderr, "Error: bytes to omit at end of target has to be n * 4096\n");
+		exit(1);
+	}
+	if ( todo > 2 ) target->file = fopen(target->path, "rb");	// open to verify (-v) or guess (-g)
+	else target->file = fopen(target->path, "rb+");	// to read and write
 	if ( target->file == NULL ) {
 		fprintf(stderr, "Error: could not open %s\n", target->path);
 		sysexit(1);
 	}
-	target->ptr = 0;
-}
-
-
-
 	fseek(target.file, 0, SEEK_END);
 	target.size = ftell(target.file);
-	fclose(target.file);
 	if ( target.size <= 0 ) {
 		if ( target.size == 0 ) fprintf(stderr, "Error: size of target seems to be 0 or you have no access\n");
 		else fprintf(stderr, "Error: could not determin size of target\n");
-		exit(1);
+		sysexit(1);
+	}
+	target.size -= target.offset + target.omit;
+	if ( target.size <= 0 ) {
+		fprintf(stderr, "Error: nothing left inbetween offset and bytes to spare at the end of target\n");
+		sysexit(1);
+	}
+	if ( todo == 4 && target.size <= conf.bs * conf.btg << 1 ) {
+		printf("Warning: target is to small for guessing / -g, using full verify / -v\n");
+		todo = 3;
 	}
 	target.blocks = target.size / conf.bs;	// full blocks
 	target.leftbytes = target.size % conf.bs;
-	badblocks.cnt = 0;
-	badblocks.offsets = malloc(sizeof(size_t) * badblocks.max);
-	badblocks.errors = malloc(sizeof(char) * badblocks.max);
+	target.ptr = 0;
+	reset_pointer(&target);
+	reset_badblocks(&badblocks);
+	memset(conf.block, conf.value, conf.bs);
 	time(&start_time);
 	switch (todo) {
 		case 0:	// normal/selective wipe
-			memset(conf.block, conf.value, conf.bs);
-			size_t negbs = -1 * conf.bs;
-			printf("Pass 1 of 2, wiping %s\n", target.path);
-			open_target(&target, "rb+");
-			if ( target.size >= conf.bs ) {
-				uint64_t *block = malloc(conf.bs);
-				clock_t now = print_progress(&target);
-				for (size_t bc=0; bc<target.blocks; bc++) {
-					if ( fread(block, conf.bs, 1, target.file) != conf.bs || check_block(block, &conf) == -1 ) {
-						move_pointer(&target, negbs);	// overwrite block/page
-						if ( fwrite(conf.block, conf.bs, 1, target.file) != 1 )
-							write_error(&target, &conf, &badblocks, conf.bs);
-					}
-					if ( time(NULL) > now ) now = print_progress(&target);
-					target.ptr += conf.bs;
-				}
-				if ( target.leftbytes > 0 ) {
-					uint8_t *block = malloc(target.leftbytes);
-					if ( fread(block, target.leftbytes, 1, target.file) != target.leftbytes
-						|| check_bytes(block, &conf, target.leftbytes) == -1 ) {
-							move_pointer(&target, negbs);	// overwrite block/page
-							if ( fwrite(conf.block, target.leftbytes, 1, target.file) != 1)
-								write_error(&target, &conf, &badblocks, target.leftbytes);
-					}
-				}
-			}
-			target.ptr = target.size;
-			print_progress(&target);
-			break;
-
-
-		case 0: // normal/selective wipe
 			printf("Purging blocks/pages of");
 			print_parameters(&target, &conf);
 			reset_pointer(&target);
 			if ( target.size >= conf.bs ) {
 				uint64_t *block = malloc(conf.bs);
 				clock_t now = print_progress(&target, start_time);
-				for (int64_t bc=0; bc<target.blocks; bc++) {
-
-					if ( fread(block, conf.bs, 1, target.file) != conf.bs )
-					
-					|| check_block(block, &conf) == -1 ) {
-					if ( !ReadFile(target.file, block, conf.bs, &ret, NULL)
-							|| ret != conf.bs
-							|| check_block(block, &conf) == -1
-					) {     // overwrite block/page
-							set_pointer(&target, 0);
-							OVERLAPPED overlapped = {0};
-							overlapped.Offset = (DWORD)(target.ptr & 0xFFFFFFFF);
-							overlapped.OffsetHigh = (DWORD)(target.ptr >> 32);
-							if ( !WriteFile(target.file, conf.block, conf.bs, &ret, &overlapped) || ret != conf.bs )
-									write_error(&target, &conf, &badblocks, conf.bs);
+				for (size_t bc=0; bc<target.blocks; bc++) {
+					if ( fread(block, conf.bs, 1, target.file) != conf.bs || check_block(block, &conf) == -1 ) {
+						set_pointer(&target, 0);	// overwrite block/page
+						if ( fwrite(conf.block, conf.bs, 1, target.file) != 1 )
+							write_error(&target, &conf, &badblocks, conf.bs);
 					}
 					if ( time(NULL) > now ) now = print_progress(&target, start_time);
 					target.ptr += conf.bs;
-			}
-			if ( target.leftbytes > 0 ) {
-					BYTE *block = malloc(target.leftbytes);
-					DWORD ret;      // to get number of returned bytes
-
-
-					
-					if ( !ReadFile(target.file, block, target.leftbytes, &ret, NULL)
-							|| ret != target.leftbytes
-							|| check_bytes(block, &conf, target.leftbytes) == -1
-					) {     // overwrite block/page
+				}
+				if ( target.leftbytes > 0 ) {
+					uint8_t *block = malloc(target.leftbytes);
+					if ( fread(block, target.leftbytes, 1, target.file) != target.leftbytes
+						|| check_bytes(block, &conf, target.leftbytes) == -1 ) {	// overwrite block/page
 							set_pointer(&target, 0);
-							if ( !WriteFile(target.file, conf.block, target.leftbytes, &ret, NULL)
-									|| ret != target.leftbytes ) write_error(&target, &conf, &badblocks, target.leftbytes);
+							if ( fwrite(conf.block, target.leftbytes, 1, target.file) != 1)
+								write_error(&target, &conf, &badblocks, target.leftbytes);
 					}
 				}
 			}
