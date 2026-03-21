@@ -3,7 +3,7 @@
 
 __app_name__ = "FallbackImager"
 __author__ = "Markus Thilo"
-__version__ = "0.7.0_2026-03-20"
+__version__ = "0.7.0_2026-03-21"
 __license__ = "GPL-3"
 __email__ = "markus.thilo@proton.me"
 __status__ = "Testing"
@@ -11,141 +11,17 @@ __description__ = "TUI for libewf"
 
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical, Container
-from textual.widgets import DirectoryTree, Log, Button, Footer, Input, Label, Static, ListView, ListItem, Select, Checkbox
+from textual.widgets import DirectoryTree, Log, Button, Footer, Input, Label, Static, Select, Checkbox
 from textual.binding import Binding
 from textual.screen import ModalScreen
 from argparse import ArgumentParser
 from pathlib import Path
-from shlex import join as sh_join, split as sh_split
+from tui.ewfimager_tui import EWFImagerDialog
 from utils import CoreUtils
 from utils.config import Config
 from utils.settings import Settings
 from utils.interfaces import BlckD
-from utils.ewf import EWFImager
-
-class EWFImagerDialog(ModalScreen):
-	"""Modal dialog for EWF Imager parameters"""
-	
-	CSS = """
-	EWFImagerDialog {
-		align: center middle;
-	}
-	
-	#dialog {
-		width: 100;
-		height: auto;
-		border: thick $primary;
-		background: $surface;
-		padding: 1 2;
-	}
-	
-	#dialog_title {
-		text-align: center;
-		text-style: bold;
-		margin: 0 0 1 0;
-	}
-	
-	.input_row {
-		height: 3;
-		margin: 0 0 0 0;
-		align: left middle;
-	}
-	
-	.input_row Label {
-		width: 24;
-		height: 3;
-		text-align: right;
-		padding: 0 1 0 0;
-		content-align: right middle;
-	}
-	
-	.input_row Input, .input_row Select {
-		width: 1fr;
-	}
-	
-	#button_container {
-		align: center middle;
-		height: 3;
-		margin: 1 0 0 0;
-	}
-	"""
-	
-	def __init__(self, sources: list[Path], destination: Path, settings: Settings):
-		super().__init__()
-		self._sources = sh_join(sources)
-		self._destination = f"{destination}"
-		self._settings = settings
-	
-	def compose(self) -> ComposeResult:
-		with Container(id="dialog"):
-			yield Label("EWF Imager Parameters", id="dialog_title")
-			with Horizontal(classes="input_row"):
-				yield Label("Source:")
-				yield Input(value=self._sources, id="source")
-			with Horizontal(classes="input_row"):
-				yield Label("Destination:")
-				yield Input(value=self._destination, id="destination")
-			with Horizontal(classes="input_row"):
-				yield Label("Case Number:")
-				yield Input(placeholder="Case number", id="case_number")
-			with Horizontal(classes="input_row"):
-				yield Label("Evidence Number:")
-				yield Input(placeholder="Evidence number", id="evidence_number")
-			with Horizontal(classes="input_row"):
-				yield Label("Description:")
-				yield Input(placeholder="Description", id="description")
-			with Horizontal(classes="input_row"):
-				yield Label("Examiner Name:")
-				yield Input(value=self._settings.examiner_name, id="examiner_name")
-			with Horizontal(classes="input_row"):
-				yield Label("Notes:")
-				yield Input(value=self._settings.notes, id="notes")
-			with Horizontal(classes="input_row"):
-				yield Label("Segment Size:")
-				yield Input(value=self._settings.segment_size, id="segment_size")
-			with Horizontal(classes="input_row"):
-				yield Label("Media Type:")
-				yield Select([("fixed", "fixed"), ("removable", "removable"), ("optical", "optical"), ("memory", "memory")],
-					value="fixed", id="media_type")
-			with Horizontal(classes="input_row"):
-				yield Label("Media Flags:")
-				yield Select([("auto", "auto"), ("physical", "physical"), ("logical", "logical")], value="auto", id="media_flags")
-			with Horizontal(classes="input_row"):
-				yield Label("Additional Parameters:")
-				yield Input(placeholder="Run 'ewfacquire -h' to leran about", id="add_parameters")
-			with Horizontal(classes="input_row"):
-				yield Label("")
-				yield Checkbox("Verify after acquisition", id="verify")
-			with Horizontal(id="button_container"):
-				yield Button("Start", variant="primary", id="start_btn")
-				yield Button("Cancel", variant="default", id="cancel_btn")
-	
-	def on_button_pressed(self, event: Button.Pressed) -> None:
-		if event.button.id == "start_btn":
-			params = {
-				"source": self.query_one("#source", Input).value,
-				"destination": self.query_one("#destination", Input).value,
-				"case_number": self.query_one("#case_number", Input).value,
-				"evidence_number": self.query_one("#evidence_number", Input).value,
-				"description": self.query_one("#description", Input).value,
-				"examiner_name": self.query_one("#examiner_name", Input).value,
-				"notes": self.query_one("#notes", Input).value,
-				"segment_size": self.query_one("#segment_size", Input).value,
-				"media_type": self.query_one("#media_type", Select).value,
-				"media_flags": self.query_one("#media_flags", Select).value,
-				"add_parameters": self.query_one("#add_parameters", Input).value,
-				"verify": self.query_one("#verify", Checkbox).value
-			}
-			if (
-				not params["case_number"]
-				or not params["evidence_number"]
-				or not params["description"]
-				or not params["examiner_name"]
-			):
-				return
-			self.dismiss(params)
-		else:
-			self.dismiss(None)
+from utils.ewf import EWFImager, EWFInspector
 
 class PasswordDialog(ModalScreen):
 	"""Modal dialog for password input"""
@@ -190,7 +66,6 @@ class PasswordDialog(ModalScreen):
 	
 	def on_input_submitted(self, event: Input.Submitted) -> None:
 		self.dismiss(event.value)
-
 
 class SelectableDirectoryTree(DirectoryTree):
 	"""DirectoryTree with file selection capability"""
@@ -315,10 +190,8 @@ class FallbackImagerTUI(App):
 			with Vertical(id="right_panel"):
 				yield Static("Image", classes="panel_header")
 				yield DirectoryTree("/", id="right_tree")
-		
 		with Vertical(id="log_panel"):
 			yield Log(id="log")
-		
 		with Horizontal(id="button_panel"):
 			yield Select([(theme, theme) for theme in self._config.tui.available_themes], value=self._settings.theme, id="theme_select")
 			yield Checkbox("Write Block", value=self._settings.writeblock, id="writeblock_checkbox")
@@ -326,7 +199,6 @@ class FallbackImagerTUI(App):
 			yield Button("EWFInspector", id="btn_ewfinspector")
 			yield Button("Wiper", id="btn_wiper")
 			yield Button("Quit", id="btn_quit", variant="error")
-		
 		yield Footer()
 	
 	def on_mount(self) -> None:
@@ -358,53 +230,6 @@ class FallbackImagerTUI(App):
 			self._blckd.start()
 			log.write_line("Write blocking enabled on startup from settings")
 
-	def handle_ewfimager(self, params: dict | None) -> None:
-		log = self.query_one("#log", Log)
-		if not params:
-			log.write_line("EWF Imager cancelled")
-			return
-		
-		#left_tree = self.query_one("#left_tree", SelectableDirectoryTree)
-		#sources = [Path(f) for f in left_tree.selected_files]
-		#right_tree = self.query_one("#right_tree", DirectoryTree)
-		#destination = right_tree.cursor_node.data.path
-		#if not destination.is_dir():
-		#	destination = destination.parent
-		
-		sources = sh_split(params["source"])
-
-		log.write_line(f"Starting EWF acquisition...")
-		log.write_line(f"Sources: {sources}")
-		#log.write_line(f"Destination: {destination}")
-		
-		log.write_line(f"DEBUG: --- stop here ---")
-		return
-
-		try:
-			imager = EWFImager(
-				sources=sources,
-				destination_dir=destination,
-				case_number=params["case_number"],
-				evidence_number=params["evidence_number"],
-				description=params["description"],
-				examiner_name=params["examiner_name"],
-				media_type=params["media_type"],
-				config=self._config,
-				settings=self._settings,
-				coreutils=self._cu,
-				echo=log.write_line
-			)
-			imager.stdout = []
-			imager.start_log()
-			imager.ewfacquire()
-			if params["verify"]:
-				imager.ewfverify()
-			imager.close_log()
-			imager.infos.write()
-			log.write_line("EWF acquisition completed")
-		except Exception as e:
-			log.write_line(f"Error during EWF acquisition: {e}")
-
 	def handle_password(self, password: str | None) -> None:
 		log = self.query_one("#log", Log)
 		if password:
@@ -425,19 +250,94 @@ class FallbackImagerTUI(App):
 		else:
 			log.write_line("Failed to initialize CoreUtils after 3 attempts")
 			self.exit()
-	
+
+	def run_ewfimager(self, params: dict | None) -> None:
+		log = self.query_one("#log", Log)
+		if not params:
+			log.write_line("EWF Imager cancelled")
+			return
+		imager = EWFImager(
+			sources = params["sources"],
+			destination_dir = params["destination"],
+			case_number = params["case_number"],
+			evidence_number = params["evidence_number"],
+			description = params["description"],
+			examiner_name = params["examiner_name"],
+			media_type = params["media_type"],
+			config = self._config,
+			settings = self._settings,
+			coreutils = self._cu,
+			echo = log.write_line
+		)
+		try:
+			imager.start_log()
+			imager.ewfacquire()
+		except Exception as e:
+			log.write_line(f"{type(e).__name__}: {e}")
+		if params["verify"]:
+			try:
+				imager.ewfverify()
+			except Exception as e:
+				log.write_line(f"{type(e).__name__}: {e}")
+		imager.close_log()
+		imager.infos.write()
+
+	def run_ewfinspector(self, params: dict | None) -> None:
+		log = self.query_one("#log", Log)
+		if not params:
+			log.write_line("EWF Inspector cancelled")
+			return
+		inspector = EWFInspector(
+			target_file = params["target_file"],
+			log = params["log_file"],
+			config = self._config,
+			echo = log.write_line
+		)
+		try:
+			inspector.start_log()
+			inspector.ewfinfo()
+		except Exception as e:
+			log.write_line(f"{type(e).__name__}: {e}")
+		try:
+			inspector.ewfverify()
+		except Exceptions as e:
+			inspector.log(f"{type(e).__name__}: {e}")
+		inspector.close_log()
+
 	def on_button_pressed(self, event: Button.Pressed) -> None:
 		log = self.query_one("#log", Log)
 		if event.button.id == "btn_quit":	### QUIT
 			self.exit()
 		destination = self.query_one("#right_tree", DirectoryTree).cursor_node.data.path
-		if not destination or destination == Path("/"):
-			destination = Path.home()
+		if destination and (
+			destination in (	# only subdirs are valid
+				Path("/"),
+				Path("/dev"),
+				Path("/media"),
+				Path("/root"),
+				Path("/run"),
+				Path("/srv"),
+				Path("/tmp"),
+				Path("/var")
+			)	# forbidden trees
+			or destination.is_relative_to(Path("/bin"))
+			or destination.is_relative_to(Path("/boot"))
+			or destination.is_relative_to(Path("/etc"))
+			or destination.is_relative_to(Path("/lib"))
+			or destination.is_relative_to(Path("/lib64"))
+			or destination.is_relative_to(Path("/opt"))
+			or destination.is_relative_to(Path("/proc"))
+			or destination.is_relative_to(Path("/sbin"))
+			or destination.is_relative_to(Path("/sys"))
+			or destination.is_relative_to(Path("/usr"))
+		):
+			destination = None
 		if event.button.id == "btn_ewfimager":	### Launch EWFIMager
 			sources = self.query_one("#left_tree", SelectableDirectoryTree).selected_files
-			if not sources:
-				sources = ["/dev/"]
-			self.push_screen(EWFImagerDialog(sources, destination, self._settings), self.handle_ewfimager)
+			self.push_screen(
+				EWFImagerDialog(sources, destination, self._settings, self._cu),
+				self.handle_ewfimager
+			)
 		else:
 			log.write_line(f"Button pressed: {event.button.label}")
 	
@@ -450,8 +350,7 @@ class FallbackImagerTUI(App):
 			else:
 				self._blckd.start()
 				log.write_line("Write blocking enabled")
-			# Update checkbox state based on actual status
-			self.set_timer(0.1, lambda: self.update_writeblock_state())
+			self.set_timer(0.1, lambda: self.update_writeblock_state()) # update checkbox state
 	
 	def update_writeblock_state(self) -> None:
 		checkbox = self.query_one("#writeblock_checkbox", Checkbox)

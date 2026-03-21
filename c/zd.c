@@ -5,7 +5,7 @@
 /* License: GPL-3 */
 
 /* Version */
-const char *VERSION = "1.0.2_2026-03-20";
+const char *VERSION = "1.0.2_2026-03-21";
 
 #include <stdlib.h>
 #include <stdio.h>

@@ -11,7 +11,6 @@ from os import access, R_OK
 from json import loads
 from shlex import join as join_cmd
 from getpass import getpass
-from time import sleep
 from typing import Generator
 from .size import Size
 
@@ -472,23 +471,6 @@ class CoreUtils:
 			raise ChildProcessError(stderr)
 		return Size(stdout)
 
-class RootDevs:
-	"""Show newly attached block devices"""
-
-	def __init__(self):
-		self._old_devs = set(CoreUtils.get_rootdevs())
-		print(self._old_devs)
-
-	def get_new(self) -> set[Path, ...] | None:
-		"""Return set of newly attached root block devices"""
-		devs = set(CoreUtils.get_rootdevs())
-		if devs == self._old_devs:
-			return
-		if new_devs := devs - self._old_devs:
-			self._old_devs = devs
-			return new_devs
-		self._old_devs = devs
-
 class Mount:
 	"""Mount and keep while objet exists"""
 
@@ -506,3 +488,23 @@ class Mount:
 	def umount(self) -> None:
 		"""Unmount"""
 		self._cu.umount(self.mnt, rmdir=True)
+
+class DetectBlockDevs:
+	"""Detect plug in of block devices"""
+
+	def __init__(self):
+		self._old_devs = list(CoreUtils.get_blockdevs())
+
+	def get_new(self) -> Generator[Path, ...]:
+		"""Get block devices attached after object was generated"""
+		devices = list(CoreUtils.get_blockdevs())
+		for dev in devices:
+			if dev not in self._old_devs:
+				yield dev
+
+	def get_missing(self) -> Generator[Path, ...]:
+		"""Get block devices detached after object was generated"""
+		devices = list(CoreUtils.get_blockdevs())
+		for dev in self._old_devs:
+			if dev not in devices:
+				yield dev

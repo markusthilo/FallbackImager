@@ -50,7 +50,6 @@ class EWFImager:
 		self.log_file = self.directory / self._gen_path(self._config.ewfacquire.log_file)
 		self._logfh = None
 		self.infos = Json(self.directory / self._gen_path(self._config.ewfacquire.json_file))
-		self.stdout = None
 		self.source_size = Size(0)	# total size of all sources
 
 	def start_log(self) -> None:
@@ -61,8 +60,6 @@ class EWFImager:
 	def log(self, msg: str) -> None:
 		'''Log message'''
 		self._echo(msg)
-		if self.stdout:
-			self.stdout.append(msg)
 		if self._logfh:
 			print(msg, file=self._logfh)
 
@@ -240,23 +237,25 @@ class EWFInspector(EWFImager):
 	"""Investigate an EWF/E01 image"""
 
 	def __init__(self,
-		target_file: Path | str,
+		ewf_file: Path | str,
 		log: Path | str | None = None,
 		config: Config | None = None,
 		echo: object = print
 	):
-		self.target_file = Path(target_file)	# ewf/e01 file
+		self.target_file = Path(ewf_file)	# ewf/e01 file
 		self._config = config if config else Config()
 		self._echo = echo
 		self.log_file = Path(log) if log else None
 		self._logfh = None
 		self.infos = dict()
-		self.stdout = [f"{self.target_file}", "="*len(f"{self.target_file}"), '']
 
 	def start_log(self) -> None:
 		'''Open new log file'''
 		if self.log_file:
 			self._logfh = self.log_file.open("w")
+			print(f"{self.target_file}", file=self._logfh)
+			print("=" * len(f"{self.target_file}"), file=self._logfh)
+			print('', file=self._logfh)
 
 	def ewfinfo(self) -> PipedPopen:
 		'''Run ewfinfo'''
