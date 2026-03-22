@@ -1,0 +1,179 @@
+Screen {
+	layout: vertical;
+}
+
+#panels {
+	height: 60%;
+	layout: horizontal;
+}
+
+#left_panel, #right_panel {
+	width: 50%;
+	border: solid $primary;
+}
+
+.panel_header {
+	height: 1;
+	background: $primary;
+	color: $text;
+	text-align: center;
+	text-style: bold;
+}
+
+#log_panel {
+	height: 30%;
+	border: solid $secondary;
+}
+
+#button_panel {
+	height: 10%;
+	layout: horizontal;
+	align: center middle;
+}
+
+#theme_select {
+	width: 30;
+	margin: 0 1;
+}
+
+#writeblock_checkbox {
+	margin: 0 1;
+}
+
+Button {
+	margin: 0 1;
+}
+
+.selected {
+	background: $accent;
+}
+
+PasswordDialog {
+	align: center middle;
+}
+
+#password_dialog {
+	width: 50;
+	height: 11;
+	border: thick $primary;
+	background: $surface;
+	padding: 1 2;
+}
+
+#password_input {
+	margin: 1 0;
+}
+
+#button_container {
+	align: center middle;
+	height: 3;
+	margin: 1 0 0 0;
+}
+
+EWFImagerDialog {
+	align: center middle;
+}
+
+#ewfimager_dialog {
+	width: 100;
+	height: auto;
+	border: thick $primary;
+	background: $surface;
+	padding: 1 2;
+}
+
+.dialog_title {
+	align: center middle;
+	text-align: center;
+	text-style: bold;
+	margin: 0 0 1 0;
+}
+
+.input_row {
+	height: 3;
+	margin: 0 0 0 0;
+	align: left middle;
+}
+
+.input_row Label {
+	width: 24;
+	height: 3;
+	text-align: right;
+	padding: 0 1 0 0;
+	content-align: right middle;
+}
+
+.input_row Input, .input_row Select {
+	width: 1fr;
+}
+
+PlugInDialog {
+		align: center middle;
+}
+
+#plug_dialog {
+	width: 50;
+	height: 9;
+	border: thick $warning;
+	background: $surface;
+	padding: 1 2;
+}
+
+#plug_label {
+	text-align: center;
+	margin: 0 0 1 0;
+}
+
+SelectSourceDialog {
+	align: center middle;
+}
+
+#source_dialog {
+	align: center middle;
+	width: auto;
+	height: auto;
+	border: thick $primary;
+	background: $surface;
+	padding: 1 2;
+}
+
+.full_row {
+	align: center middle;
+	width: 100%;
+	margin: 0 0 1 0;
+}
+
+SelectDestinationDialog {
+	align: center middle;
+}
+
+#destination_dialog {
+	align: center middle;
+	width: auto;
+	height: auto;
+	border: thick $warning;
+	background: $surface;
+	padding: 1 2;
+}
+
+.warning_label {
+	align: center middle;
+	text-align: center;
+	text-style: bold;
+	border: thick $error;
+	width: 100%;
+	padding: 1;
+	margin: 0 0 1 0;
+}
+
+EWFInspectorDialog {
+	align: center middle;
+}
+
+#ewfinspector_dialog {
+	width: 100;
+	height: auto;
+	border: thick $primary;
+	background: $surface;
+	padding: 1 2;
+}

@@ -1,16 +1,6 @@
 #/bin/env python3
 # -*- coding: utf-8 -*-
 
-__author__ = 'Markus Thilo'
-__version__ = '0.7.0_2025-06-21'
-__license__ = 'GPL-3'
-__email__ = 'markus.thilo@gmail.com'
-__status__ = 'Testing'
-__description__ = '''
-The tool parses a template and replaces %jinsert{}{} or \\jinsert{}{} (one backslash) by values from a JSON file.
-Example: report-example-template.txt
-'''
-
 from json import load
 from re import compile as regcompile
 from argparse import ArgumentParser
@@ -58,7 +48,10 @@ class GenerateReport:
 		return self.text
 
 if __name__ == '__main__':	# start here if called as application
-	arg_parser = ArgumentParser(description=__description__)
+	arg_parser = ArgumentParser(description='''
+The tool parses a template and replaces %jinsert{}{} or \\jinsert{}{} (one backslash) by values from a JSON file.
+Example: report-example-template.txt
+''')
 	arg_parser.add_argument('-j', '--json', type=Path, required=True,
 			help='JSON file to parse (required)', metavar='FILE'
 	)

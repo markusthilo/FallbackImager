@@ -3,7 +3,7 @@
 
 __app_name__ = "FallbackImager"
 __author__ = "Markus Thilo"
-__version__ = "0.7.0_2026-03-21"
+__version__ = "0.7.0_2026-03-22"
 __license__ = "GPL-3"
 __email__ = "markus.thilo@proton.me"
 __status__ = "Testing"
@@ -17,7 +17,8 @@ from textual.screen import ModalScreen
 from argparse import ArgumentParser
 from pathlib import Path
 from tui.ewfimager_tui import EWFImagerDialog
-from utils import CoreUtils
+from tui.ewfinspector_tui import EWFInspectorDialog
+from utils import CoreUtils, Mount
 from utils.config import Config
 from utils.settings import Settings
 from utils.interfaces import BlckD
@@ -25,32 +26,11 @@ from utils.ewf import EWFImager, EWFInspector
 
 class PasswordDialog(ModalScreen):
 	"""Modal dialog for password input"""
-	
-	CSS = """
-	PasswordDialog {
-		align: center middle;
-	}
-	
-	#dialog {
-		width: 50;
-		height: 11;
-		border: thick $primary;
-		background: $surface;
-		padding: 1 2;
-	}
-	
-	#password_input {
-		margin: 1 0;
-	}
-	
-	#button_container {
-		align: center middle;
-		height: 3;
-	}
-	"""
-	
+
+	CSS_PATH = "tui/styles.tcss" 
+
 	def compose(self) -> ComposeResult:
-		with Container(id="dialog"):
+		with Container(id="password_dialog"):
 			yield Label("Enter sudo password:")
 			yield Input(placeholder="Password", password=True, id="password_input")
 			with Horizontal(id="button_container"):
@@ -103,9 +83,20 @@ class SelectableDirectoryTree(DirectoryTree):
 class FallbackImagerTUI(App):
 	"""FallbackImager Terminal User Interface using Textual"""
 
+	CSS_PATH = "tui/styles.tcss"
+
+	BINDINGS = [
+		Binding("q", "quit", "Quit"),
+		Binding("tab", "switch_panel", "Switch Panel"),
+		Binding("g", "get_selected", "Get Selected"),
+		Binding("t", "toggle_theme", "Theme"),
+		Binding("r", "refresh_trees", "Refresh"),
+	]
+
 	def __init__(self, config: Config | None = None):
 		self._config = config if config else Config()
 		self._settings = Settings()
+		self._params = dict()
 		self._cu = None
 		self._blckd = None
 		self._password_attempts = 0
@@ -121,66 +112,6 @@ class FallbackImagerTUI(App):
 				self._config.tui.available_themes = [self._settings.theme]
 		super().__init__()
 		self.theme = self._settings.theme
-	
-	CSS = """
-	Screen {
-		layout: vertical;
-	}
-	
-	#panels {
-		height: 60%;
-		layout: horizontal;
-	}
-	
-	#left_panel, #right_panel {
-		width: 50%;
-		border: solid $primary;
-	}
-	
-	.panel_header {
-		height: 1;
-		background: $primary;
-		color: $text;
-		text-align: center;
-		text-style: bold;
-	}
-	
-	#log_panel {
-		height: 30%;
-		border: solid $secondary;
-	}
-	
-	#button_panel {
-		height: 10%;
-		layout: horizontal;
-		align: center middle;
-	}
-	
-	#theme_select {
-		width: 30;
-		margin: 0 1;
-	}
-	
-	#writeblock_checkbox {
-		margin: 0 1;
-	}
-	
-	Button {
-		margin: 0 1;
-	}
-	
-	.selected {
-		background: $accent;
-	}
-	"""
-	
-	BINDINGS = [
-		Binding("q", "quit", "Quit"),
-		Binding("tab", "switch_panel", "Switch Panel"),
-		Binding("g", "get_selected", "Get Selected"),
-		Binding("t", "toggle_theme", "Theme"),
-		Binding("r", "refresh_trees", "Refresh"),
-	]
 
 	def compose(self) -> ComposeResult:
 		with Horizontal(id="panels"):
@@ -195,10 +126,10 @@ class FallbackImagerTUI(App):
 		with Horizontal(id="button_panel"):
 			yield Select([(theme, theme) for theme in self._config.tui.available_themes], value=self._settings.theme, id="theme_select")
 			yield Checkbox("Write Block", value=self._settings.writeblock, id="writeblock_checkbox")
-			yield Button("EWFImager", id="btn_ewfimager", variant="primary")
+			yield Button("EWFImager", id="btn_ewfimager")
 			yield Button("EWFInspector", id="btn_ewfinspector")
 			yield Button("Wiper", id="btn_wiper")
-			yield Button("Quit", id="btn_quit", variant="error")
+			yield Button("Quit", id="btn_quit")
 		yield Footer()
 	
 	def on_mount(self) -> None:
@@ -251,19 +182,37 @@ class FallbackImagerTUI(App):
 			log.write_line("Failed to initialize CoreUtils after 3 attempts")
 			self.exit()
 
-	def run_ewfimager(self, params: dict | None) -> None:
-		log = self.query_one("#log", Log)
-		if not params:
-			log.write_line("EWF Imager cancelled")
+	def run_ewfimager(self, execute: bool) -> None:
+		if not execute:
 			return
+		log = self.query_one("#log", Log)
+		### DEBUG ###
+		log.write_line("DEBUG: run_ewfimager")
+		log.write_line(str(self._params))
+		log.write_line(str(self._settings.__dict__))
+		return
+		#############
+		mount = None
+		if self._params["destination"].is_block_device():
+			if mountpoints := coreutils.get_mountpoints_of(args.destination):
+				self._params["destination"] = mountpoints[0]
+			else:
+				if coreutils.is_ro(self._params["destination"]):
+					try:
+						mount = Mount(args.destination, coreutils, rw="force")
+					except Exceptions as e:
+						log.write_line(f"{type(e).__name__}: {e}")
+						return
+				self._params["destination"] = mount.mnt
 		imager = EWFImager(
-			sources = params["sources"],
-			destination_dir = params["destination"],
-			case_number = params["case_number"],
-			evidence_number = params["evidence_number"],
-			description = params["description"],
-			examiner_name = params["examiner_name"],
-			media_type = params["media_type"],
+			self._params["sources"],
+			self._params["destination"],
+			self._params["case_number"],
+			self._params["evidence_number"],
+			self._params["description"],
+			media_type = self._params["media_type"],
+			media_flags = self._params["media_flags"],
+			add_options = self._params["add_parameters"],
 			config = self._config,
 			settings = self._settings,
 			coreutils = self._cu,
@@ -282,14 +231,19 @@ class FallbackImagerTUI(App):
 		imager.close_log()
 		imager.infos.write()
 
-	def run_ewfinspector(self, params: dict | None) -> None:
-		log = self.query_one("#log", Log)
-		if not params:
-			log.write_line("EWF Inspector cancelled")
+	def run_ewfinspector(self, execute: bool) -> None:
+		if not execute:
 			return
+		log = self.query_one("#log", Log)
+		### DEBUG ###
+		log.write_line("DEBUG: run_ewfinspector")
+		log.write_line(str(self._params))
+		log.write_line(str(self._settings.__dict__))
+		return
+		#############
 		inspector = EWFInspector(
-			target_file = params["target_file"],
-			log = params["log_file"],
+			self._params["target"],
+			log = self._params["log"],
 			config = self._config,
 			echo = log.write_line
 		)
@@ -332,11 +286,15 @@ class FallbackImagerTUI(App):
 			or destination.is_relative_to(Path("/usr"))
 		):
 			destination = None
-		if event.button.id == "btn_ewfimager":	### Launch EWFIMager
-			sources = self.query_one("#left_tree", SelectableDirectoryTree).selected_files
+		sources = self.query_one("#left_tree", SelectableDirectoryTree).selected_files
+		if event.button.id == "btn_ewfimager":	### Launch EWFImager
 			self.push_screen(
-				EWFImagerDialog(sources, destination, self._settings, self._cu),
-				self.handle_ewfimager
+				EWFImagerDialog(sources, destination, self._settings, self._params, self._cu),
+				self.run_ewfimager
+			)
+		elif event.button.id == "btn_ewfinspector":	### Launch EWFInspector
+			self.push_screen(EWFInspectorDialog(sources, destination, self._params),
+				self.run_ewfinspector
 			)
 		else:
 			log.write_line(f"Button pressed: {event.button.label}")

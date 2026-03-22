@@ -69,19 +69,19 @@ if __name__ == "__main__":
 		settings.notes = args.notes
 	if args.segment_size:
 		settings.segment_size = args.segment_size
-	settings.add_options = list()
+	add_options = list()
 	if args.bytes_to_acquire:
-		settings.add_options.extend(("-B", args.bytes_to_acquire))
+		add_options.extend(("-B", args.bytes_to_acquire))
 	if args.examiner_name:
 		settings.examiner_name = args.examiner_name
 	if args.offset:
-		settings.add_options.extend(("-o", args.offset))
+		add_options.extend(("-o", args.offset))
 	if args.resume:
-		settings.add_options.append("-R")
+		add_options.append("-R")
 	if args.toc:
-		settings.add_options.extend(("-T", args.toc))
+		add_options.extend(("-T", args.toc))
 	if args.secondary_target:
-		settings.add_options.extend(("-2", args.secondary_target))
+		add_options.extend(("-2", args.secondary_target))
 	try:
 		coreutils = CoreUtils()
 	except:
@@ -123,6 +123,7 @@ Do you want to continue and mount as read-write? (yes/no): """).strip().lower():
 		description = args.description,
 		media_type = args.media_type,
 		media_flags = args.media_flags,
+		add_opotions = add_options,
 		config = Config(args.config),
 		settings = settings,
 		coreutils = coreutils

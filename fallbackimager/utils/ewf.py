@@ -30,6 +30,7 @@ class EWFImager:
 		description: str,
 		media_type: str | None = None,
 		media_flags: str | None = None,
+		add_options: list[str | Path] | None = None,
 		config: Config | None = None,
 		settings: Settings | None = None,
 		coreutils: CoreUtils | None = None,
@@ -41,6 +42,7 @@ class EWFImager:
 		self.description = description	# description to store in ewf file
 		self.media_type = media_type	# media type to store in ewf file: fixed (default), removable, optical, memory
 		self.media_flags = media_flags	# media flags to store in ewf file: logical, physical (default)
+		self._add_options = add_options	# additional options to pass to ewfacquire
 		self._config = config if config else Config()
 		self._settings = settings if settings else Settings()
 		self._cu = coreutils if coreutils else CoreUtils()
@@ -134,8 +136,8 @@ class EWFImager:
 			cmd.extend(["-m", self.media_type])
 		if self._config.ewfacquire.bytes_per_sector:
 			cmd.extend(["-P", f"{self._config.ewfacquire.bytes_per_sector}"])
-		if self._settings.add_options:
-			cmd.extend(self._settings.add_options)
+		if self._add_options:
+			cmd.extend(self._add_options)
 		self.infos['source'] = dict()
 		for src in self.sources:
 			src_path = Path(src)
@@ -237,12 +239,12 @@ class EWFInspector(EWFImager):
 	"""Investigate an EWF/E01 image"""
 
 	def __init__(self,
-		ewf_file: Path | str,
+		target: Path | str,
 		log: Path | str | None = None,
 		config: Config | None = None,
 		echo: object = print
 	):
-		self.target_file = Path(ewf_file)	# ewf/e01 file
+		self.target = Path(target)	# ewf/e01 file
 		self._config = config if config else Config()
 		self._echo = echo
 		self.log_file = Path(log) if log else None
@@ -253,8 +255,8 @@ class EWFInspector(EWFImager):
 		'''Open new log file'''
 		if self.log_file:
 			self._logfh = self.log_file.open("w")
-			print(f"{self.target_file}", file=self._logfh)
-			print("=" * len(f"{self.target_file}"), file=self._logfh)
+			print(f"{self.target}", file=self._logfh)
+			print("=" * len(f"{self.target}"), file=self._logfh)
 			print('', file=self._logfh)
 
 	def ewfinfo(self) -> PipedPopen:
