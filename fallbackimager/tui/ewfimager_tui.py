@@ -33,7 +33,7 @@ class PlugInDialog(ModalScreen):
 	def _poll(self) -> None:
 
 		### DEBUG ###
-		self.dismiss(["/dev/sda", "/dev/sda1", "/dev/sda2"])
+		#self.dismiss(["/dev/sda", "/dev/sda1", "/dev/sda2"])
 		#############
 
 		if any(self._blockdevs.get_new()):

@@ -8,7 +8,7 @@
 /* blockdev --setro */
 
 /* Version */
-const char *VERSION = "0.1.0_2027-0-01";
+const char *VERSION = "0.1.0_2026-03-23";
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,7 +37,7 @@ void help(const int r) {
 		"Endless loop to check for new block devices and set to read only\n"
 		"\n"
 		"Usage:\n"
-		"blckd [OPTION]\n"
+		"blckd [-h|--help]\n"
 		"\n"
 		"OPTION:\n"
 		"    -h / --help  : print this help\n"

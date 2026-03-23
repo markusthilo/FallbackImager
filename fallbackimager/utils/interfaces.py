@@ -8,14 +8,21 @@ class BlckD:
 	
 	def __init__(self, core_utils: CoreUtils):
 		self._core_utils = core_utils
+		self._proc = None
 		for self._path in (
 			Path(__file__).parent.parent.joinpath('bin/blckd'),
+			Path(__file__).parent.parent.joinpath('blckd'),
+			Path(__file__).parent.joinpath('blckd'),
 			Path('/usr/bin/blckd'),
 			Path('/usr/local/bin/blckd')
 		):
 			if self._path.is_file():
 				return
-		raise FileNotFoundError("blckd not found")
+		self._path = None
+
+	def is_available(self) -> bool:
+		"""Return True if blockd was found"""
+		return self._path is not None
 
 	def start(self) -> Popen | None:
 		"""Launch blckd process / daemon"""

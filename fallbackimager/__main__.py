@@ -145,21 +145,23 @@ class FallbackImagerTUI(App):
 				log.write_line("CoreUtils initialized without password")
 				self._init_blckd(log)
 			except Exception as e:
-				log.write_line(f"Error: {e}")
+				log.write_line(f"{type(e).__name__}: {e}")
 				self.exit()
 		else:
 			self.push_screen(PasswordDialog(), self.handle_password)
 
 	def _init_blckd(self, log: Log) -> None:
-		"""Initialize BlckD after CoreUtils is ready"""
 		log.write_line("Initializing BlckD...")
 		self._blckd = BlckD(self._cu)
-		log.write_line("BlckD initialized")
-		log.write_line(f"Write block status: {self._blckd.is_alive()}")
-		log.write_line(f"Write block in settings: {self._settings.writeblock}")
-		if self._settings.writeblock:
-			self._blckd.start()
-			log.write_line("Write blocking enabled on startup from settings")
+		if self._blckd.is_available():
+			log.write_line("BlckD initialized")
+			log.write_line(f"Write block status: {self._blckd.is_alive()}")
+			log.write_line(f"Write block in settings: {self._settings.writeblock}")
+			if self._settings.writeblock:
+				self._blckd.start()
+				log.write_line("Write blocking enabled on startup from settings")
+		else:
+			log.write_line("Failed to initialize write blocker - BlckD is not available!")
 
 	def handle_password(self, password: str | None) -> None:
 		log = self.query_one("#log", Log)
@@ -170,7 +172,7 @@ class FallbackImagerTUI(App):
 				self._init_blckd(log)
 				return
 			except Exception as e:
-				log.write_line(f"Error: {e}")
+				log.write_line(f"{type(e).__name__}: {e}")
 				self._password_attempts += 1
 		else:
 			log.write_line("No password provided")
@@ -179,7 +181,7 @@ class FallbackImagerTUI(App):
 		if self._password_attempts < 3:
 			self.push_screen(PasswordDialog(), self.handle_password)
 		else:
-			log.write_line("Failed to initialize CoreUtils after 3 attempts")
+			log.write_line("Error: failed to initialize CoreUtils after 3 attempts")
 			self.exit()
 
 	def run_ewfimager(self, execute: bool) -> None:
@@ -187,23 +189,23 @@ class FallbackImagerTUI(App):
 			return
 		log = self.query_one("#log", Log)
 		### DEBUG ###
-		log.write_line("DEBUG: run_ewfimager")
-		log.write_line(str(self._params))
-		log.write_line(str(self._settings.__dict__))
-		return
+		#log.write_line("DEBUG: run_ewfimager")
+		#log.write_line(str(self._params))
+		#log.write_line(str(self._settings.__dict__))
+		#return
 		#############
 		mount = None
 		if self._params["destination"].is_block_device():
-			if mountpoints := coreutils.get_mountpoints_of(args.destination):
-				self._params["destination"] = mountpoints[0]
-			else:
-				if coreutils.is_ro(self._params["destination"]):
-					try:
-						mount = Mount(args.destination, coreutils, rw="force")
-					except Exceptions as e:
-						log.write_line(f"{type(e).__name__}: {e}")
-						return
-				self._params["destination"] = mount.mnt
+			try:
+				mount = Mount(self._params["destination"], self._cu, rw="force")
+			except Exception as e:
+				log.write_line(f"{type(e).__name__}: {e}")
+				return
+			self._params["destination"] = mount.mnt
+
+		log.write_line(str(self._params))
+		log.write_line(str(self._settings.__dict__))
+
 		imager = EWFImager(
 			self._params["sources"],
 			self._params["destination"],
@@ -223,7 +225,7 @@ class FallbackImagerTUI(App):
 			imager.ewfacquire()
 		except Exception as e:
 			log.write_line(f"{type(e).__name__}: {e}")
-		if params["verify"]:
+		if self._params["verify"]:
 			try:
 				imager.ewfverify()
 			except Exception as e:
@@ -236,10 +238,10 @@ class FallbackImagerTUI(App):
 			return
 		log = self.query_one("#log", Log)
 		### DEBUG ###
-		log.write_line("DEBUG: run_ewfinspector")
-		log.write_line(str(self._params))
-		log.write_line(str(self._settings.__dict__))
-		return
+		#log.write_line("DEBUG: run_ewfinspector")
+		#log.write_line(str(self._params))
+		#log.write_line(str(self._settings.__dict__))
+		#return
 		#############
 		inspector = EWFInspector(
 			self._params["target"],
@@ -305,7 +307,7 @@ class FallbackImagerTUI(App):
 			if self._blckd.is_alive():
 				self._blckd.stop()
 				log.write_line("Write blocking disabled")
-			else:
+			elif self._blckd.is_available():
 				self._blckd.start()
 				log.write_line("Write blocking enabled")
 			self.set_timer(0.1, lambda: self.update_writeblock_state()) # update checkbox state
@@ -313,7 +315,7 @@ class FallbackImagerTUI(App):
 	def update_writeblock_state(self) -> None:
 		checkbox = self.query_one("#writeblock_checkbox", Checkbox)
 		if self._blckd.is_alive() != checkbox.value:
-			checkbox.value = self._blckd.is_alive()
+			self._settings.writeblock = checkbox.value = self._blckd.is_alive()
 	
 	def on_select_changed(self, event: Select.Changed) -> None:
 		if event.select.id == "theme_select":

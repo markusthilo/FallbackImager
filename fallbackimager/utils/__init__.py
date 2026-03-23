@@ -175,6 +175,11 @@ class CoreUtils:
 						yielded = True
 
 	@staticmethod
+	def is_mounted(dev: Path | str) -> bool:
+		"""Return True if device is mounted"""
+		return Path(dev) in tuple(CoreUtils.get_mounted_partitions())
+
+	@staticmethod
 	def get_uuid(dev: Path | str) -> str | None:
 		"""Return UUID of given device = partition"""
 		try:
@@ -404,7 +409,6 @@ class CoreUtils:
 
 	def set_ro(self, dev: Path | str) -> Path:
 		"""Set block device to read only"""
-		dev = self.get_rootdev_of(dev)
 		stdout, stderr = self.run(["blockdev", "--setro", f"{dev}"])
 		if stderr:
 			raise ChildProcessError(stderr)
@@ -412,7 +416,6 @@ class CoreUtils:
 
 	def set_rw(self, dev: Path | str) -> Path:
 		"""Set block device to read and write access"""
-		dev = self.get_rootdev_of(dev)
 		stdout, stderr = self.run(["blockdev", "--setrw", f"{dev}"])
 		if stderr:
 			raise ChildProcessError(stderr)
@@ -472,18 +475,33 @@ class CoreUtils:
 		return Size(stdout)
 
 class Mount:
-	"""Mount and keep while objet exists"""
+	"""Mount and keep while objet exists, set rw to 'force' to mount ro as rw"""
 
-	def __init__(self, part: Path | str, coreutils: CoreUtils = CoreUtils(), rw: bool | str = True):
+	def __init__(self, dev: Path | str, coreutils: CoreUtils = CoreUtils(), rw: bool | str = True):
 		self._cu = coreutils
-		ro = self._cu.is_ro(part)
-		if rw == True and ro:
-			raise OSError(f"Device is read only, use rw='force' to set {part} to rw")
-		if rw == "force":
-			rw = True
-			if ro:
-				self._cu.set_rw(part)
-		self.mnt = self._cu.mount(part, ro=not rw)
+		if self._cu.is_mounted(dev):
+			raise OSError(f"Device {dev} is already mounted")
+		if self._cu.is_partition(dev):
+			self.dev = Path(dev)
+		else:
+			if partitions := list(self._cu.get_partitions_of(dev)):
+				if len(partitions) > 1:
+					raise OSError(f"Device {dev} does not have a unique partition")
+				self.dev = partitions[0]
+			else:
+				self.dev = Path(dev)
+		self.rootdev = self._cu.get_rootdev_of(self.dev)
+		if not rw:
+			self.mnt = self._cu.mount(self.dev, ro=True)
+			return
+		dev_is_ro = self._cu.is_ro(self.dev)
+		rootdev_is_ro = self._cu.is_ro(self.rootdev)
+		if dev_is_ro or rootdev_is_ro:
+			if rw is True:
+				raise OSError(f"Device is read only, use rw='force' to set {self.dev} to rw")
+			self._cu.set_rw(self.rootdev)
+			self._cu.set_rw(self.dev)
+		self.mnt = self._cu.mount(self.dev, ro=False)
 
 	def umount(self) -> None:
 		"""Unmount"""

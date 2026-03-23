@@ -107,7 +107,7 @@ if __name__ == "__main__":
 			if coreutils.is_ro(args.destination):
 				if not args.force_rw_mount and "yes" != input(f"""
 WARNING: Device {args.destination} is currently read-only.
-Mounting it as read-write may affect the parent block device!
+Mounting it as read-write may also effect the parent block device!
 Do you want to continue and mount as read-write? (yes/no): """).strip().lower():
 					raise SystemExit("Operation cancelled by user.")
 				else:

@@ -174,7 +174,7 @@ class EWFImager:
 		if segment_size != Size("1.4GiB"):
 			cmd.extend(["-S", f"{segment_size.strsize()}"])
 		if self.media_flags:	# logical, physical (default)
-			if self.media_flas != "physical":
+			if self.media_flags != "physical":
 				cmd.extend(["-M", self.media_flags])
 		elif len(self.sources) and src_path.is_file():
 			cmd.extend(["-M", "logical"])
