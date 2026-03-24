@@ -3,10 +3,12 @@
 
 from argparse import ArgumentParser
 from pathlib import Path
+from os import uname
 from time import sleep
 from sys import exit
 from getpass import getpass
 from utils import CoreUtils, Size, DetectBlockDevs, Mount
+from utils.interfaces import BlckD
 from utils.config import Config
 from utils.settings import Settings
 from utils.ewf import EWFImager
@@ -27,7 +29,9 @@ if __name__ == "__main__":
 	arg_parser.add_argument("-D", "--description", type=str, required=True,
 		help="Description (example: 'PC01 HD01')", metavar="STRING"
 	)
-	arg_parser.add_argument("-e", "--examiner_name", type=str, help="Examiner name", metavar="STRING")
+	default_examiner_name = CoreUtils.whoami().upper()
+	arg_parser.add_argument("-e", "--examiner_name", type=str, default=default_examiner_name,
+		help=f"Examiner name (default is {default_examiner_name})", metavar="STRING")
 	arg_parser.add_argument("-E", "--evidence_number", type=str, required=True, help="Evidence number", metavar="STRING")
 	arg_parser.add_argument("--force_rw_mount", action="store_true",
 		help="Force mount -rw if destination is a block device - CAUTION: sets target device and parent to rw!"
@@ -39,8 +43,10 @@ if __name__ == "__main__":
 		help="Specify the media flags, options: logical, physical (try to detect if not set)",
 		metavar="STRING"
 	)
-	arg_parser.add_argument("-N", "--notes", type=str,
-		help="Notes, e.g. used write blocker", metavar="STRING"
+	un = uname()
+	default_notes = f"Acquired on host {un.nodename} ({un.sysname} {un.release} {un.machine})"
+	arg_parser.add_argument("-N", "--notes", type=str, default=default_notes,
+		help=f"Notes, e.g. used write blocker (default is '{default_notes}')", metavar="STRING"
 	)
 	arg_parser.add_argument("-o", "--offset", type=Size,
 		help="Specify the offset to start to acquire (default is 0)", metavar="BYTES"
@@ -100,6 +106,11 @@ if __name__ == "__main__":
 	if args.sources:
 		sources = args.sources
 	else:
+		blckd = BlckD(coreutils)
+		if blckd.is_available():
+			blckd.start()
+		if blckd.is_alive():
+			print("Warning: all new block devices will be set to read only!")
 		blockdevs = DetectBlockDevs()
 		print("Attach source drive or hit Ctrl+C to abort")
 		try:
@@ -114,11 +125,14 @@ if __name__ == "__main__":
 		if source not in blockdevs.get_new():
 			raise FileNotFoundError(f"Invalid source device: {source}")
 		sources = [source]
+		if blckd.is_alive():
+			blckd.stop()
+			print("Warning: write block daemon has been disabled, already attached will remain ro!")
 	destination = None
 	mount = None
-	if args.destination and args.destination.is_dir():
+	if args.destination:
 		destination = args.destination
-	elif not args.destination:
+	else:
 		blockdevs = DetectBlockDevs()
 		print("Attach destination drive or hit Ctrl+C to abort")
 		try:
@@ -132,8 +146,6 @@ if __name__ == "__main__":
 			exit(0)
 		if destination not in blockdevs.get_new():
 			raise FileNotFoundError(f"Invalid destination device: {source}")
-	else:
-		destination = args.destination
 	if destination.is_block_device():
 		if mountpoints := coreutils.get_mountpoints_of(destination):
 			destination = mountpoints[0]
@@ -150,7 +162,7 @@ Do you want to continue and mount as read-write? (yes/no): """).strip().lower():
 			else:
 				mount = Mount(destination, coreutils, rw=True)
 			destination = mount.mnt
-	else:
+	elif not destination.is_dir():
 		raise ValueError(f"Destination '{args.destination}' is neither a directory nor a block device")
 	imager = EWFImager(sources, destination,
 		case_number = args.case_number,
@@ -168,7 +180,7 @@ Do you want to continue and mount as read-write? (yes/no): """).strip().lower():
 		imager.ewfacquire()
 		if args.verify:
 			imager.ewfverify()
-	except Exceptions as e:
+	except Exception as e:
 		imager.log(f"{type(e).__name__}: {e}")
 	imager.infos.write()
 	imager.close_log()

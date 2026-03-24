@@ -14,7 +14,8 @@ class Settings:
 		"writeblock": False,
 		"examiner_name": "",
 		"notes": "",
-		"segment_size": "/40*1GiB"
+		"segment_size": "/40*1GiB",
+		"destination": "",
 		}
 
 	def __init__(self, echo: object = print):
