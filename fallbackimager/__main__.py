@@ -3,7 +3,7 @@
 
 __app_name__ = "FallbackImager"
 __author__ = "Markus Thilo"
-__version__ = "0.7.0_2026-03-22"
+__version__ = "0.7.0_2026-03-26"
 __license__ = "GPL-3"
 __email__ = "markus.thilo@proton.me"
 __status__ = "Testing"
@@ -88,7 +88,8 @@ class FallbackImagerTUI(App):
 	BINDINGS = [
 		Binding("q", "quit", "Quit"),
 		Binding("tab", "switch_panel", "Switch Panel"),
-		Binding("g", "get_selected", "Get Selected"),
+		Binding("e", "launch_ewfimager", "EWFImager"),
+		#Binding("g", "get_selected", "Get Selected"),
 		Binding("t", "toggle_theme", "Theme"),
 		Binding("r", "refresh_trees", "Refresh"),
 	]
@@ -128,7 +129,6 @@ class FallbackImagerTUI(App):
 			yield Checkbox("Write Block", value=self._settings.writeblock, id="writeblock_checkbox")
 			yield Button("EWFImager", id="btn_ewfimager")
 			yield Button("EWFInspector", id="btn_ewfinspector")
-			yield Button("Wiper", id="btn_wiper")
 			yield Button("Quit", id="btn_quit")
 		yield Footer()
 	
@@ -184,6 +184,17 @@ class FallbackImagerTUI(App):
 			log.write_line("Error: failed to initialize CoreUtils after 3 attempts")
 			self.exit()
 
+	def launch_ewfimager(self) -> None:
+		"""Launches EWFImagerDialog"""
+		destination = EWFImager.check_destination(
+			self.query_one("#right_tree", DirectoryTree
+		).cursor_node.data.path)
+		sources = self.query_one("#left_tree", SelectableDirectoryTree).selected_files
+		self.push_screen(
+			EWFImagerDialog(sources, destination, self._settings, self._params, self._cu),
+			self.run_ewfimager
+		)
+
 	def run_ewfimager(self, execute: bool) -> None:
 		if not execute:
 			return
@@ -233,6 +244,16 @@ class FallbackImagerTUI(App):
 		imager.close_log()
 		imager.infos.write()
 
+	def launch_ewfinspetor(self) -> None:
+		"""Launch EWFInspectorDialog"""
+		destination = EWFImager.check_destination(
+			self.query_one("#right_tree", DirectoryTree
+		).cursor_node.data.path)
+		sources = self.query_one("#left_tree", SelectableDirectoryTree).selected_files
+		self.push_screen(EWFInspectorDialog(sources, destination, self._params),
+			self.run_ewfinspector
+		)
+
 	def run_ewfinspector(self, execute: bool) -> None:
 		if not execute:
 			return
@@ -264,40 +285,10 @@ class FallbackImagerTUI(App):
 		log = self.query_one("#log", Log)
 		if event.button.id == "btn_quit":	### QUIT
 			self.exit()
-		destination = self.query_one("#right_tree", DirectoryTree).cursor_node.data.path
-		if destination and (
-			destination in (	# only subdirs are valid
-				Path("/"),
-				Path("/dev"),
-				Path("/media"),
-				Path("/root"),
-				Path("/run"),
-				Path("/srv"),
-				Path("/tmp"),
-				Path("/var")
-			)	# forbidden trees
-			or destination.is_relative_to(Path("/bin"))
-			or destination.is_relative_to(Path("/boot"))
-			or destination.is_relative_to(Path("/etc"))
-			or destination.is_relative_to(Path("/lib"))
-			or destination.is_relative_to(Path("/lib64"))
-			or destination.is_relative_to(Path("/opt"))
-			or destination.is_relative_to(Path("/proc"))
-			or destination.is_relative_to(Path("/sbin"))
-			or destination.is_relative_to(Path("/sys"))
-			or destination.is_relative_to(Path("/usr"))
-		):
-			destination = None
-		sources = self.query_one("#left_tree", SelectableDirectoryTree).selected_files
-		if event.button.id == "btn_ewfimager":	### Launch EWFImager
-			self.push_screen(
-				EWFImagerDialog(sources, destination, self._settings, self._params, self._cu),
-				self.run_ewfimager
-			)
+		elif event.button.id == "btn_ewfimager":	### Launch EWFImager
+			self.launch_ewfimager()
 		elif event.button.id == "btn_ewfinspector":	### Launch EWFInspector
-			self.push_screen(EWFInspectorDialog(sources, destination, self._params),
-				self.run_ewfinspector
-			)
+			self.launch_ewfinspetor()
 		else:
 			log.write_line(f"Button pressed: {event.button.label}")
 	

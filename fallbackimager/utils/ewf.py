@@ -23,6 +23,37 @@ class EWFImager:
 		"Filesystem Type": "fstype"
 	}
 
+	@staticmethod
+	def check_destination(destination: Path | str | None) -> Path | None:
+		"""Check destination, return None if invalid"""
+		if not destination:
+			return
+		destination = Path(destination)
+		if (
+			destination in (	# only subdirs are valid
+				Path("/"),
+				Path("/dev"),
+				Path("/media"),
+				Path("/root"),
+				Path("/run"),
+				Path("/srv"),
+				Path("/tmp"),
+				Path("/var")
+			)	# forbidden trees
+			or destination.is_relative_to(Path("/bin"))
+			or destination.is_relative_to(Path("/boot"))
+			or destination.is_relative_to(Path("/etc"))
+			or destination.is_relative_to(Path("/lib"))
+			or destination.is_relative_to(Path("/lib64"))
+			or destination.is_relative_to(Path("/opt"))
+			or destination.is_relative_to(Path("/proc"))
+			or destination.is_relative_to(Path("/sbin"))
+			or destination.is_relative_to(Path("/sys"))
+			or destination.is_relative_to(Path("/usr"))
+		):
+			return
+		return destination
+
 	def __init__(self,
 		sources: list[Path | str, ...],
 		destination_dir: Path | str,
