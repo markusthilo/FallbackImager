@@ -91,7 +91,7 @@ class CoreUtils:
 	@staticmethod
 	def lsblk(
 			dev: Path | str = None,
-			no_zram: bool =False,
+			no_zram: bool = False,
 			no_loop: bool = False
 		) -> dict[Path, dict]:
 		"""Use lsblk"""
@@ -526,3 +526,27 @@ class DetectBlockDevs:
 		for dev in self._old_devs:
 			if dev not in devices:
 				yield dev
+
+	def get_new_items(self) -> Generator[(Path, dict), ...]:
+		"""Get new devices with infos from lsblk"""
+		lsblk = CoreUtils.lsblk(no_loop=True, no_zram=True)
+		for dev in self.get_new():
+			try:
+				yield dev, lsblk[dev]
+			except:
+				pass
+
+	def list_new(self) -> Generator[(str, str), ...]:
+		"""Get new devices in printable form"""
+		for dev, infos in self.get_new_items():
+			yield f"{dev}", ", ".join(f"{value}" for value in infos.values() if value)
+
+	def __repr__(self) -> str:
+		"""Nice list as string"""
+		if new_devs := dict(self.list_new()):
+			max_dev_len = len(max(new_devs, key=len))
+			string = ""
+			for dev, infos in new_devs.items():
+				string += dev + ( " " * (max_dev_len - len(dev)) + f" : {infos}\n" ) if infos else "\n"
+			return string
+		return ""

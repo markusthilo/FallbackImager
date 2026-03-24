@@ -3,9 +3,10 @@
 
 from argparse import ArgumentParser
 from pathlib import Path
+from time import sleep
 from sys import exit
 from getpass import getpass
-from utils import CoreUtils, Size, Mount
+from utils import CoreUtils, Size, DetectBlockDevs, Mount
 from utils.config import Config
 from utils.settings import Settings
 from utils.ewf import EWFImager
@@ -19,7 +20,7 @@ if __name__ == "__main__":
 		help="Path to config file", metavar="FILE"
 	)
 	arg_parser.add_argument("-C", "--case_number", type=str, required=True, help="Case number", metavar="STRING")
-	arg_parser.add_argument("-d", "--destination", type=Path, required=True,
+	arg_parser.add_argument("-d", "--destination", type=Path,
 		help="Set the destination directory or mountable block device (e.g. partition /dev/sdb1).",
 		metavar="DIRECTORY|BLOCKDEVICE"
 	)
@@ -29,7 +30,7 @@ if __name__ == "__main__":
 	arg_parser.add_argument("-e", "--examiner_name", type=str, help="Examiner name", metavar="STRING")
 	arg_parser.add_argument("-E", "--evidence_number", type=str, required=True, help="Evidence number", metavar="STRING")
 	arg_parser.add_argument("--force_rw_mount", action="store_true",
-		help="Force mount -rw if destination is a partition - CAUTION: possibly sets parent block device to rw!"
+		help="Force mount -rw if destination is a block device - CAUTION: sets target device and parent to rw!"
 	)
 	arg_parser.add_argument("-m", "--media_type", type=str, choices=("fixed", "removable", "optical", "memory"),
 		help="Media type (default is fixed)", metavar="STRING"
@@ -59,7 +60,7 @@ if __name__ == "__main__":
 	arg_parser.add_argument("-2", "--secondary_target", type=Path,
 		help="Specify the secondary target file (without extension) to write to", metavar="FILE"
 	)
-	arg_parser.add_argument("sources", nargs="+", type=Path,
+	arg_parser.add_argument("sources", nargs="*", type=Path,
 			help="The source file(s), device, partition or anything else that works with ewfacquire",
 			metavar="DEVICE|FILE"
 		)
@@ -96,34 +97,68 @@ if __name__ == "__main__":
 				break
 			if not coreutils:
 				raise OSError("No valid password given")
-	if args.destination.is_dir():
+	if args.sources:
+		sources = args.sources
+	else:
+		blockdevs = DetectBlockDevs()
+		print("Attach source drive or hit Ctrl+C to abort")
+		try:
+			while not any(blockdevs.get_new()):
+				sleep(1)
+			print()
+			print(blockdevs)
+			source = Path("/dev", input("Source block device (e.g. sdb): /dev/"))
+		except KeyboardInterrupt:
+			print("\rAborted by user, no source was given or selected\n")
+			exit(0)
+		if source not in blockdevs.get_new():
+			raise FileNotFoundError(f"Invalid source device: {source}")
+		sources = [source]
+	destination = None
+	mount = None
+	if args.destination and args.destination.is_dir():
 		destination = args.destination
-		mount = None
-	elif args.destination.is_block_device():
-		if mountpoints := coreutils.get_mountpoints_of(args.destination):
+	elif not args.destination:
+		blockdevs = DetectBlockDevs()
+		print("Attach destination drive or hit Ctrl+C to abort")
+		try:
+			while not any(blockdevs.get_new()):
+				sleep(1)
+			print()
+			print(blockdevs)
+			destination = Path("/dev", input("Destination block device (e.g. sdc1), Enter to abort: /dev/"))
+		except KeyboardInterrupt:
+			print("\rAborted by user, no target was given or selected\n")
+			exit(0)
+		if destination not in blockdevs.get_new():
+			raise FileNotFoundError(f"Invalid destination device: {source}")
+	else:
+		destination = args.destination
+	if destination.is_block_device():
+		if mountpoints := coreutils.get_mountpoints_of(destination):
 			destination = mountpoints[0]
 			mount = None
 		else:
-			if coreutils.is_ro(args.destination):
+			if coreutils.is_ro(destination):
 				if not args.force_rw_mount and "yes" != input(f"""
-WARNING: Device {args.destination} is currently read-only.
+WARNING: Device {destination} is currently read-only.
 Mounting it as read-write may also effect the parent block device!
 Do you want to continue and mount as read-write? (yes/no): """).strip().lower():
 					raise SystemExit("Operation cancelled by user.")
 				else:
-					mount = Mount(args.destination, coreutils, rw="force")
+					mount = Mount(destination, coreutils, rw="force")
 			else:
-				mount = Mount(args.destination, coreutils, rw=True)
+				mount = Mount(destination, coreutils, rw=True)
 			destination = mount.mnt
 	else:
 		raise ValueError(f"Destination '{args.destination}' is neither a directory nor a block device")
-	imager = EWFImager(args.sources, destination,
+	imager = EWFImager(sources, destination,
 		case_number = args.case_number,
 		evidence_number = args.evidence_number,
 		description = args.description,
 		media_type = args.media_type,
 		media_flags = args.media_flags,
-		add_opotions = add_options,
+		add_options = add_options,
 		config = Config(args.config),
 		settings = settings,
 		coreutils = coreutils
