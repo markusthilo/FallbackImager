@@ -10,6 +10,7 @@ from time import sleep
 from shlex import join as sh_join, split as sh_split
 from utils import CoreUtils, DetectBlockDevs
 from utils.settings import Settings
+from utils.ewf import EWFImager
 
 class PlugInDialog(ModalScreen):
 	"""Modal dialog waiting for a new block device to be plugged in"""
@@ -102,22 +103,22 @@ class EWFImagerDialog(ModalScreen):
 				yield Input(placeholder="Leave empty to plug in destination drive", value=self._destination, id="destination")
 			with Horizontal(classes="input_row"):
 				yield Label("Case Number:")
-				yield Input(placeholder="Case number (requiredd)", id="case_number")
+				yield Input(placeholder="Case number (required)", id="case_number")
 			with Horizontal(classes="input_row"):
 				yield Label("Evidence Number:")
-				yield Input(placeholder="Evidence number (requiredd)", id="evidence_number")
+				yield Input(placeholder="Evidence number (required)", id="evidence_number")
 			with Horizontal(classes="input_row"):
 				yield Label("Description:")
-				yield Input(placeholder="Description of the source (requiredd)", id="description")
+				yield Input(placeholder="Description of the source (required)", id="description")
 			with Horizontal(classes="input_row"):
 				yield Label("Examiner Name:")
-				yield Input(placeholder="Put your name or ID here (requiredd)", value=self._settings.examiner_name, id="examiner_name")
+				yield Input(placeholder=f"Put your name or ID here, e.g.: {EWFImager.DEFAULT_EXAMINER_NAME}", value=self._settings.examiner_name, id="examiner_name")
 			with Horizontal(classes="input_row"):
 				yield Label("Notes:")
-				yield Input(placeholder="E.g. used devices, writeblocker etc.", value=self._settings.notes, id="notes")
+				yield Input(placeholder=f"E.g.: {EWFImager.DEFAULT_NOTES}", value=self._settings.notes, id="notes")
 			with Horizontal(classes="input_row"):
 				yield Label("Segment Size:")
-				yield Input(placeholder="E.g. '/40*1GiB', 8GiB, ...", value=self._settings.segment_size, id="segment_size")
+				yield Input(placeholder=f"E.g.: {EWFImager.DEFAULT_SEGMENT_SIZE}", value=self._settings.segment_size, id="segment_size")
 			with Horizontal(classes="input_row"):
 				yield Label("Media Type:")
 				yield Select([("fixed", "fixed"), ("removable", "removable"), ("optical", "optical"), ("memory", "memory")],
@@ -191,7 +192,7 @@ class EWFImagerDialog(ModalScreen):
 			self._params["add_parameters"] = None
 		self._params["verify"] = self.query_one("#verify", Checkbox).value
 		self._settings.examiner_name = self.query_one("#examiner_name", Input).value
-		self._settings.note = self.query_one("#notes", Input).value
+		self._settings.notes = self.query_one("#notes", Input).value
 		self._settings.segment_size = self.query_one("#segment_size", Input).value
 		self._settings.save()
 		self.dismiss(True)

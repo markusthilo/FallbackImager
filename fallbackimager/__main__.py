@@ -220,14 +220,16 @@ class FallbackImagerTUI(App):
 		imager = EWFImager(
 			self._params["sources"],
 			self._params["destination"],
-			self._params["case_number"],
-			self._params["evidence_number"],
-			self._params["description"],
+			case_number = self._params["case_number"],
+			evidence_number = self._params["evidence_number"],
+			description = self._params["description"],
+			examiner_name = self._settings["examiner_name"],
+			notes = self._settings["notes"],
 			media_type = self._params["media_type"],
 			media_flags = self._params["media_flags"],
+			segment_size = self._settings["segment_size"],
 			add_options = self._params["add_parameters"],
 			config = self._config,
-			settings = self._settings,
 			coreutils = self._cu,
 			echo = log.write_line
 		)

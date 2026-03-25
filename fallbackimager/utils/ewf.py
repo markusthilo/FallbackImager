@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
+from platform import node, system, release, machine
 from pathlib import Path
 from time import sleep
 from . import CoreUtils, PipedPopen
 from .size import Size
 from .config import Config
-from .settings import Settings
 from .json import Json
 
 class EWFImager:
 	'''Acquire E01/EWF image'''
+
+	DEFAULT_EXAMINER_NAME = f"{CoreUtils.whoami().upper()}"
+	DEFAULT_NOTES = f"Acquired on host {node()} ({system()} {release()} {machine()})"
+	DEFAULT_SEGMENT_SIZE = "/40*1GiB"
 
 	BLCKDEV_INFO = {
 		"Type": "type",
@@ -56,15 +60,17 @@ class EWFImager:
 
 	def __init__(self,
 		sources: list[Path | str, ...],
-		destination_dir: Path | str,
-		case_number: str,
-		evidence_number: str,
-		description: str,
+		destination_dir: Path | str | None,
+		case_number: str = "",
+		evidence_number: str = "",
+		description: str | None = "",
+		examiner_name: str | None = None,
+		notes: str | None = None,
 		media_type: str | None = None,
 		media_flags: str | None = None,
+		segment_size: str | int | Size | None = None,
 		add_options: list[str | Path] | None = None,
 		config: Config | None = None,
-		settings: Settings | None = None,
 		coreutils: CoreUtils | None = None,
 		echo: object = print
 	):
@@ -72,11 +78,13 @@ class EWFImager:
 		self.case_number = case_number	# case number to store in ewf file
 		self.evidence_number = evidence_number	# evidence number to store in ewf file
 		self.description = description	# description to store in ewf file
+		self.examiner_name = examiner_name if examiner_name else self.DEFAULT_EXAMINER_NAME	# to store in ewf file
+		self.notes = notes if notes else self.DEFAULT_NOTES # to store in ewf file
 		self.media_type = media_type	# media type to store in ewf file: fixed (default), removable, optical, memory
 		self.media_flags = media_flags	# media flags to store in ewf file: logical, physical (default)
+		self._segment_size = segment_size if segment_size else self.DEFAULT_SEGMENT_SIZE
 		self._add_options = add_options	# additional options to pass to ewfacquire
 		self._config = config if config else Config()
-		self._settings = settings if settings else Settings()
 		self._cu = coreutils if coreutils else CoreUtils()
 		self._echo = echo
 		self.directory = Path(destination_dir, self._gen_path(self._config.ewfacquire.directory))
@@ -103,8 +111,8 @@ class EWFImager:
 			self._logfh.close()
 
 	def _gen_path(self, raw: str) -> Path:
-		string = raw.replace("%C", self.case_number).replace("%D", self.description).replace("%e", self._settings.examiner_name)
-		string = string.replace("%E", self.evidence_number).replace("%N", self._settings.notes)
+		string = raw.replace("%C", self.case_number).replace("%D", self.description).replace("%e", self.examiner_name)
+		string = string.replace("%E", self.evidence_number).replace("%N", self.notes)
 		for char in " <>:'\"\\|!?=$*%()[]{}":
 			string = string.replace(char, '_')
 		return Path(''.join(char if ord(char) >= 32 else '_' for char in string))
@@ -156,14 +164,14 @@ class EWFImager:
 			cmd.append("-w")
 		if self.case_number:
 			cmd.extend(["-C", self.case_number])
-		if self._settings.examiner_name:
-			cmd.extend(["-e", self._settings.examiner_name])
+		if self.examiner_name:
+			cmd.extend(["-e", self.examiner_name])
 		if self.evidence_number:
 			cmd.extend(["-E", self.evidence_number])
 		if self.description:
 			cmd.extend(["-D", self.description])
-		if self._settings.notes:
-			cmd.extend(["-N", self._settings.notes])
+		if self.notes:
+			cmd.extend(["-N", self.notes])
 		if self.media_type and self.media_type != "fixed":
 			cmd.extend(["-m", self.media_type])
 		if self._config.ewfacquire.bytes_per_sector:
@@ -193,16 +201,16 @@ class EWFImager:
 			else:
 				raise ValueError(f"Not a block device or a file: {src_path}")
 			self.source_size += size
-		if isinstance(self._settings.segment_size, int) or isinstance(self._settings.segment_size, Size):
-			segment_size = Size(self._settings.segment_size)
-		elif self._settings.segment_size.startswith('/'):
-			quot, size_step = self._settings.segment_size[1:].split('*', 1)
+		if isinstance(self._segment_size, int) or isinstance(self._segment_size, Size):
+			segment_size = Size(self._segment_size)
+		elif self._segment_size.startswith('/'):
+			quot, size_step = self._segment_size[1:].split('*', 1)
 			segment_size = self.source_size / int(quot)
 			size_step = Size(size_step)
 			if segment_size < size_step:
 				segment_size = size_step
 		else:
-			segment_size = Size(self._settings.segment_size)
+			segment_size = Size(self._segment_size)
 		if segment_size != Size("1.4GiB"):
 			cmd.extend(["-S", f"{segment_size.strsize()}"])
 		if self.media_flags:	# logical, physical (default)
@@ -271,12 +279,12 @@ class EWFInspector(EWFImager):
 	"""Investigate an EWF/E01 image"""
 
 	def __init__(self,
-		target: Path | str,
+		target_file: Path | str,
 		log: Path | str | None = None,
 		config: Config | None = None,
 		echo: object = print
 	):
-		self.target = Path(target)	# ewf/e01 file
+		self.target_file = Path(target_file)	# ewf/e01 file
 		self._config = config if config else Config()
 		self._echo = echo
 		self.log_file = Path(log) if log else None

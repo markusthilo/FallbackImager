@@ -3,7 +3,6 @@
 
 from argparse import ArgumentParser
 from pathlib import Path
-from os import uname
 from time import sleep
 from sys import exit
 from getpass import getpass
@@ -18,20 +17,21 @@ if __name__ == "__main__":
 	arg_parser.add_argument("-B", "--bytes_to_acquire", type=Size,
 		help="specify the number of bytes to acquire (default is all bytes)", metavar="BYTES"
 	)
-	arg_parser.add_argument("-c", "--config", type=Path,
-		help="Path to config file", metavar="FILE"
-	)
-	arg_parser.add_argument("-C", "--case_number", type=str, required=True, help="Case number", metavar="STRING")
+	arg_parser.add_argument("-c", "--config", type=Path, help="Path to config file", metavar="FILE")
+	arg_parser.add_argument("-C", "--case_number", type=str, required=True, help="Case number (reqired)", metavar="STRING")
 	arg_parser.add_argument("-d", "--destination", type=Path,
 		help="Set the destination directory or mountable block device (e.g. partition /dev/sdb1).",
 		metavar="DIRECTORY|BLOCKDEVICE"
 	)
 	arg_parser.add_argument("-D", "--description", type=str, required=True,
-		help="Description (example: 'PC01 HD01')", metavar="STRING"
+		help="Description (required, example: PC01 HD01)", metavar="STRING"
 	)
-	default_examiner_name = CoreUtils.whoami().upper()
-	arg_parser.add_argument("-e", "--examiner_name", type=str, default=default_examiner_name,
-		help=f"Examiner name (default is {default_examiner_name})", metavar="STRING")
+	name_help = "Examiner name"
+	name = CoreUtils.whoami()
+	name = "" if name =="root" else name.upper()
+	if name:
+		name_help += f" (default is {name})"
+	arg_parser.add_argument("-e", "--examiner_name", type=str, default=name, help=name_help, metavar="STRING")
 	arg_parser.add_argument("-E", "--evidence_number", type=str, required=True, help="Evidence number", metavar="STRING")
 	arg_parser.add_argument("--force_rw_mount", action="store_true",
 		help="Force mount -rw if destination is a block device - CAUTION: sets target device and parent to rw!"
@@ -43,10 +43,8 @@ if __name__ == "__main__":
 		help="Specify the media flags, options: logical, physical (try to detect if not set)",
 		metavar="STRING"
 	)
-	un = uname()
-	default_notes = f"Acquired on host {un.nodename} ({un.sysname} {un.release} {un.machine})"
-	arg_parser.add_argument("-N", "--notes", type=str, default=default_notes,
-		help=f"Notes, e.g. used write blocker (default is '{default_notes}')", metavar="STRING"
+	arg_parser.add_argument("-N", "--notes", type=str, default=EWFImager.DEFAULT_NOTES,
+		help=f"Notes, e.g. used write blocker, default: {EWFImager.DEFAULT_NOTES}", metavar="STRING"
 	)
 	arg_parser.add_argument("-o", "--offset", type=Size,
 		help="Specify the offset to start to acquire (default is 0)", metavar="BYTES"
@@ -54,8 +52,8 @@ if __name__ == "__main__":
 	arg_parser.add_argument("-R", "--resume", action="store_true",
 		help="Resume acquiry at a safe point (if something went wrong before)"
 	)
-	arg_parser.add_argument("-S", "--segment_size", type=str,
-			help="Segment file size in MiB, GiB, TiB or /n*b (e.g. '/40*1GiB' = target size / n, minimum of 1GiB = default)",
+	arg_parser.add_argument("-S", "--segment_size", type=str, default=EWFImager.DEFAULT_SEGMENT_SIZE,
+			help=f"Segment file size in MiB, GiB, TiB or /n*b (default is {EWFImager.DEFAULT_SEGMENT_SIZE})",
 			metavar="BYTES|STRING"
 		)
 	arg_parser.add_argument("-T", "--toc", type=Path,
@@ -168,11 +166,13 @@ Do you want to continue and mount as read-write? (yes/no): """).strip().lower():
 		case_number = args.case_number,
 		evidence_number = args.evidence_number,
 		description = args.description,
+		examiner_name = args.examiner_name,
+		notes = args.notes,
 		media_type = args.media_type,
 		media_flags = args.media_flags,
+		segment_size = args.segment_size,
 		add_options = add_options,
 		config = Config(args.config),
-		settings = settings,
 		coreutils = coreutils
 	)
 	imager.start_log()

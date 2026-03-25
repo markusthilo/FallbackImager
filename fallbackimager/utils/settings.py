@@ -2,9 +2,8 @@
 # -*- coding: utf-8 -*-
 
 from pathlib import Path
-from getpass import getuser
-from platform import node, system, release, machine
 from tomllib import loads
+from .ewf import EWFImager
 
 class Settings:
 	"""Settings representing user selections"""
@@ -12,13 +11,13 @@ class Settings:
 	HEAD = "# Settings for FallbackImager\n\n"
 
 	DEFAULT = {
-		"theme": "nord",
+		"theme": "textual-dark",
 		"writeblock": False,
 		"destination": f"{Path.home()}",
-		"examiner_name": f"{getuser().upper()}",
-		"notes": f"Acquired on host {node()} ({system()} {release()} {machine()})",
-		"segment_size": "/40*1GiB"
-		}
+		"examiner_name": EWFImager.DEFAULT_EXAMINER_NAME,
+		"notes": EWFImager.DEFAULT_NOTES,
+		"segment_size": EWFImager.DEFAULT_SEGMENT_SIZE
+	}
 
 	def __init__(self, echo: object = print):
 		self._echo = echo
