@@ -9,7 +9,6 @@ from getpass import getpass
 from utils import CoreUtils, Size, DetectBlockDevs, Mount
 from utils.interfaces import BlckD
 from utils.config import Config
-from utils.settings import Settings
 from utils.ewf import EWFImager
 
 if __name__ == "__main__":
@@ -69,16 +68,9 @@ if __name__ == "__main__":
 			metavar="DEVICE|FILE"
 		)
 	args = arg_parser.parse_args()
-	settings = Settings()
-	if args.notes:
-		settings.notes = args.notes
-	if args.segment_size:
-		settings.segment_size = args.segment_size
 	add_options = list()
 	if args.bytes_to_acquire:
 		add_options.extend(("-B", args.bytes_to_acquire))
-	if args.examiner_name:
-		settings.examiner_name = args.examiner_name
 	if args.offset:
 		add_options.extend(("-o", args.offset))
 	if args.resume:
@@ -184,7 +176,6 @@ Do you want to continue and mount as read-write? (yes/no): """).strip().lower():
 		imager.log(f"{type(e).__name__}: {e}")
 	imager.infos.write()
 	imager.close_log()
-	settings.save()
 	if mount and input(f"""
 Finished writing to {args.destination}.
 Unmount?  (yes/no): """).strip().lower() in ("y", "yes"):

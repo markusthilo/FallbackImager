@@ -16,7 +16,8 @@ class Settings:
 		"destination": f"{Path.home()}",
 		"examiner_name": EWFImager.DEFAULT_EXAMINER_NAME,
 		"notes": EWFImager.DEFAULT_NOTES,
-		"segment_size": EWFImager.DEFAULT_SEGMENT_SIZE
+		"segment_size": EWFImager.DEFAULT_SEGMENT_SIZE,
+		"verify": True
 	}
 
 	def __init__(self, echo: object = print):

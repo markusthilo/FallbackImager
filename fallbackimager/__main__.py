@@ -16,7 +16,7 @@ from textual.binding import Binding
 from textual.screen import ModalScreen
 from argparse import ArgumentParser
 from pathlib import Path
-from tui.ewfimager_tui import EWFImagerDialog
+from tui.ewfimager_tui import EWFImagerDialog, UmountDialog
 from tui.ewfinspector_tui import EWFInspectorDialog
 from utils import CoreUtils, Mount
 from utils.config import Config
@@ -98,6 +98,7 @@ class FallbackImagerTUI(App):
 		self._config = config if config else Config()
 		self._settings = Settings()
 		self._params = dict()
+		self._mount = None
 		self._cu = None
 		self._blckd = None
 		self._password_attempts = 0
@@ -199,24 +200,14 @@ class FallbackImagerTUI(App):
 		if not execute:
 			return
 		log = self.query_one("#log", Log)
-		### DEBUG ###
-		#log.write_line("DEBUG: run_ewfimager")
-		#log.write_line(str(self._params))
-		#log.write_line(str(self._settings.__dict__))
-		#return
-		#############
-		mount = None
+		self._mount = None
 		if self._params["destination"].is_block_device():
 			try:
-				mount = Mount(self._params["destination"], self._cu, rw="force")
+				self._mount = Mount(self._params["destination"], self._cu, rw="force")
 			except Exception as e:
 				log.write_line(f"{type(e).__name__}: {e}")
 				return
-			self._params["destination"] = mount.mnt
-
-		log.write_line(str(self._params))
-		log.write_line(str(self._settings.__dict__))
-
+			self._params["destination"] = self._mount.mnt
 		imager = EWFImager(
 			self._params["sources"],
 			self._params["destination"],
@@ -243,8 +234,18 @@ class FallbackImagerTUI(App):
 				imager.ewfverify()
 			except Exception as e:
 				log.write_line(f"{type(e).__name__}: {e}")
-		imager.close_log()
 		imager.infos.write()
+		imager.close_log()
+		if self._mount:
+			self.push_screen(UmountDialog(self._mount.dev), self.run_umount)
+	
+	def run_umount(self, execute: bool) -> None:
+		"""Unmounts the destination block device"""
+		if not execute:
+			return
+		log = self.query_one("#log", Log)
+		self._mount.umount()
+		log.write_line(f"Unmounted {self._mount.dev}")
 
 	def launch_ewfinspetor(self) -> None:
 		"""Launch EWFInspectorDialog"""

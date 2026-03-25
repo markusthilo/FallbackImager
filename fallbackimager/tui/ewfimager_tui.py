@@ -131,7 +131,7 @@ class EWFImagerDialog(ModalScreen):
 				yield Input(placeholder="Run 'python ewfimager -h' to learn about", id="add_parameters")
 			with Horizontal(classes="input_row"):
 				yield Label("")
-				yield Checkbox("Verify after acquisition", id="verify")
+				yield Checkbox("Verify after acquisition", self._settings.verify, id="verify")
 			with Horizontal(id="button_container"):
 				yield Button("Start", variant="primary", id="start_btn")
 				yield Button("Cancel", variant="default", id="cancel_btn")
@@ -196,3 +196,22 @@ class EWFImagerDialog(ModalScreen):
 		self._settings.segment_size = self.query_one("#segment_size", Input).value
 		self._settings.save()
 		self.dismiss(True)
+
+class UmountDialog(ModalScreen):
+	"""Modal dialog that asks to un-mount target device"""
+
+	CSS_PATH = "styles.tcss"
+
+	def __init__(self, dev):
+		super().__init__()
+		self._dev = dev
+
+	def compose(self) -> ComposeResult:
+		with Container(id="umount_dialog"):
+			yield Label(f"Un-mount / umount {self._dev}?", classes="dialog_title")
+			with Horizontal(id="button_container"):
+				yield Button("Un-mount", variant="primary", id="umount_btn")
+				yield Button("Cancel", variant="default", id="cancel_btn")
+
+	def on_button_pressed(self, event: Button.Pressed) -> None:
+		self.dismiss(event.button.id == "umount_btn")
