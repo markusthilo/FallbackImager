@@ -20,12 +20,10 @@ class Settings:
 		"verify": True
 	}
 
-	def __init__(self, echo: object = print):
-		self._echo = echo
-		self._path = Path.home() / ".config/fallbackimager/settings.toml"
+	def __init__(self):
+		self.path = Path.home() / ".config/fallbackimager/settings.toml"
 		try:
-			settings = loads(self._path.read_text())
-			self._echo(f"Loaded settings from {self._path}")
+			settings = loads(self.path.read_text())
 		except:
 			settings = dict()
 		for key in self.DEFAULT:
@@ -41,10 +39,15 @@ class Settings:
 			text += f"{key} = "
 			text += f'"{self.__dict__[key]}"' if isinstance(self.__dict__[key], str) else f"{repr(self.__dict__[key]).lower()}"
 			text += "\n"
-		return
 		try:
-			self._path.write_text(text)
-			self._echo(f"Saved settings to {self._path}")
-			return self._path
+			self.path.write_text(text)
+			return self.path
 		except:
-			self._echo(f"Warning: unable to write settings to {self._path}")
+			return (f"Unable to write settings to {self.path}")
+
+	def __repr__(self) -> str:
+		"""String representation"""
+		string = ""
+		for key in self.DEFAULT:
+			string += f"{key}: {self.__dict__[key]}\n"
+		return string

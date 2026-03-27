@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
-__app_name__ = "FallbackImager"
 __author__ = "Markus Thilo"
-__version__ = "0.7.0_2026-03-26"
 __license__ = "GPL-3"
 __email__ = "markus.thilo@proton.me"
-__status__ = "Testing"
-__description__ = "TUI for libewf"
+__description__ = "TUI for ewfacquire"
+
+
+from time import sleep
 
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical, Container
@@ -18,6 +18,7 @@ from argparse import ArgumentParser
 from pathlib import Path
 from tui.ewfimager_tui import EWFImagerDialog, UmountDialog
 from tui.ewfinspector_tui import EWFInspectorDialog
+from __version__ import __version__
 from utils import CoreUtils, Mount
 from utils.config import Config
 from utils.settings import Settings
@@ -86,12 +87,13 @@ class FallbackImagerTUI(App):
 	CSS_PATH = "tui/styles.tcss"
 
 	BINDINGS = [
-		Binding("q", "quit", "Quit"),
 		Binding("tab", "switch_panel", "Switch Panel"),
-		Binding("e", "launch_ewfimager", "EWFImager"),
-		#Binding("g", "get_selected", "Get Selected"),
 		Binding("t", "toggle_theme", "Theme"),
 		Binding("r", "refresh_trees", "Refresh"),
+		Binding("e", "ewfimager", "EWFImager"),
+		Binding("i", "ewfinspector", "EWFInspector"),
+		Binding("d", "debug", "Debug"),
+		Binding("q", "quit", "Quit"),
 	]
 
 	def __init__(self, config: Config | None = None):
@@ -116,6 +118,7 @@ class FallbackImagerTUI(App):
 		self.theme = self._settings.theme
 
 	def compose(self) -> ComposeResult:
+		yield Label(f"FallbackImager {__version__}: {__description__}, {__license__}", classes="app_title")
 		with Horizontal(id="panels"):
 			with Vertical(id="left_panel"):
 				yield Static("Source", classes="panel_header")
@@ -130,12 +133,12 @@ class FallbackImagerTUI(App):
 			yield Checkbox("Write Block", value=self._settings.writeblock, id="writeblock_checkbox")
 			yield Button("EWFImager", id="btn_ewfimager")
 			yield Button("EWFInspector", id="btn_ewfinspector")
+			yield Button("Refresh", id="btn_refresh")
 			yield Button("Quit", id="btn_quit")
 		yield Footer()
 	
 	def on_mount(self) -> None:
 		log = self.query_one("#log", Log)
-		log.write_line("FallbackImager TUI started")
 		for node in self.query_one("#right_tree", DirectoryTree).root.children:
 			if node.data and str(node.data.path) == "/home":
 				node.expand()
@@ -144,25 +147,12 @@ class FallbackImagerTUI(App):
 			try:
 				self._cu = CoreUtils()
 				log.write_line("CoreUtils initialized without password")
-				self._init_blckd(log)
 			except Exception as e:
 				log.write_line(f"{type(e).__name__}: {e}")
 				self.exit()
 		else:
 			self.push_screen(PasswordDialog(), self.handle_password)
-
-	def _init_blckd(self, log: Log) -> None:
-		log.write_line("Initializing BlckD...")
-		self._blckd = BlckD(self._cu)
-		if self._blckd.is_available():
-			log.write_line("BlckD initialized")
-			log.write_line(f"Write block status: {self._blckd.is_alive()}")
-			log.write_line(f"Write block in settings: {self._settings.writeblock}")
-			if self._settings.writeblock:
-				self._blckd.start()
-				log.write_line("Write blocking enabled on startup from settings")
-		else:
-			log.write_line("Failed to initialize write blocker - BlckD is not available!")
+		self.init_blckd()
 
 	def handle_password(self, password: str | None) -> None:
 		log = self.query_one("#log", Log)
@@ -178,12 +168,36 @@ class FallbackImagerTUI(App):
 		else:
 			log.write_line("No password provided")
 			self._password_attempts += 1
-		
 		if self._password_attempts < 3:
 			self.push_screen(PasswordDialog(), self.handle_password)
 		else:
-			log.write_line("Error: failed to initialize CoreUtils after 3 attempts")
-			self.exit()
+			raise PermissionError("Failed to initialize CoreUtils after 3 attempts")
+		self.init_blckd()
+
+	def init_blckd(self) -> None:
+		log = self.query_one("#log", Log)
+		self._blckd = BlckD(self._cu)
+		if self._blckd.is_available():
+			if self._settings.writeblock:
+				self._blckd.start()
+				log.write_line("Started blckd for write protection")
+			else:
+				log.write_line("Write blocker blckd is available but disabled")
+			self.set_timer(0.1, lambda: self.update_writeblock_state()) # update checkbox state
+		else:
+			log.write_line("Wite blocker  blckd is not available!")
+
+	def update_writeblock_state(self) -> None:
+		self._settings.writeblock = self._blckd.is_alive()
+		checkbox = self.query_one("#writeblock_checkbox", Checkbox)
+		if self._settings.writeblock and not checkbox.value:
+			self._blckd.stop()
+			self._settings.writeblock = False
+			log.write_line("Stopped write protection blckd")
+		elif not self._settings.writeblock and checkbox.value:
+			self._blckd.start()
+			self._settings.writeblock = True
+		self.set_timer(0.1, self.update_writeblock_state) 
 
 	def launch_ewfimager(self) -> None:
 		"""Launches EWFImagerDialog"""
@@ -214,11 +228,11 @@ class FallbackImagerTUI(App):
 			case_number = self._params["case_number"],
 			evidence_number = self._params["evidence_number"],
 			description = self._params["description"],
-			examiner_name = self._settings["examiner_name"],
-			notes = self._settings["notes"],
+			examiner_name = self._settings.examiner_name,
+			notes = self._settings.notes,
 			media_type = self._params["media_type"],
 			media_flags = self._params["media_flags"],
-			segment_size = self._settings["segment_size"],
+			segment_size = self._settings.segment_size,
 			add_options = self._params["add_parameters"],
 			config = self._config,
 			coreutils = self._cu,
@@ -226,7 +240,8 @@ class FallbackImagerTUI(App):
 		)
 		try:
 			imager.start_log()
-			imager.ewfacquire()
+
+			log.write_line(f"{imager.ewfacquire()=}")
 		except Exception as e:
 			log.write_line(f"{type(e).__name__}: {e}")
 		if self._params["verify"]:
@@ -284,39 +299,38 @@ class FallbackImagerTUI(App):
 			inspector.log(f"{type(e).__name__}: {e}")
 		inspector.close_log()
 
+	def exit_app(self) -> None:
+		self._settings.writeblock = self._blckd and self._blckd.is_alive()
+		if path := self._settings.save():
+			print(f'Saved settings to {path} on unmounting TUI')
+		if self._settings.writeblock:
+			self._blckd.stop()
+		if path := self._settings.save():
+			print(f'Saved settings to {path} on unmounting TUI')
+		self._settings.save()
+		self.exit()
+
 	def on_button_pressed(self, event: Button.Pressed) -> None:
-		log = self.query_one("#log", Log)
 		if event.button.id == "btn_quit":	### QUIT
-			self.exit()
-		elif event.button.id == "btn_ewfimager":	### Launch EWFImager
+			self.exit_app()
+		if event.button.id == "btn_ewfimager":	### Launch EWFImager
 			self.launch_ewfimager()
 		elif event.button.id == "btn_ewfinspector":	### Launch EWFInspector
 			self.launch_ewfinspetor()
-		else:
-			log.write_line(f"Button pressed: {event.button.label}")
 	
 	def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
 		if event.checkbox.id == "writeblock_checkbox":
-			log = self.query_one("#log", Log)
+			if not self._blckd.is_available():
+				return
 			if self._blckd.is_alive():
 				self._blckd.stop()
-				log.write_line("Write blocking disabled")
-			elif self._blckd.is_available():
+			else:
 				self._blckd.start()
-				log.write_line("Write blocking enabled")
-			self.set_timer(0.1, lambda: self.update_writeblock_state()) # update checkbox state
-	
-	def update_writeblock_state(self) -> None:
-		checkbox = self.query_one("#writeblock_checkbox", Checkbox)
-		if self._blckd.is_alive() != checkbox.value:
-			self._settings.writeblock = checkbox.value = self._blckd.is_alive()
-	
+
 	def on_select_changed(self, event: Select.Changed) -> None:
 		if event.select.id == "theme_select":
 			self.theme = str(event.value)
 			self._settings.theme = str(event.value)
-			log = self.query_one("#log", Log)
-			log.write_line(f"Theme changed to: {event.value}")
 	
 	def action_toggle_theme(self) -> None:
 		current_idx = self._config.tui.available_themes.index(self._settings.theme)
@@ -347,14 +361,22 @@ class FallbackImagerTUI(App):
 				self.query_one("#right_tree").focus()
 			else:
 				self.query_one("#left_tree").focus()
-	
-	def on_unmount(self) -> None:
-		self._settings.writeblock = self._blckd and self._blckd.is_alive()
-		if self._settings.writeblock:
-			self._blckd.stop()
-		if path := self._settings.save():
-			print(f'Saved settings to {path} on unmounting TUI')
-		self._settings.save()
+
+	def action_ewfimager(self) -> None:
+		self.launch_ewfimager()
+
+	def action_ewfinspector(self) -> None:
+		self.launch_ewfinspetor()
+
+	def action_debug(self) -> None:
+		log = self.query_one("#log", Log)
+		log.write_line("DEBUG:")
+		log.write_line("self._settings=")
+		log.write_line(f"{self._settings}")
+		log.write_line(f"{self._blckd.is_alive()=}")	
+
+	def action_quit(self) -> None:
+		self.exit_app()
 
 if __name__ == "__main__":	# start here
 	arg_parser = ArgumentParser(description=__description__)

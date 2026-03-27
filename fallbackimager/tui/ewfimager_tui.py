@@ -86,11 +86,11 @@ class EWFImagerDialog(ModalScreen):
 
 	def __init__(self, sources: list[Path | str, ...], destination: Path | None, settings: Settings, params: dict, coreutils: CoreUtils):
 		super().__init__()
-		self._sources = sh_join(sources)
-		self._destination = f"{destination}" if destination else ""
 		self._settings = settings
 		self._params = params
 		self._cu = coreutils
+		self._sources = sh_join(sources)
+		self._destination = f"{destination}" if destination else self._settings.destination
 
 	def compose(self) -> ComposeResult:
 		with Container(id="ewfimager_dialog"):
@@ -103,13 +103,13 @@ class EWFImagerDialog(ModalScreen):
 				yield Input(placeholder="Leave empty to plug in destination drive", value=self._destination, id="destination")
 			with Horizontal(classes="input_row"):
 				yield Label("Case Number:")
-				yield Input(placeholder="Case number (required)", id="case_number")
+				yield Input(placeholder="Case number (required)", id="case_number", value="test_case")
 			with Horizontal(classes="input_row"):
 				yield Label("Evidence Number:")
-				yield Input(placeholder="Evidence number (required)", id="evidence_number")
+				yield Input(placeholder="Evidence number (required)", id="evidence_number", value="test_evidence")
 			with Horizontal(classes="input_row"):
 				yield Label("Description:")
-				yield Input(placeholder="Description of the source (required)", id="description")
+				yield Input(placeholder="Description of the source (required)", id="description", value="test_description")
 			with Horizontal(classes="input_row"):
 				yield Label("Examiner Name:")
 				yield Input(placeholder=f"Put your name or ID here, e.g.: {EWFImager.DEFAULT_EXAMINER_NAME}", value=self._settings.examiner_name, id="examiner_name")

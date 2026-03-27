@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
-from platform import node, system, release, machine
 from pathlib import Path
 from time import sleep
+from __version__ import __version__
 from . import CoreUtils, PipedPopen
 from .size import Size
 from .config import Config
@@ -13,7 +13,7 @@ class EWFImager:
 	'''Acquire E01/EWF image'''
 
 	DEFAULT_EXAMINER_NAME = f"{CoreUtils.whoami().upper()}"
-	DEFAULT_NOTES = f"Acquired on host {node()} ({system()} {release()} {machine()})"
+	DEFAULT_NOTES = f"Acquired on host {CoreUtils.get_host()}"
 	DEFAULT_SEGMENT_SIZE = "/40*1GiB"
 
 	BLCKDEV_INFO = {
@@ -91,8 +91,9 @@ class EWFImager:
 		self.target_file = self.directory / self._gen_path(self._config.ewfacquire.target_file)
 		self.log_file = self.directory / self._gen_path(self._config.ewfacquire.log_file)
 		self._logfh = None
-		self.infos = Json(self.directory / self._gen_path(self._config.ewfacquire.json_file))
 		self.source_size = Size(0)	# total size of all sources
+		self.infos = Json(self.directory / self._gen_path(self._config.ewfacquire.json_file))
+		self.infos["host"] = self._cu.get_host()
 
 	def start_log(self) -> None:
 		'''Make destination directory and open new log file'''
@@ -220,12 +221,17 @@ class EWFImager:
 			cmd.extend(["-M", "logical"])
 		cmd.extend(["-t", f"{self.target_file}"])
 		cmd.extend(f"{path}" for path in self.sources)
+
+		return(f"{cmd=}")
+
 		proc = self._cu.popen(cmd)	### launch ewfacquire process
 		self.log(f"\nRunning: {proc}\n")
 		self.infos['ewfacquire_success'] = False
 		for stdout in proc.stdout:
 			if line := self._check_stdout(stdout):
-				if line.startswith('MD5 hash calculated '):
+				if line.startswith('ewfacquire 20'):
+					self.infos["imager"] = f"EWFImager {__version__} / {line.strip()}"
+				elif line.startswith('MD5 hash calculated '):
 					self.infos['ewfacquire_calculated_md5'] = line.split(':')[1].strip()
 				elif line.startswith('SHA1 hash calculated '):
 					self.infos['ewfacquire_calculated_sha1'] = line.split(':')[1].strip()

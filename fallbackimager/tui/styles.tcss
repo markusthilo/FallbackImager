@@ -2,6 +2,12 @@ Screen {
 	layout: vertical;
 }
 
+.app_title {
+	width: 100%;
+	text-align: center;
+	text-style: bold;
+}
+
 #panels {
 	height: 60%;
 	layout: horizontal;
@@ -26,7 +32,7 @@ Screen {
 }
 
 #button_panel {
-	height: 10%;
+	height: 3;
 	layout: horizontal;
 	align: center middle;
 }

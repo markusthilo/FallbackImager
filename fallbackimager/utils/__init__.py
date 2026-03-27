@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
+__author__ = "Markus Thilo"
+__license__ = "GPL-3"
+__email__ = "markus.thilo@proton.me"
+__description__ = "Basic utilities for FallbackImager"
+
 from subprocess import Popen, PIPE, STDOUT, run
+from platform import node, system, release, machine
 from os import getuid, getenv, getpid
 from time import time, strftime
 from hashlib import md5
@@ -40,6 +46,10 @@ class CoreUtils:
 	"""Wrapper for core utilities"""
 
 	### static methods where no root privileges are required ###
+
+	@staticmethod
+	def get_host() -> str:
+		return f"{node()} ({system()} {release()} {machine()})"
 
 	@staticmethod
 	def i_am_root() -> bool:
