@@ -18,6 +18,16 @@ if __name__ == "__main__":
 	args = arg_parser.parse_args()
 	inspector = EWFInspector(args.target[0], config=Config(args.config), log=args.log)
 	inspector.start_log()
+	for line in inspector.ewfinfo():
+		print(line)
+	stderr = inspector.sterr
+	for line in inspector.ewfverify():
+		print(line)
+	stderr += inspector.sterr
+	if stderr:
+		raise ChildProcessError(inspector.sterr)
+	
+
 	try:
 		inspector.ewfinfo()
 	except Exception as e:

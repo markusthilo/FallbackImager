@@ -71,8 +71,7 @@ class EWFImager:
 		segment_size: str | int | Size | None = None,
 		add_options: list[str | Path] | None = None,
 		config: Config | None = None,
-		coreutils: CoreUtils | None = None,
-		echo: object = print
+		coreutils: CoreUtils | None = None
 	):
 		self.sources = sources	# source block devices or files
 		self.case_number = case_number	# case number to store in ewf file
@@ -86,7 +85,6 @@ class EWFImager:
 		self._add_options = add_options	# additional options to pass to ewfacquire
 		self._config = config if config else Config()
 		self._cu = coreutils if coreutils else CoreUtils()
-		self._echo = echo
 		self.directory = Path(destination_dir, self._gen_path(self._config.ewfacquire.directory))
 		self.target_file = self.directory / self._gen_path(self._config.ewfacquire.target_file)
 		self.log_file = self.directory / self._gen_path(self._config.ewfacquire.log_file)
@@ -102,7 +100,6 @@ class EWFImager:
 
 	def log(self, msg: str) -> None:
 		'''Log message'''
-		self._echo(msg)
 		if self._logfh:
 			print(msg, file=self._logfh)
 
@@ -142,8 +139,7 @@ class EWFImager:
 			or stdout.startswith("Status: ")
 			or stdout.startswith("This could take a while.")
 		):
-			self._echo(stdout)
-			return
+			return stdout
 		self.log(stdout)
 		return stdout
 
@@ -215,19 +211,16 @@ class EWFImager:
 		if segment_size != Size("1.4GiB"):
 			cmd.extend(["-S", f"{segment_size.strsize()}"])
 		if self.media_flags:	# logical, physical (default)
-			if self.media_flags != "physical":
+			if self.media_flags == "logical":
 				cmd.extend(["-M", self.media_flags])
-		elif len(self.sources) and src_path.is_file():
+		elif not self.sources[0].is_block_device():
 			cmd.extend(["-M", "logical"])
 		cmd.extend(["-t", f"{self.target_file}"])
 		cmd.extend(f"{path}" for path in self.sources)
-
-		return(f"{cmd=}")
-
-		proc = self._cu.popen(cmd)	### launch ewfacquire process
-		self.log(f"\nRunning: {proc}\n")
+		self.proc = self._cu.popen(cmd)	### launch ewfacquire process
+		self.log(f"\nRunning: {self.proc}\n")
 		self.infos['ewfacquire_success'] = False
-		for stdout in proc.stdout:
+		for stdout in self.proc.stdout:
 			if line := self._check_stdout(stdout):
 				if line.startswith('ewfacquire 20'):
 					self.infos["imager"] = f"EWFImager {__version__} / {line.strip()}"
@@ -239,6 +232,11 @@ class EWFImager:
 					self.infos['ewfacquire_calculated_sha256'] = line.split(':')[1].strip()
 				elif line.startswith('ewfacquire: SUCCESS'):
 					self.infos['ewfacquire_success'] = True
+				yield line
+		self.sterr = self.proc.stderr.read()
+
+	def chown_target(self) -> None:
+		'''Set ownership of all target files to current user'''
 		ignore_suffix = (
 			Path(self._config.ewfacquire.log_file).suffix,
 			Path(self._config.ewfacquire.json_file).suffix
@@ -249,7 +247,6 @@ class EWFImager:
 					self._cu.chown(path)
 				except:
 					pass
-		return proc.wait()
 
 	def ewfverify(self) -> PipedPopen:
 		'''Run ewfverify'''
@@ -260,10 +257,10 @@ class EWFImager:
 		elif self.target_file.with_suffix(".e01").is_file():
 			self.target_file = self.target_file.with_suffix(".e01")
 		cmd.append(f"{self.target_file}")
-		proc = PipedPopen(cmd)
-		self.log(f"\nRunning: {proc}\n")
+		self.proc = PipedPopen(cmd)
+		self.log(f"\nRunning: {self.proc}\n")
 		self.infos['ewfverify_success'] = False
-		for stdout in proc.stdout:
+		for stdout in self.proc.stdout:
 			if line := self._check_stdout(stdout):
 				if line.startswith('MD5 hash stored '):
 					self.infos['ewfverify_stored_md5'] = line.split(':')[1].strip()
@@ -279,7 +276,8 @@ class EWFImager:
 					self.infos['ewfverify_calculated_sha256'] = line.split(':')[1].strip()
 				elif line.startswith('ewfverify: SUCCESS'):
 					self.infos['ewfverify_success'] = True
-		return proc.wait()
+				yield line
+		self.sterr = self.proc.stderr.read()
 
 class EWFInspector(EWFImager):
 	"""Investigate an EWF/E01 image"""
@@ -287,12 +285,10 @@ class EWFInspector(EWFImager):
 	def __init__(self,
 		target_file: Path | str,
 		log: Path | str | None = None,
-		config: Config | None = None,
-		echo: object = print
+		config: Config | None = None
 	):
 		self.target_file = Path(target_file)	# ewf/e01 file
 		self._config = config if config else Config()
-		self._echo = echo
 		self.log_file = Path(log) if log else None
 		self._logfh = None
 		self.infos = dict()
@@ -301,8 +297,8 @@ class EWFInspector(EWFImager):
 		'''Open new log file'''
 		if self.log_file:
 			self._logfh = self.log_file.open("w")
-			print(f"{self.target}", file=self._logfh)
-			print("=" * len(f"{self.target}"), file=self._logfh)
+			print(f"{self.target_file}", file=self._logfh)
+			print("=" * len(f"{self.target_file}"), file=self._logfh)
 			print('', file=self._logfh)
 
 	def ewfinfo(self) -> PipedPopen:
@@ -311,7 +307,7 @@ class EWFInspector(EWFImager):
 		if self._config.ewf.codepage:
 			cmd.extend(["-A", self._config.ewf.codepage])
 		cmd.append(f"{self.target_file}")
-		proc = PipedPopen(cmd)
-		for stdout in proc.stdout:
-			self._check_stdout(stdout)
-		return proc.wait()
+		self.proc = PipedPopen(cmd)
+		for stdout in self.proc.stdout:
+			yield self._check_stdout(stdout)
+		self.sterr = self.proc.stderr.read()

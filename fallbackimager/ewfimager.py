@@ -106,8 +106,8 @@ if __name__ == "__main__":
 			blckd.start()
 		if blckd.is_alive():
 			print()
-			print(colored(warning, "red"))
-			print(colored("All new block devices will be set to read only!", "red"))
+			print(colored(warning, "cayan"))
+			print(colored("All new block devices will be set to read only!", "cayan"))
 			print()
 		blockdevs = DetectBlockDevs()
 		print("Attach source drive or press Ctrl+C to abort")
@@ -185,14 +185,18 @@ if __name__ == "__main__":
 		coreutils = coreutils
 	)
 	imager.start_log()
-	try:
-		imager.ewfacquire()
-		if args.verify:
-			imager.ewfverify()
-	except Exception as e:
-		imager.log(f"{type(e).__name__}: {e}")
+	for line in imager.ewfacquire():
+		print(line)
+	if imager.sterr:
+		raise ChildProcessError(imager.sterr)
+	if args.verify:
+		for line in imager.ewfverify():
+			print(line)
+		if imager.sterr:
+			raise ChildProcessError(imager.sterr)
 	imager.infos.write()
 	imager.close_log()
+	imager.chown_target()
 	if mount:
 		print(colored(f"Finished writing to {args.destination}", "green"))
 		if input(f"Do you want to Unmount?  (yes/no): ").strip().lower() in ("y", "yes"):
