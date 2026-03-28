@@ -126,7 +126,7 @@ class CoreUtils:
 				"mountpoints": tuple(Path(mp) for mp in dev["mountpoints"])
 			} for dev in loads(run(cmd, capture_output=True, text=True).stdout)["blockdevices"]
 				if ( not no_zram or	not dev["path"].startswith("/dev/zram") )
-				and ( not no_loop or not dev["path"].startswith("/dev/loop") )
+				and ( not no_loop or not dev["type"] == "loop" )
 		}
 		for outer_path in blkdevs:
 			blkdevs[outer_path]["parent"] = ""
@@ -140,10 +140,9 @@ class CoreUtils:
 	def get_rootdevs(no_zram: bool = False, no_loop: bool = False) -> Generator[Path, ...]:
 		"""Get root devices = block devices without partition"""
 		return (
-			Path(dev["path"]) for dev in loads(run(["lsblk", "--json", "-o", "PATH,TYPE"],
+			Path(dev["path"]) for dev in loads(run(["lsblk", "--json", "-d", "-o", "PATH,TYPE"],
 				capture_output=True, text=True).stdout)["blockdevices"]
-				if dev["type"] != "part"
-				and ( not no_zram or not dev["path"].startswith("/dev/zram") )
+				if ( not no_zram or not dev["path"].startswith("/dev/zram") )
 				and ( not no_loop or not dev["path"].startswith("/dev/loop") )
 		)
 
@@ -166,8 +165,11 @@ class CoreUtils:
 	@staticmethod
 	def get_mounted_partitions() -> Generator[Path, ...]:
 		"""Get mounted partitions"""
-		ret = run(["mount"], capture_output=True, text=True)
-		return (Path(line.split(" ", 1)[0]) for line in ret.stdout.split("\n") if line.startswith("/dev/"))
+		return (
+			Path(dev["path"]) for dev in loads(run(["lsblk", "--json", "-o", "PATH,MOUNTPOINT"],
+				capture_output=True, text=True).stdout)["blockdevices"]
+				if dev["mountpoint"]
+		)
 
 	@staticmethod
 	def get_mounted() -> Generator[Path, ...]:
@@ -236,17 +238,14 @@ class CoreUtils:
 			return	# -> None if dev is not found by lsblk
 
 	@staticmethod
-	def get_mountpoints_of(path: Path | str) -> list[Path, ...]:
-		"""Get partition of given device"""
-		dirs = list()
-		for line in run(["mount"], capture_output=True, text=True).stdout.split("\n"):
-			try:
-				part, _, dir, _ = line.split(" ", 3)
-			except ValueError:
-				continue
-			if f"{path}" == part:
-				dirs.append(Path(dir))
-		return dirs
+	def get_mountpoints_of(dev: Path | str) -> list[Path, ...]:
+		"""Get mointpoints of given device"""
+		return (
+			Path(mountpoint)
+			for mountpoint in run(["lsblk", "-n", "-o", "MOUNTPOINTS", f"{dev}"],
+				capture_output=True, text=True).stdout.strip().split("\n")
+			if mountpoint
+		)
 
 	@staticmethod
 	def is_empty_dir(path: Path | str) -> bool | None:

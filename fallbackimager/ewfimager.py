@@ -58,18 +58,9 @@ if __name__ == "__main__":
 			help=f"Segment file size in MiB, GiB, TiB or /n*b (default is {EWFImager.DEFAULT_SEGMENT_SIZE})",
 			metavar="BYTES|STRING"
 		)
-	arg_parser.add_argument("-T", "--toc", type=Path,
-		help="Specify the file containing the table of contents (TOC) of an optical disc (CUE format)",
-		metavar="FILE"
+	arg_parser.add_argument("-t", "--this", action="store_true",
+		help="Image block devices on this machine (ignores all other options except -v)",
 	)
-	arg_parser.add_argument("-v", "--verify", action="store_true", help="Run ewfverify after ewfacquire has finished")
-	arg_parser.add_argument("-2", "--secondary_target", type=Path,
-		help="Specify the secondary target file (without extension) to write to", metavar="FILE"
-	)
-	arg_parser.add_argument("sources", nargs="*", type=Path,
-			help="The source file(s), device, partition or anything else that works with ewfacquire",
-			metavar="DEVICE|FILE"
-		)
 	args = arg_parser.parse_args()
 	add_options = list()
 	if args.bytes_to_acquire:
