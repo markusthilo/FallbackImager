@@ -9,12 +9,11 @@ class Config:
 
 	def __init__(self, file: Path | str | None = None):
 		super().__init__()
-		self._path = Path(file) if file else Path().home() / ".config/fallbackimager/config.toml"
+		self.path = Path(file) if file else Path().home() / ".config/fallbackimager/config.toml"
 		self._fallback_path = Path(__file__).parent.parent / "config.toml"
 		try:
-			text = self._path.read_text()
+			text = self.path.read_text()
 			self._objectify(text)
-			print(f"Loaded configuration from {self._path}")
 		except:
 			self.fallback()
 
@@ -38,15 +37,13 @@ class Config:
 			else:
 				self.__setattr__(section_key, section)
 
-	def fallback(self, echo: object = print) -> Path | None:
-		"""Load fallback configuration and write to self._path"""
+	def fallback(self) -> Path | None:
+		"""Load fallback configuration and write to self.path"""
 		text = self._fallback_path.read_text()
-		echo(f"Loaded default configuration from {self._path}")
 		self._objectify(text)
 		try:
-			self._path.parent.mkdir(parents=True, exist_ok=True)
-			self._path.write_text(text)
-			echo(f"Wrote default configuration to {self._path}")
-			return self._path
+			self.path.parent.mkdir(parents=True, exist_ok=True)
+			self.path.write_text(text)
+			return self.path
 		except:
-			echo(f'Warning: unable to write configuration to {self._path}')
+			return

@@ -9,7 +9,6 @@ Screen {
 }
 
 #panels {
-	height: 60%;
 	layout: horizontal;
 }
 
@@ -24,11 +23,6 @@ Screen {
 	color: $text;
 	text-align: center;
 	text-style: bold;
-}
-
-#log_panel {
-	height: 30%;
-	border: solid $secondary;
 }
 
 #button_panel {
@@ -184,6 +178,41 @@ EWFInspectorDialog {
 	padding: 1 2;
 }
 
+EWFImagerOutputScreen {
+	layout: vertical;
+	align: left top;
+}
+
+#ewf_output_root {
+	width: 100%;
+	height: 100%;
+	padding: 0 1;
+	background: $surface;
+}
+
+#ewf_output_header {
+	width: 100%;
+	height: 1;
+	background: $primary;
+	color: $text;
+	text-style: bold;
+	padding: 0 1;
+}
+
+#ewf_stdout_log {
+	height: 1fr;
+	width: 100%;
+	border: none;
+	background: $boost;
+}
+
+#ewf_output_footer {
+	width: 100%;
+	height: 1;
+	background: $panel;
+	padding: 0 1;
+}
+
 UmountDialog {
 	align: center middle;
 }
@@ -194,4 +223,21 @@ UmountDialog {
 	border: thick $primary;
 	background: $surface;
 	padding: 1 2;
+}
+
+UnmountingInfoDialog {
+	align: center middle;
+}
+
+#umount_progress_dialog {
+	width: 100;
+	height: auto;
+	border: thick $primary;
+	background: $surface;
+	padding: 1 2;
+}
+
+#umount_progress_hint {
+	text-align: center;
+	margin: 1 0 0 0;
 }

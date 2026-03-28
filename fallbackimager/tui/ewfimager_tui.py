@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 
 from textual.app import ComposeResult
-from textual.containers import Horizontal, Vertical, Container
-from textual.widgets import Button, Input, Label, Select, Checkbox
+from textual.containers import Horizontal, Container
+from textual.widgets import Button, Input, Label, Select, Checkbox, Static
 from textual.screen import ModalScreen
 from pathlib import Path
 from time import sleep
@@ -11,6 +11,7 @@ from shlex import join as sh_join, split as sh_split
 from utils import CoreUtils, DetectBlockDevs
 from utils.settings import Settings
 from utils.ewf import EWFImager
+
 
 class PlugInDialog(ModalScreen):
 	"""Modal dialog waiting for a new block device to be plugged in"""
@@ -32,11 +33,6 @@ class PlugInDialog(ModalScreen):
 		self.set_interval(1, self._poll)
 
 	def _poll(self) -> None:
-
-		### DEBUG ###
-		#self.dismiss(["/dev/sda", "/dev/sda1", "/dev/sda2"])
-		#############
-
 		if any(self._blockdevs.get_new()):
 			sleep(1)
 			self.dismiss(list(self._blockdevs.get_new()))
@@ -103,13 +99,13 @@ class EWFImagerDialog(ModalScreen):
 				yield Input(placeholder="Leave empty to plug in destination drive", value=self._destination, id="destination")
 			with Horizontal(classes="input_row"):
 				yield Label("Case Number:")
-				yield Input(placeholder="Case number (required)", id="case_number", value="test_case")
+				yield Input(placeholder="Case number (required)", id="case_number")
 			with Horizontal(classes="input_row"):
 				yield Label("Evidence Number:")
-				yield Input(placeholder="Evidence number (required)", id="evidence_number", value="test_evidence")
+				yield Input(placeholder="Evidence number (required)", id="evidence_number")
 			with Horizontal(classes="input_row"):
 				yield Label("Description:")
-				yield Input(placeholder="Description of the source (required)", id="description", value="test_description")
+				yield Input(placeholder="Description of the source (required)", id="description")
 			with Horizontal(classes="input_row"):
 				yield Label("Examiner Name:")
 				yield Input(placeholder=f"Put your name or ID here, e.g.: {EWFImager.DEFAULT_EXAMINER_NAME}", value=self._settings.examiner_name, id="examiner_name")
@@ -145,8 +141,9 @@ class EWFImagerDialog(ModalScreen):
 				self.wait_plugged_source()
 				return
 			if destination := self.query_one("#destination", Input).value:
-				self._params["destination"] = Path(destination)
+				self._settings.destination = self._params["destination"] = Path(destination)
 			else:
+				self._settings.destination = ""
 				self.wait_plugged_destination()
 				return
 			self.finish()
@@ -175,7 +172,7 @@ class EWFImagerDialog(ModalScreen):
 		if new_blockdevs:
 			self.app.push_screen(SelectDestinationDialog(new_blockdevs), self.handle_plugged_destination)
 
-	def handle_plugged_destination(self, selected_blockdev: list | None) -> None:
+	def handle_plugged_destination(self, selected_blockdev: Path | None) -> None:
 		if selected_blockdev:
 			self._params["destination"] = Path(selected_blockdev)
 			self.finish()
@@ -190,11 +187,10 @@ class EWFImagerDialog(ModalScreen):
 			self._params["add_parameters"] = sh_split(self.query_one("#add_parameters", Input).value)
 		else:
 			self._params["add_parameters"] = None
-		self._params["verify"] = self.query_one("#verify", Checkbox).value
+		self._settings.verify = self._params["verify"] = self.query_one("#verify", Checkbox).value
 		self._settings.examiner_name = self.query_one("#examiner_name", Input).value
 		self._settings.notes = self.query_one("#notes", Input).value
 		self._settings.segment_size = self.query_one("#segment_size", Input).value
-		self._settings.save()
 		self.dismiss(True)
 
 class UmountDialog(ModalScreen):
@@ -215,3 +211,18 @@ class UmountDialog(ModalScreen):
 
 	def on_button_pressed(self, event: Button.Pressed) -> None:
 		self.dismiss(event.button.id == "umount_btn")
+
+
+class UnmountingInfoDialog(ModalScreen):
+	"""Non-interactive dialog shown while unmount runs in the background."""
+
+	CSS_PATH = "styles.tcss"
+
+	def __init__(self, dev: Path | str):
+		super().__init__()
+		self._dev = dev
+
+	def compose(self) -> ComposeResult:
+		with Container(id="umount_progress_dialog"):
+			yield Label(f"Unmounting {self._dev}…", classes="dialog_title")
+			yield Static("Please wait.", id="umount_progress_hint")

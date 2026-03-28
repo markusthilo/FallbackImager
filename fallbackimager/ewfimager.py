@@ -94,8 +94,8 @@ if __name__ == "__main__":
 				continue
 			else:
 				break
-			if not coreutils:
-				raise OSError("No valid password given")
+		if not coreutils:
+			raise OSError("No valid password given")
 	if args.sources:
 		sources = args.sources
 	else:
@@ -106,8 +106,8 @@ if __name__ == "__main__":
 			blckd.start()
 		if blckd.is_alive():
 			print()
-			print(colored(warning, "cayan"))
-			print(colored("All new block devices will be set to read only!", "cayan"))
+			print(colored(warning, "cyan"))
+			print(colored("All new block devices will be set to read only!", "cyan"))
 			print()
 		blockdevs = DetectBlockDevs()
 		print("Attach source drive or press Ctrl+C to abort")

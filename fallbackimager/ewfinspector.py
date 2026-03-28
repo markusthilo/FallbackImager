@@ -20,21 +20,11 @@ if __name__ == "__main__":
 	inspector.start_log()
 	for line in inspector.ewfinfo():
 		print(line)
-	stderr = inspector.sterr
+	stderr = inspector.stderr
 	for line in inspector.ewfverify():
 		print(line)
-	stderr += inspector.sterr
+	stderr += inspector.stderr
 	if stderr:
-		raise ChildProcessError(inspector.sterr)
-	
-
-	try:
-		inspector.ewfinfo()
-	except Exception as e:
-		inspector.log(f"{type(e).__name__}: {e}")
-	try:
-		inspector.ewfverify()
-	except Exception as e:
-		inspector.log(f"{type(e).__name__}: {e}")
+		print(inspector.log(f"Error: {inspector.stderr}"))
 	inspector.close_log()
-	exit(0)
+	exit(1 if stderr else 0)

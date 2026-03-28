@@ -56,7 +56,7 @@ class Size(int):
 		""" % : Percentage of"""
 		return f"{int.__mul__(self, 100).__floordiv__(absolut)}%"
 
-	def strsize(self, iec=True, precision=2):
+	def string(self, iec=True, precision=2):
 		"""IEC or metric representation"""
 		i = int(self)
 		for unit, value in self.UNITS['iec' if iec else 'metric'].items():
@@ -64,3 +64,7 @@ class Size(int):
 				string = f"{i/value:.{precision}f}"
 				return f"{string}{unit}"
 		return f"{i}B"
+
+	def integer(self):
+		"""Return as int"""
+		return int(self)

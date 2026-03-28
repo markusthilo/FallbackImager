@@ -1,4 +1,4 @@
-#/bin/env python3
+#/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
 from json import load
@@ -25,7 +25,7 @@ class GenerateReport:
 			newline = ''
 			position = 0
 			remove_line = False
-			for m in reg.finditer(line):
+			for m in self._reg.finditer(line):
 				span = m.span()
 				groups = m.groups()
 				try:

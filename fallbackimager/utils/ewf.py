@@ -102,6 +102,7 @@ class EWFImager:
 		'''Log message'''
 		if self._logfh:
 			print(msg, file=self._logfh)
+		return msg
 
 	def close_log(self) -> None:
 		'''Close log file'''
@@ -140,8 +141,7 @@ class EWFImager:
 			or stdout.startswith("This could take a while.")
 		):
 			return stdout
-		self.log(stdout)
-		return stdout
+		return self.log(stdout)
 
 	def ewfacquire(self) -> PipedPopen:
 		'''Run ewfacquire'''
@@ -209,7 +209,7 @@ class EWFImager:
 		else:
 			segment_size = Size(self._segment_size)
 		if segment_size != Size("1.4GiB"):
-			cmd.extend(["-S", f"{segment_size.strsize()}"])
+			cmd.extend(["-S", f"{segment_size.string()}"])
 		if self.media_flags:	# logical, physical (default)
 			if self.media_flags == "logical":
 				cmd.extend(["-M", self.media_flags])
@@ -233,7 +233,7 @@ class EWFImager:
 				elif line.startswith('ewfacquire: SUCCESS'):
 					self.infos['ewfacquire_success'] = True
 				yield line
-		self.sterr = self.proc.stderr.read()
+		self.stderr = self.proc.stderr.read()
 
 	def chown_target(self) -> None:
 		'''Set ownership of all target files to current user'''
@@ -268,7 +268,7 @@ class EWFImager:
 					self.infos['ewfverify_stored_sha1'] = line.split(':')[1].strip()
 				elif line.startswith('SHA256 hash stored '):
 					self.infos['ewfverify_stored_sha256'] = line.split(':')[1].strip()
-				if line.startswith('MD5 hash calculated '):
+				elif line.startswith('MD5 hash calculated '):
 					self.infos['ewfverify_calculated_md5'] = line.split(':')[1].strip()
 				elif line.startswith('SHA1 hash calculated '):
 					self.infos['ewfverify_calculated_sha1'] = line.split(':')[1].strip()
@@ -277,7 +277,7 @@ class EWFImager:
 				elif line.startswith('ewfverify: SUCCESS'):
 					self.infos['ewfverify_success'] = True
 				yield line
-		self.sterr = self.proc.stderr.read()
+		self.stderr = self.proc.stderr.read()
 
 class EWFInspector(EWFImager):
 	"""Investigate an EWF/E01 image"""
@@ -310,4 +310,4 @@ class EWFInspector(EWFImager):
 		self.proc = PipedPopen(cmd)
 		for stdout in self.proc.stdout:
 			yield self._check_stdout(stdout)
-		self.sterr = self.proc.stderr.read()
+		self.stderr = self.proc.stderr.read()

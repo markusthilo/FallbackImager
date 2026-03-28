@@ -21,7 +21,7 @@ class EWFInspectorDialog(ModalScreen):
 		elif destination:
 			if destination.is_file() and destination.suffix.lower() == ".e01":
 				self._target = f"{destination}"
-				self._log = f"{destination.parent}"
+				self._log = f"{destination.with_suffix(f".ewfinspector.txt")}"
 			else:
 				self._target = f"{destination.parent}"
 				self._log = f"{destination}"

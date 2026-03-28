@@ -316,6 +316,11 @@ class CoreUtils:
 		stdout, stderr = self.run(["whoami"])
 		return not stderr
 
+	def poweroff(self) -> None:
+		"""Poweroff machine"""
+		ret = self.run("shutdown", "--poweroff")
+		return ret.stdout, ret.stderr
+
 	def file(self, path: Path | str) -> str | None:
 		"""Get filetype of given path"""
 		stdout, stderr = self.run(["file", f"{path}"])
@@ -419,6 +424,12 @@ class CoreUtils:
 
 	def set_ro(self, dev: Path | str) -> Path:
 		"""Set block device to read only"""
+		dev = Path(dev)
+		parent = self.get_rootdev_of(dev)
+		if parent != dev:
+			stdout, stderr = self.run(["blockdev", "--setro", f"{parent}"])
+			if stderr:
+				raise ChildProcessError(stderr)
 		stdout, stderr = self.run(["blockdev", "--setro", f"{dev}"])
 		if stderr:
 			raise ChildProcessError(stderr)
@@ -426,49 +437,16 @@ class CoreUtils:
 
 	def set_rw(self, dev: Path | str) -> Path:
 		"""Set block device to read and write access"""
+		dev = Path(dev)
+		parent = self.get_rootdev_of(dev)
+		if parent != dev:
+			stdout, stderr = self.run(["blockdev", "--setrw", f"{parent}"])
+			if stderr:
+				raise ChildProcessError(stderr)
 		stdout, stderr = self.run(["blockdev", "--setrw", f"{dev}"])
 		if stderr:
 			raise ChildProcessError(stderr)
 		return dev
-
-	def init_blkdev(self,
-			dev: Path | str,
-			mbr: bool = False,
-			fs: bool = None,
-			name=None
-		) -> Path:
-		"""Create partition table, one big partition, filesystem and mount"""
-		table = "msdos" if mbr else "gpt"
-		fs = fs.lower() if fs else "ntfs"
-		name = name if name else "Volume"
-		stdout, stderr = self._run("parted", "--script", f"{dev}", "mklabel", table)
-		if stderr:
-			raise ChildProcessError(stderr)
-		stdout, stderr = self._run("parted", "--script", f"{dev}", "mkpart", "primary", tp, "0%", "100%")
-		if stderr:
-			raise ChildProcessError(stderr)
-		try:
-			part = self.get_partition_of(dev)[0]
-		except:
-			raise OSError("Cannot determine new partition")
-		cmd = ["mkfs", "-t"]
-		if fs == "fat32":
-			cmd.extend(["vfat", "-n"])
-		elif fs == "exfat":
-			cmd.extend(["exfat", "-n"])
-		elif fs == "ntfs":
-			cmd.extend(["ntfs", "-f", "-L"])
-		else:
-			cmd.extend([fs, "-L"])
-		cmd.extend([name, part])
-		stdout, stderr = self.run(cmd)
-		if stderr and not " lowercase labels " in stderr:
-			raise ChildProcessError(stderr)
-		return part
-
-	def poweroff(self) -> None:
-		"""Poweroff machine"""
-		return self.run("shutdown", "--poweroff")
 
 	def get_file_size(self, path: Path | str) -> Size:
 		"""Return file size"""
@@ -483,6 +461,40 @@ class CoreUtils:
 		if stderr:
 			raise ChildProcessError(stderr)
 		return Size(stdout)
+
+	def init_blockdev(self,
+			dev: Path | str,
+			mbr: bool = False,
+			fs: str = "ntfs",
+			name: str = "Volume"
+		) -> Path:
+		"""Create partition table, one big partition, filesystem and mount"""
+		table = "msdos" if mbr else "gpt"
+		fs = fs.lower()
+		stdout, stderr = self.run(["parted", "--script", f"{dev}", "mklabel", table])
+		if stderr:
+			raise ChildProcessError(stderr)
+		stdout, stderr = self.run(["parted", "--script", f"{dev}", "mkpart", "primary", fs, "0%", "100%"])
+		if stderr:
+			raise ChildProcessError(stderr)
+		try:
+			part = next(self.get_partitions_of(dev))
+		except:
+			raise OSError("Cannot determine new partition")
+		cmd = ["mkfs", "-t"]
+		if fs == "fat32":
+			cmd.extend(["vfat", "-n"])
+		elif fs == "exfat":
+			cmd.extend(["exfat", "-n"])
+		elif fs == "ntfs":
+			cmd.extend(["ntfs", "-f", "-L"])
+		else:
+			cmd.extend([fs, "-L"])
+		cmd.extend([name, f"{part}"])
+		stdout, stderr = self.run(cmd)
+		if stderr and not " lowercase labels " in stderr:
+			raise ChildProcessError(stderr)
+		return part
 
 class Mount:
 	"""Mount and keep while objet exists, set rw to 'force' to mount ro as rw"""
@@ -509,7 +521,6 @@ class Mount:
 		if dev_is_ro or rootdev_is_ro:
 			if rw is True:
 				raise OSError(f"Device is read only, use rw='force' to set {self.dev} to rw")
-			self._cu.set_rw(self.rootdev)
 			self._cu.set_rw(self.dev)
 		self.mnt = self._cu.mount(self.dev, ro=False)
 

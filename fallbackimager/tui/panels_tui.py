@@ -3,11 +3,12 @@
 
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical, Container
-from textual.widgets import DirectoryTree, Log, Button, Footer, Input, Label, Static, Select, Checkbox
+from textual.widgets import DirectoryTree, Button, Footer, Input, Label, Static, Select, Checkbox
 from textual.binding import Binding
 from textual.screen import ModalScreen
 from pathlib import Path
-from tui.ewfimager_tui import EWFImagerDialog, UmountDialog
+from tui.ewfimager_tui import EWFImagerDialog, UmountDialog, UnmountingInfoDialog
+from tui.output_tui import EWFImagerOutputScreen
 from tui.ewfinspector_tui import EWFInspectorDialog
 from utils import CoreUtils, Mount
 from utils.config import Config
@@ -79,10 +80,9 @@ class PanelsScreen(App):
 	BINDINGS = [
 		Binding("tab", "switch_panel", "Switch Panel"),
 		Binding("t", "toggle_theme", "Theme"),
-		Binding("r", "refresh_trees", "Refresh"),
 		Binding("e", "ewfimager", "EWFImager"),
 		Binding("i", "ewfinspector", "EWFInspector"),
-		Binding("d", "debug", "Debug"),
+		Binding("r", "refresh_trees", "Refresh"),
 		Binding("q", "quit", "Quit"),
 	]
 
@@ -95,6 +95,8 @@ class PanelsScreen(App):
 		self._cu = None
 		self._blckd = None
 		self._password_attempts = 0
+		self._ewf_imager = None
+		self._ewf_inspector = None
 		try:	# try to load themes from config file, load fallback if necessary
 			if self._settings.theme not in self._config.tui.available_themes:
 				raise KeyError
@@ -118,8 +120,6 @@ class PanelsScreen(App):
 			with Vertical(id="right_panel"):
 				yield Static("Image", classes="panel_header")
 				yield DirectoryTree("/", id="right_tree")
-		with Vertical(id="log_panel"):
-			yield Log(id="log")
 		with Horizontal(id="button_panel"):
 			yield Select([(theme, theme) for theme in self._config.tui.available_themes], value=self._settings.theme, id="theme_select")
 			yield Checkbox("Write Block", value=self._settings.writeblock, id="writeblock_checkbox")
@@ -129,76 +129,70 @@ class PanelsScreen(App):
 			yield Button("Quit", id="btn_quit")
 		yield Footer()
 
-	def on_mount(self) -> None:
-		self._log = self.query_one("#log", Log)
+	async def on_mount(self) -> None:
 		for node in self.query_one("#right_tree", DirectoryTree).root.children:
 			if node.data and str(node.data.path) == "/home":
 				node.expand()
 				break
-		if CoreUtils.i_am_root() or CoreUtils.no_pw_sudo():
-			try:
+		if not self._cu:
+			if CoreUtils.i_am_root() or CoreUtils.no_pw_sudo():
 				self._cu = CoreUtils()
-				self.echo("CoreUtils initialized without password")
-			except Exception as e:
-				self.echo(f"{type(e).__name__}: {e}")
-				self.exit()
-		else:
-			self.push_screen(PasswordDialog(), self.handle_password)
+			else:
+				self.push_screen(PasswordDialog(), self.handle_password)
+				return
 		self.init_blckd()
 
-	def echo(self, msg: str) -> None:
-		"""Write message to log panel"""
-		self._log.write_line(str(msg))
-
 	def handle_password(self, password: str | None) -> None:
-		log = self.query_one("#log", Log)
 		if password:
 			try:
 				self._cu = CoreUtils(password)
-				log.write_line("CoreUtils initialized with password")
-				self._init_blckd(log)
+				self.init_blckd()
 				return
 			except Exception as e:
-				log.write_line(f"{type(e).__name__}: {e}")
 				self._password_attempts += 1
 		else:
-			log.write_line("No password provided")
 			self._password_attempts += 1
 		if self._password_attempts < 3:
 			self.push_screen(PasswordDialog(), self.handle_password)
-		else:
-			raise PermissionError("Failed to initialize CoreUtils after 3 attempts")
-		self.init_blckd()
+			return
+		raise PermissionError("Failed to initialize CoreUtils after 3 attempts")
 
 	def init_blckd(self) -> None:
 		self._blckd = BlckD(self._cu)
 		if self._blckd.is_available():
 			if self._settings.writeblock:
 				self._blckd.start()
-				self.echo("Started blckd for write protection")
-			else:
-				self.echo("Write blocker blckd is available but disabled")
-			self.set_timer(0.1, lambda: self.update_writeblock_state()) # update checkbox state
-		else:
-			self.echo("Wite blocker blckd is not available!")
+			self.set_timer(0.1, self.update_writeblock_state)
 
-	def update_writeblock_state(self) -> None:
+	async def update_writeblock_state(self) -> None:
 		self._settings.writeblock = self._blckd.is_alive()
 		checkbox = self.query_one("#writeblock_checkbox", Checkbox)
 		if self._settings.writeblock and not checkbox.value:
 			self._blckd.stop()
 			self._settings.writeblock = False
-			log.write_line("Stopped write protection blckd")
 		elif not self._settings.writeblock and checkbox.value:
 			self._blckd.start()
 			self._settings.writeblock = True
-		self.set_timer(0.1, self.update_writeblock_state) 
+		self.set_timer(0.1, self.update_writeblock_state)
+
+	def _right_tree_cursor_path(self) -> Path | None:
+		"""Path of the current cursor in the Image tree, or None if missing."""
+		tree = self.query_one("#right_tree", DirectoryTree)
+		node = tree.cursor_node
+		if node is None or node.data is None:
+			return None
+		return node.data.path
 
 	def launch_ewfimager(self) -> None:
 		"""Launches EWFImagerDialog"""
-		destination = EWFImager.check_destination(
-			self.query_one("#right_tree", DirectoryTree
-		).cursor_node.data.path)
+		if (cursor_path := self._right_tree_cursor_path()) is None:
+			self.notify(
+				"Select a folder or file in the Image tree (right panel) first.",
+				severity="warning",
+				timeout=10,
+			)
+			return
+		destination = EWFImager.check_destination(cursor_path)
 		sources = self.query_one("#left_tree", SelectableDirectoryTree).selected_files
 		self.push_screen(
 			EWFImagerDialog(sources, destination, self._settings, self._params, self._cu),
@@ -213,10 +207,10 @@ class PanelsScreen(App):
 			try:
 				self._mount = Mount(self._params["destination"], self._cu, rw="force")
 			except Exception as e:
-				self.echo(f"{type(e).__name__}: {e}")
+				self.notify(f"{type(e).__name__}: {e}", severity="error", timeout=12)
 				return
 			self._params["destination"] = self._mount.mnt
-		imager = EWFImager(
+		self._ewf_imager = EWFImager(
 			self._params["sources"],
 			self._params["destination"],
 			case_number = self._params["case_number"],
@@ -230,23 +224,22 @@ class PanelsScreen(App):
 			add_options = self._params["add_parameters"],
 			config = self._config,
 			coreutils = self._cu,
-			echo = self.echo
 		)
-		#try:
-		imager.start_log()
-		proc = imager.ewfacquire()
-		self.echo(f"{proc.stdout.read()=}")
-		self.echo(f"{proc.stderr.read()=}")
+		self._ewf_imager.start_log()
+		self.push_screen(
+			EWFImagerOutputScreen.for_ewf_imager(self._ewf_imager, self._params["verify"]),
+			self._after_ewf_output_screen,
+		)
 
-		#except Exception as e:
-		#	self.echo(f"{type(e).__name__}: {e}")
-		if self._params["verify"]:
-			try:
-				imager.ewfverify()
-			except Exception as e:
-				self.echo(f"{type(e).__name__}: {e}")
-		imager.infos.write()
-		imager.close_log()
+	def _after_ewf_output_screen(self, fatal: BaseException | None) -> None:
+		imager = self._ewf_imager
+		self._ewf_imager = None
+		try:
+			imager.infos.write()
+		finally:
+			imager.close_log()
+		if fatal:
+			self.notify(f"{type(fatal).__name__}: {fatal}", severity="error", timeout=12)
 		if self._mount:
 			self.push_screen(UmountDialog(self._mount.dev), self.run_umount)
 	
@@ -254,15 +247,36 @@ class PanelsScreen(App):
 		"""Unmounts the destination block device"""
 		if not execute:
 			return
-		log = self.query_one("#log", Log)
-		self._mount.umount()
-		log.write_line(f"Unmounted {self._mount.dev}")
+		mount = self._mount
+		self.push_screen(UnmountingInfoDialog(mount.dev))
+		self.run_worker(lambda: self._worker_umount(mount), thread=True, exclusive=True)
+
+	def _worker_umount(self, mount: Mount) -> None:
+		err: Exception | None = None
+		try:
+			mount.umount()
+		except Exception as e:
+			err = e
+
+		def _finish() -> None:
+			self.pop_screen()
+			if err:
+				self.notify(f"{type(err).__name__}: {err}", severity="error", timeout=12)
+			else:
+				self._mount = None
+
+		self.call_from_thread(_finish)
 
 	def launch_ewfinspetor(self) -> None:
 		"""Launch EWFInspectorDialog"""
-		destination = EWFImager.check_destination(
-			self.query_one("#right_tree", DirectoryTree
-		).cursor_node.data.path)
+		if (cursor_path := self._right_tree_cursor_path()) is None:
+			self.notify(
+				"Select a folder or file in the Image tree (right panel) first.",
+				severity="warning",
+				timeout=10,
+			)
+			return
+		destination = EWFImager.check_destination(cursor_path)
 		sources = self.query_one("#left_tree", SelectableDirectoryTree).selected_files
 		self.push_screen(EWFInspectorDialog(sources, destination, self._params),
 			self.run_ewfinspector
@@ -271,41 +285,32 @@ class PanelsScreen(App):
 	def run_ewfinspector(self, execute: bool) -> None:
 		if not execute:
 			return
-		### DEBUG ###
-		#log.write_line("DEBUG: run_ewfinspector")
-		#log.write_line(str(self._params))
-		#log.write_line(str(self._settings.__dict__))
-		#return
-		#############
-		inspector = EWFInspector(
+		self._ewf_inspector = EWFInspector(
 			self._params["target"],
-			log = self._params["log"],
-			config = self._config,
-			echo = self.echo
+			log=self._params["log"],
+			config=self._config,
 		)
-		try:
-			inspector.start_log()
-			inspector.ewfinfo()
-		except Exception as e:
-			self.echo(f"{type(e).__name__}: {e}")
-		try:
-			inspector.ewfverify()
-		except Exceptions as e:
-			inspector.log(f"{type(e).__name__}: {e}")
+		self._ewf_inspector.start_log()
+		self.push_screen(
+			EWFImagerOutputScreen.for_ewf_inspector(self._ewf_inspector),
+			self._after_ewf_inspector_output,
+		)
+
+	def _after_ewf_inspector_output(self, fatal: BaseException | None) -> None:
+		inspector = self._ewf_inspector
+		self._ewf_inspector = None
 		inspector.close_log()
+		if fatal:
+			self.notify(f"{type(fatal).__name__}: {fatal}", severity="error", timeout=12)
 
 	def exit_app(self) -> None:
 		self._settings.writeblock = self._blckd and self._blckd.is_alive()
-		if path := self._settings.save():
-			print(f'Saved settings to {path} on unmounting TUI')
-		if self._settings.writeblock:
+		if self._blckd:
 			self._blckd.stop()
-		if path := self._settings.save():
-			print(f'Saved settings to {path} on unmounting TUI')
 		self._settings.save()
 		self.exit()
 
-	def on_button_pressed(self, event: Button.Pressed) -> None:
+	async def on_button_pressed(self, event: Button.Pressed) -> None:
 		if event.button.id == "btn_quit":	### QUIT
 			self.exit_app()
 		if event.button.id == "btn_ewfimager":	### Launch EWFImager
@@ -313,7 +318,7 @@ class PanelsScreen(App):
 		elif event.button.id == "btn_ewfinspector":	### Launch EWFInspector
 			self.launch_ewfinspetor()
 	
-	def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
+	async def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
 		if event.checkbox.id == "writeblock_checkbox":
 			if not self._blckd.is_available():
 				return
@@ -322,26 +327,25 @@ class PanelsScreen(App):
 			else:
 				self._blckd.start()
 
-	def on_select_changed(self, event: Select.Changed) -> None:
+	async def on_select_changed(self, event: Select.Changed) -> None:
 		if event.select.id == "theme_select":
 			self.theme = str(event.value)
 			self._settings.theme = str(event.value)
 	
-	def action_toggle_theme(self) -> None:
+	async def action_toggle_theme(self) -> None:
 		current_idx = self._config.tui.available_themes.index(self._settings.theme)
 		next_idx = (current_idx + 1) % len(self._config.tui.available_themes)
 		self.theme = self._config.tui.available_themes[next_idx]
 		self._settings.theme = self._config.tui.available_themes[next_idx]
 		self.query_one("#theme_select", Select).value = self._settings.theme
-		log = self.query_one("#log", Log)
-		log.write_line(f"Theme changed to: {self._settings.theme}")
+		self.notify(f"Theme changed to: {self._settings.theme}")
 	
-	def action_refresh_trees(self) -> None:
+	async def action_refresh_trees(self) -> None:
 		"""Refresh both directory trees"""
 		self.query_one("#left_tree", SelectableDirectoryTree).reload()
 		self.query_one("#right_tree", DirectoryTree).reload()
 	
-	def action_switch_panel(self) -> None:
+	async def action_switch_panel(self) -> None:
 		if self.focused:
 			if self.focused.id == "left_tree":
 				self.query_one("#right_tree").focus()
@@ -353,13 +357,6 @@ class PanelsScreen(App):
 
 	def action_ewfinspector(self) -> None:
 		self.launch_ewfinspetor()
-
-	def action_debug(self) -> None:
-		log = self.query_one("#log", Log)
-		log.write_line("DEBUG:")
-		log.write_line("self._settings=")
-		log.write_line(f"{self._settings}")
-		log.write_line(f"{self._blckd.is_alive()=}")	
 
 	def action_quit(self) -> None:
 		self.exit_app()

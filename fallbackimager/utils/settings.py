@@ -39,11 +39,8 @@ class Settings:
 			text += f"{key} = "
 			text += f'"{self.__dict__[key]}"' if isinstance(self.__dict__[key], str) else f"{repr(self.__dict__[key]).lower()}"
 			text += "\n"
-		try:
-			self.path.write_text(text)
-			return self.path
-		except:
-			return (f"Unable to write settings to {self.path}")
+		self.path.write_text(text)
+		return self.path
 
 	def __repr__(self) -> str:
 		"""String representation"""
