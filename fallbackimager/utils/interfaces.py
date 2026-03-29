@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
-from concurrent.futures import process
 from pathlib import Path
-from subprocess import Popen
 from time import sleep
 from os import getlogin
-
 from . import CoreUtils, Mount
 
 class BlckD:
@@ -148,10 +145,9 @@ class Installer:
 	"""Interface to Arch Install Scripts"""
 
 	PACSTRAP_PACKAGES = [
-		"base", "base-devel",
-		"ntfs-3g", "exfat-utils", "dosfstools"
-		"python", "python-pyfiglet",
-		
+		"base", "linux", "linux-firmware",
+		"e2fsprogs", "ntfs-3g", "exfat-utils", "dosfstools",
+		"libewf", "python", "python-pyfiglet", "python-termcolor"
 	]
 
 	def __init__(self,
@@ -168,37 +164,15 @@ class Installer:
 		self._script_path = Path(script).resolve() if script else Path(__file__).parent.joinpath("install.sh").resolve()
 		self._proc = None
 
-	def init_disk(self) -> None:
-		"""Initialize disk"""
-		self._efi_part, self._root_part = self._disk.init_as_boot(name=self._name)
+	def mkloop(self, part: Path | str) -> Path:
+		"""Create loop device and mount it"""
+		return self._cu.losetup(part)
 
-	def mount(self) -> None:
+	def mount(self, root_part: Path | str, efi_part: Path | str, mnt: Path | str) -> None:
 		"""Mount root and ESP, then run pacstrap for base and base-devel into the chroot"""
-		self._chroot_path = self._cu.mkdir(self._chroot_path, parents=True)
-		self._cu.mount(self._root_part, self._chroot_path, ro=False)
-		self._efi_mnt = self._chroot_path / "boot" / "efi"
-		self._cu.mkdir(self._efi_mnt, parents=True)
-		self._cu.mount(self._efi_part, self._efi_mnt, ro=False)
+		root_path = self._cu.mkdir(mnt, parents=True)
+		self._cu.mount(root_part, mnt, ro=False)
+		efi_path = self._cu.mkdir(root_path / "boot" / "efi", parents=True)
+		self._cu.mount(efi_part, efi_path, ro=False)
 
-	def pacstrap(self) -> None:
-		cmd = ["pacstrap", "-K", str(self._chroot_path)] + self.PACSTRAP_PACKAGES
-		self.proc =self._cu.popen(cmd)
-		for stdout in self.proc.stdout:
-			if line := stdout.strip():
-				yield line, self.proc.stderr.read()
 
-	def run_in_chroot(self) -> None:
-		"""Run a bash script inside the Arch install environment using arch-chroot (arch-install-scripts)."""
-		if not self._script_path.is_file():
-			raise FileNotFoundError(self._script_path)
-		try:
-			inner = self._script_path.relative_to(self._chroot_path)
-		except ValueError as e:
-			raise ValueError(
-				f"Script must live on the mounted root filesystem (under {self._chroot_path}): {self._script_path}"
-			) from e
-		in_chroot = "/" + inner.as_posix()
-		self.proc = self._cu.popen(["arch-chroot", str(self._chroot_path), "/bin/bash", in_chroot])
-		for stdout in self.proc.stdout:
-			if line := stdout.strip():
-				yield line, self.proc.stderr.read()

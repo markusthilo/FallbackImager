@@ -461,6 +461,19 @@ class CoreUtils:
 			raise ChildProcessError(stderr)
 		return Size(stdout)
 
+	def losetup(self, path: Path | str) -> Path:
+		"""Create loop device and mount it"""
+		stdout, stderr = self.run(["losetup", "--find", "--show", f"{path}"])
+		if stderr:
+			raise ChildProcessError(stderr)
+		return Path(stdout)
+
+	def lodetach(self, path: Path | str) -> None:
+		"""Detach loop device"""
+		stdout, stderr = self.run(["losetup", "--detach", f"{path}"])
+		if stderr:
+			raise ChildProcessError(stderr)
+
 class Mount:
 	"""Mount and keep while objet exists, set rw to 'force' to mount ro as rw"""
 
