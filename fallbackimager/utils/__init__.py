@@ -8,8 +8,8 @@ __description__ = "Basic utilities for FallbackImager"
 
 from subprocess import Popen, PIPE, STDOUT, run
 from platform import node, system, release, machine
-from os import getuid, getenv, getpid
-from time import time, strftime
+from os import getuid, getlogin, getpid
+from time import time
 from hashlib import md5
 from base64 import b32encode
 from pathlib import Path
@@ -61,12 +61,6 @@ class CoreUtils:
 		"""Return True if sudo does not need password"""
 		ret = run(["sudo", "-n", "whoami"], capture_output=True, text=True)
 		return not ret.stderr
-
-	@staticmethod
-	def whoami() -> str:
-		"""Get username"""
-		ret = run(["whoami"], capture_output=True, text=True)
-		return ret.stdout.rstrip()
 
 	@staticmethod
 	def are_readable(paths: list[Path | str, ...]) -> bool:
@@ -248,6 +242,12 @@ class CoreUtils:
 		)
 
 	@staticmethod
+	def get_fs(dev: Path | str) -> str | None:
+		"""Get filesystem type of given device"""
+		return run(["lsblk", "-n", "-o", "FSTYPE", f"{dev}"],
+			capture_output=True, text=True).stdout.strip()
+
+	@staticmethod
 	def is_empty_dir(path: Path | str) -> bool | None:
 		"""Return True if directory is empty, False if populated, None if not a directory"""
 		path = Path(path)
@@ -343,15 +343,15 @@ class CoreUtils:
 
 	def chown(self, path: Path | str) -> None:
 		"""Set current user as owner of given file or directory"""
-		user = self.whoami()
+		user = getlogin()
 		stdout, stderr = self.run(["chown", f"{user}:{user}", f"{path}"])
 		if stderr:
 			raise ChildProcessError(stderr)
 
-	def mkdir(self, path: Path | str, exists_ok: bool = False) -> Path:
+	def mkdir(self, path: Path | str, parents: bool = False) -> Path:
 		"""Generate directory with root privileges"""
 		cmd = ["mkdir"]
-		if exists_ok:
+		if parents:
 			cmd.append("-p")
 		cmd.append(f"{path}")
 		stdout, stderr = self.run(cmd)
@@ -366,7 +366,7 @@ class CoreUtils:
 		if part in self.get_mounted_partitions():
 			raise OSError(f"Unable to mount - '{part}' is already mounted")
 		if not mnt:
-			parent = self.mkdir(f"/run/media/{self.whoami()}", exists_ok=True)
+			parent = self.mkdir(f"/run/media/{getlogin()}", parents=True)
 			if label := self.get_label(part):
 				name = label
 			elif uuid := self.get_uuid(part):
@@ -383,12 +383,12 @@ class CoreUtils:
 					except:
 						raise OSError("Cannot create mountpoint")
 		else:
-			mnt = self.mkdir(mnt, exists_ok=True)
+			mnt = self.mkdir(mnt, parents=True)
 		cmd = ["mount", "-o"]
-		if ro:
-			cmd.append("ro,umask=0222")
+		if self.get_fs(part) in ("ntfs", "exfat", "vfat"):
+			cmd.append("ro,umask=0222" if ro else "rw,umask=0000")
 		else:
-			cmd.append("rw,umask=0000")
+			cmd.append("ro" if ro else "rw")
 		cmd.extend([f"{part}", f"{mnt}"])
 		stdout, stderr = self.run(cmd)
 		if stderr:
@@ -460,40 +460,6 @@ class CoreUtils:
 		if stderr:
 			raise ChildProcessError(stderr)
 		return Size(stdout)
-
-	def init_blockdev(self,
-			dev: Path | str,
-			mbr: bool = False,
-			fs: str = "ntfs",
-			name: str = "Volume"
-		) -> Path:
-		"""Create partition table, one big partition, filesystem and mount"""
-		table = "msdos" if mbr else "gpt"
-		fs = fs.lower()
-		stdout, stderr = self.run(["parted", "--script", f"{dev}", "mklabel", table])
-		if stderr:
-			raise ChildProcessError(stderr)
-		stdout, stderr = self.run(["parted", "--script", f"{dev}", "mkpart", "primary", fs, "0%", "100%"])
-		if stderr:
-			raise ChildProcessError(stderr)
-		try:
-			part = next(self.get_partitions_of(dev))
-		except:
-			raise OSError("Cannot determine new partition")
-		cmd = ["mkfs", "-t"]
-		if fs == "fat32":
-			cmd.extend(["vfat", "-n"])
-		elif fs == "exfat":
-			cmd.extend(["exfat", "-n"])
-		elif fs == "ntfs":
-			cmd.extend(["ntfs", "-f", "-L"])
-		else:
-			cmd.extend([fs, "-L"])
-		cmd.extend([name, f"{part}"])
-		stdout, stderr = self.run(cmd)
-		if stderr and not " lowercase labels " in stderr:
-			raise ChildProcessError(stderr)
-		return part
 
 class Mount:
 	"""Mount and keep while objet exists, set rw to 'force' to mount ro as rw"""
