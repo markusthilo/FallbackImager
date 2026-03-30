@@ -4,7 +4,9 @@
 from pathlib import Path
 from time import sleep
 from os import getlogin
+from subprocess import Popen, PIPE, STDOUT
 from . import CoreUtils, Mount
+from .size import Size
 
 class BlckD:
 	"""Interface for the software writeblocker blckd"""
@@ -67,8 +69,6 @@ class Disk:
 	def __init__(self, disk: Path | str, coreutils: CoreUtils | None = None):
 		self._disk_path = Path(disk)
 		self._cu = coreutils if coreutils else CoreUtils()
-		if not self._cu.is_disk(self._disk_path):
-			raise OSError(f"Root device {self._disk_path} is not a disk")
 
 	def bad_label(self, label, fs):
 		'''Check if string would be a valid file system label'''
@@ -129,10 +129,10 @@ class Disk:
 		self.run_mkfs(part, fs, name)
 		return part
 
-	def init_as_boot(self, name: str = "LIVEROOT") -> tuple[Path, Path]:
+	def init_as_boot(self, name: str = "BOOTDISK", efi_size: Size | str = "512MiB") -> tuple[Path, Path]:
 		"""Create gpt partition table, efi and root partition with filesystems"""
 		self.run_parted(["mklabel", "gpt"])
-		self.run_parted(["mkpart", "EFI", "fat32", "1MiB", "512MiB"])
+		self.run_parted(["mkpart", "EFI", "fat32", "1MiB", efi_size.string(precision=0) if isinstance(efi_size, Size) else f"{efi_size}"])
 		self.run_parted(["set", "1", "esp", "on"])
 		efi_part = self.wait_new_partition()
 		self.run_parted(["mkpart", "root", "ext4", "512MiB", "100%"])
@@ -151,28 +151,46 @@ class Installer:
 	]
 
 	def __init__(self,
-		disk: Path | str,
+		image: Path | str = None,
 		name: str = "LIVEROOT",
-		chroot: Path | str | None = None,
-		script: Path | str | None = None,
+		dev_size: Size | str = "4GiB",
+		efi_size: Size | str = "512MiB",
+		root: Path | str | None = None,
 		coreutils: CoreUtils | None = None
 	):
-		self._disk = Disk(disk)
-		self._name = name
+		self.image = Path(image) if image else Path(__file__).parent.parent.joinpath(f"{name.lower()}.img").resolve()
+		self.name = name
+		self.dev_size = dev_size if isinstance(dev_size, Size) else Size(dev_size)
+		self.efi_size = efi_size
+		self.root = root
 		self._cu = coreutils if coreutils else CoreUtils()
-		self._chroot_path = Path(chroot).resolve() if chroot else f"/run/media/{getlogin()}/{CoreUtils.gen_uniq()}"
-		self._script_path = Path(script).resolve() if script else Path(__file__).parent.joinpath("install.sh").resolve()
-		self._proc = None
+		self.loop = None
+		self.efi_partition = None
+		self.root_partition = None
+		self.root_mnt = None
+		self.efi_mnt = None
 
-	def mkloop(self, part: Path | str) -> Path:
-		"""Create loop device and mount it"""
-		return self._cu.losetup(part)
+	def mkloop(self) -> Path:
+		"""Create loop device, partitions and mount"""
+		with open(self.image, "wb") as f:
+			f.truncate(self.dev_size)
+		self.loop = self._cu.losetup(self.image)
+		self.efi_partition, self.root_partition = Disk(self.loop).init_as_boot(name=self.name, efi_size = self.efi_size)
+		self.root_mnt = self._cu.mount(self.root_partition, mnt=self.root, ro=False)
+		self.efi_mnt = self._cu.mount(self.efi_partition, mnt=self.root_mnt / "boot" / "efi", ro=False)
+		return self.root_mnt
 
-	def mount(self, root_part: Path | str, efi_part: Path | str, mnt: Path | str) -> None:
-		"""Mount root and ESP, then run pacstrap for base and base-devel into the chroot"""
-		root_path = self._cu.mkdir(mnt, parents=True)
-		self._cu.mount(root_part, mnt, ro=False)
-		efi_path = self._cu.mkdir(root_path / "boot" / "efi", parents=True)
-		self._cu.mount(efi_part, efi_path, ro=False)
+	def pacstrap(self) -> int:
+		"""Run pacstrap for base and base-devel into the chroot"""
+		proc = self._cu.popen(["pacstrap", "-K", self.root_mnt, *self.PACSTRAP_PACKAGES], merge_stderr=True)
+		for line in proc.stdout:
+			print(line.strip())
+		proc.wait()
+		return proc.returncode
 
+	def generate_fstab(self) -> None:
+		"""Generate fstab file"""
+		fstab = self._cu.run(["genfstab", "-U", self.root_mnt])
+		self.root_mnt.joinpath("etc/fstab").write_text(fstab)
+		return fstab
 

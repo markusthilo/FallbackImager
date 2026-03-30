@@ -26,6 +26,7 @@ class PipedPopen(Popen):
 	def __init__(self,
 			cmd: list[str, ...],
 			repr: str | None = None,
+			merge_stderr: bool = False,
 			start_new_session: bool = False
 		):
 		"""Generate string from list"""
@@ -33,7 +34,7 @@ class PipedPopen(Popen):
 		super().__init__(cmd,
 			stdin = PIPE,
 			stdout = PIPE,
-			stderr = PIPE,
+			stderr = STDOUT if merge_stderr else PIPE,
 			text = True,
 			start_new_session = start_new_session
 		)
@@ -291,10 +292,14 @@ class CoreUtils:
 		repr.extend(f"{arg}" for arg in cmd)
 		return join_cmd(repr)
 
-	def popen(self, cmd: list[str, ...], start_new_session: bool | False = False) -> PipedPopen:
+	def popen(self, cmd: list[str, ...],
+			merge_stderr: bool = False,
+			start_new_session: bool | False = False
+		) -> PipedPopen:
 		"""Launch process"""
 		proc = PipedPopen(self._gen_cmd(cmd),
 			repr = self.gen_repr(cmd),
+			merge_stderr = merge_stderr,
 			start_new_session = start_new_session
 		)
 		if self._password:
@@ -459,14 +464,14 @@ class CoreUtils:
 		stdout, stderr = self.run(["blockdev", "--getsize64", f"{path}"])
 		if stderr:
 			raise ChildProcessError(stderr)
-		return Size(stdout)
+		return Size(stdout.strip())
 
 	def losetup(self, path: Path | str) -> Path:
 		"""Create loop device and mount it"""
 		stdout, stderr = self.run(["losetup", "--find", "--show", f"{path}"])
 		if stderr:
 			raise ChildProcessError(stderr)
-		return Path(stdout)
+		return Path(stdout.strip())
 
 	def lodetach(self, path: Path | str) -> None:
 		"""Detach loop device"""
