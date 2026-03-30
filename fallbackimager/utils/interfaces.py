@@ -11,8 +11,8 @@ from .size import Size
 class BlckD:
 	"""Interface for the software writeblocker blckd"""
 	
-	def __init__(self, core_utils: CoreUtils):
-		self._core_utils = core_utils
+	def __init__(self, core_utils: CoreUtils | None = None):
+		self._cu = core_utils if core_utils else CoreUtils()
 		self._proc = None
 		for self._path in (
 			Path(__file__).parent.parent.joinpath('bin/blckd'),
@@ -32,7 +32,7 @@ class BlckD:
 	def start(self) -> Popen | None:
 		"""Launch blckd process / daemon"""
 		try:
-			self._proc = self._core_utils.popen([self._path], start_new_session=True)
+			self._proc = self._cu.popen([self._path], start_new_session=True)
 			return self._proc
 		except:
 			return
@@ -57,6 +57,28 @@ class BlckD:
 			self._proc.terminate()
 		except:
 			return
+
+class FWrite:
+	"""Interface for the mini write tool fwrite"""
+	
+	def __init__(self, core_utils: CoreUtils | None = None):
+		self._cu = core_utils if core_utils else CoreUtils()
+		for self._path in (
+			Path(__file__).parent.parent.joinpath('bin/fwrite'),
+			Path(__file__).parent.parent.joinpath('fwrite'),
+			Path(__file__).parent.joinpath('fwrite'),
+			Path('/usr/bin/fwrite'),
+			Path('/usr/local/bin/fwrite')
+		):
+			if self._path.is_file():
+				return
+		raise FileNotFoundError("fwrite not found")
+
+	def write(self, text: str, file: Path | str) -> None:
+		"""Write text to file"""
+		stdout, stderr = self._cu.run([self._path, text, file])
+		if stderr:
+			raise ChildProcessError(stderr)
 
 class Disk:
 	"""Interface for block devices"""
@@ -164,6 +186,7 @@ class Installer:
 		self.efi_size = efi_size
 		self.root = root
 		self._cu = coreutils if coreutils else CoreUtils()
+		self._f = FWrite(self._cu)
 		self.loop = None
 		self.efi_partition = None
 		self.root_partition = None
@@ -186,11 +209,33 @@ class Installer:
 		for line in proc.stdout:
 			print(line.strip())
 		proc.wait()
-		return proc.returncode
+		return proc.stderr.read().strip()
 
 	def generate_fstab(self) -> None:
 		"""Generate fstab file"""
-		fstab = self._cu.run(["genfstab", "-U", self.root_mnt])
-		self.root_mnt.joinpath("etc/fstab").write_text(fstab)
-		return fstab
+		stdout, stderr = self._cu.run(["genfstab", "-U", self.root_mnt])
+		if stderr:
+			raise ChildProcessError(stderr)
+		self._f.write(stdout, self.root_mnt.joinpath("etc/fstab"))
+		return stdout
+
+	def mkboot(self) -> None:
+		"""Install bootloader"""
+		stdout, stderr = self._cu.run(["bootctl", f"--esp-path={self.root_mnt/'boot'/'efi'}", "install"])
+		if stderr:
+			raise ChildProcessError(stderr)
+		self._f.write("""default  fallbackboot.conf
+timeout  2
+console-mode max
+editor   no
+""", self.root_mnt / "boot" / "loader" / "loader.conf")
+		boot_loader_entries = self.root_mnt / "boot" / "loader" / "entries"
+		root_uuid = self._cu.get_uuid(self.root_partition)
+		self._cu.mkdir(boot_loader_entries, parents=True)
+		self._f.write(f"""title   FallbackBoot
+linux   /vmlinuz-linux
+initrd  /initramfs-linux.img
+options root=UUID={root_uuid} rw
+""", boot_loader_entries / "fallbackboot.conf")
+
 

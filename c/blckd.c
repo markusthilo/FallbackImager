@@ -1,14 +1,11 @@
 /* blckd */
 /* Written for POSIX + gcc */
 /* Author: Markus Thilo */
-/* E-mail: markus.thilo@gmail.com */
+/* E-mail: markus.thilo@protn.me */
 /* License: GPL-3 */
-/* Endless loop to check for new block devices and set to read only */
-/* uses: */
-/* blockdev --setro */
 
 /* Version */
-const char *VERSION = "1.0.0_2026-03-29";
+const char *VERSION = "1.0.0_2026-03-30";
 
 #include <stdio.h>
 #include <stdlib.h>
