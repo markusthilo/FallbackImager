@@ -141,7 +141,7 @@ class Disk:
 	def init_as_bu(self,
 			mbr: bool = False,
 			fs: str = "ntfs",
-			name: str = "Volume"
+			name: str = "BACKUP"
 		) -> Path:
 		"""Create partition table, one big partition and filesystem"""
 		table = "msdos" if mbr else "gpt"
@@ -153,7 +153,7 @@ class Disk:
 		return part
 
 	def init_as_boot(self,
-		name: str = "BOOTDISK",
+		name: str = "FBOOT",
 		efi_size: Size | str = "512MiB",
 		root_size: Size | str = "100%",
 		data_name: str = "DATA",
@@ -164,7 +164,7 @@ class Disk:
 		if root_size != "100%":
 			root_size = root_size.string(precision=0) if isinstance(root_size, Size) else f"{root_size}"
 		self.run_parted(["mklabel", "gpt"])
-		self.run_parted(["mkpart", "EFI", "fat32", "1MiB", efi_size)
+		self.run_parted(["mkpart", "EFI", "fat32", "1MiB", efi_size])
 		self.run_parted(["set", "1", "esp", "on"])
 		efi_part = self.wait_new_partition()
 		self.run_parted(["mkpart", "root", "ext4", "512MiB", root_size])
@@ -191,13 +191,12 @@ class Installer:
 
 	def __init__(self,
 		disk: Path | str = None,
-		name: str = "LIVEROOT",
+		name: str = "FBOOT",
 		efi_size: Size | str = "512MiB",
 		root: Path | str | None = None,
 		root_size: Size | str = "100%",
 		data_name: str = "DATA",
-		data_fs: str = "ntfs"
-		loop_size: Size | str = "4GiB",
+		data_fs: str = "ntfs",
 		coreutils: CoreUtils | None = None
 	):
 		self.disk = Path(disk) if disk else None
@@ -207,10 +206,10 @@ class Installer:
 		self.root_size = root_size.string(precision=0) if isinstance(root_size, Size) else f"{root_size}"
 		self.data_name = data_name
 		self.data_fs = data_fs
-		self.loop_size = loop_size.string(precision=0) if isinstance(loop_size, Size) else f"{loop_size}"
 		self._cu = coreutils if coreutils else CoreUtils()
 		self._f = FWrite(self._cu)
-		self.image = None
+		self.loop_image = None
+		self.loop_size = None
 		self.efi_partition = None
 		self.root_partition = None
 		self.data_partition = None
@@ -218,13 +217,14 @@ class Installer:
 		self.root_mnt = None
 		self.data_mnt = None
 
-	def init_disk(self) -> tuple[Path, Path]:
+	def init_disk(self, loop_image: Path | str | None = None, loop_size: Size | str = Size("4GiB")) -> tuple[Path, Path, Path]:
 		"""Initialize device to use as bootable disk"""
-		if not self.disk:
-			self.image = Path(__file__).parent.parent.joinpath(f"{self.name.lower()}.img").resolve()
-		with open(self.image, "wb") as f:
-			f.truncate(self.loop_size)
-			self.disk = self._cu.losetup(self.image)
+		if not self.disk or loop_image:
+			self.loop_size = loop_size if isinstance(loop_size, Size) else Size(loop_size)
+			self.loop_image = Path(loop_image) if loop_image else Path(__file__).parent.parent.joinpath(f"{self.name.lower()}.img").resolve()
+			with open(self.loop_image, "wb") as f:
+				f.truncate(self.loop_size)
+				self.disk = self._cu.losetup(self.loop_image)
 		self.efi_partition, self.root_partition, self.data_partition = Disk(self.disk).init_as_boot(
 			name = self.name,
 			efi_size = self.efi_size,
@@ -232,7 +232,11 @@ class Installer:
 			data_name = self.data_name,
 			data_fs = self.data_fs
 		)
-		self.root_mnt = self._cu.mount(self.root_partition, mnt=self.root, ro=False)
+		return self.efi_partition, self.root_partition, self.data_partition
+
+	def mount(self) -> tuple[Path, Path]:
+		"""Mount partitions"""
+		self.root_mnt = self._cu.mount(self.root_partition, mnt=self.root_mnt, ro=False)
 		self.efi_mnt = self._cu.mount(self.efi_partition, mnt=self.root_mnt / "boot" / "efi", ro=False)
 		if self.data_partition:
 			self.data_mnt = self._cu.mount(self.data_partition, mnt=self.root_mnt / "mnt", ro=False)
@@ -243,6 +247,7 @@ class Installer:
 		proc = self._cu.popen(["pacstrap", "-K", self.root_mnt, *self.PACSTRAP_PACKAGES], merge_stderr=True)
 		for line in proc.stdout:
 			print(line.strip())
+		proc.wait()
 		return proc.stderr.read().strip()
 
 	def generate_fstab(self) -> None:
@@ -294,10 +299,7 @@ Before=rescue.service
 ConditionPathExists=/dev/tty0
 
 [Service]
-ExecStart=-/usr/bin/agetty --noreset --noclear - ${TERM}
-
-ExecStart=
-ExecStart=-/usr/bin/agetty --autologin root --noclear %I $TERM
+ExecStart=-/usr/bin/agetty --autologin root --noclear - ${TERM}
 
 Type=idle
 Restart=always
@@ -328,3 +330,14 @@ Alias=autovt@.service
 WantedBy=getty.target
 DefaultInstance=tty1
 """
+
+def __del__(self) -> None:
+	"""Umount partitions and detach loop image"""
+	if self.root_mnt:
+		self._cu.umount(self.root_mnt)
+	if self.efi_mnt:
+		self._cu.umount(self.efi_mnt)
+	if self.data_mnt:
+		self._cu.umount(self.data_mnt)
+	if self.loop_image:
+		self._cu.lodetach(self.loop_image)
