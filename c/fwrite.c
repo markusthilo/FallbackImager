@@ -5,7 +5,7 @@
 /* License: GPL-3 */
 
 /* Version */
-const char *VERSION = "1.0.0_2026-03-30";
+const char *VERSION = "1.0.0_2026-03-31";
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,7 +39,7 @@ void help() {
 		"\n"
 		"OPTIONS:\n"
 		"    -h / --help  : print this help\n"
-		"    TEXT         : text to write to file\n"
+		"    TEXT         : text to write\n"
         "    FILE         : file to write\n"
 		"\n"
 		"Disclaimer:\n"
@@ -70,5 +70,6 @@ int main(const int argc, const char **argv) {
     if ( fwrite(argv[1], len, 1, fh) != 1 )
         { fprintf(stderr, "Error: Could not write to %s\n", argv[2]); return -1; }
     fclose(fh);
+	printf("%s", argv[1]);
     return 0;
 }

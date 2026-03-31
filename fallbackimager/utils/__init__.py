@@ -346,6 +346,11 @@ class CoreUtils:
 			return	# -> None if no partition table found
 		return stdout
 
+	def get_hwclock(self) -> str:
+		"""Use hwclock -rv to set hardware clock"""
+		stdout, stderr = self.run(["hwclock", "-rv"])
+		return stdout + stderr
+
 	def chown(self, path: Path | str) -> None:
 		"""Set current user as owner of given file or directory"""
 		user = getlogin()

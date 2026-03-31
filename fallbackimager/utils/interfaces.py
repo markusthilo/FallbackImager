@@ -72,13 +72,14 @@ class FWrite:
 		):
 			if self._path.is_file():
 				return
-		raise FileNotFoundError("fwrite not found")
+		raise FileNotFoundError("fwrite executable not found")
 
 	def write(self, text: str, file: Path | str) -> None:
 		"""Write text to file"""
 		stdout, stderr = self._cu.run([self._path, text, file])
 		if stderr:
 			raise ChildProcessError(stderr)
+		return 
 
 class Disk:
 	"""Interface for block devices"""
@@ -151,64 +152,97 @@ class Disk:
 		self.run_mkfs(part, fs, name)
 		return part
 
-	def init_as_boot(self, name: str = "BOOTDISK", efi_size: Size | str = "512MiB") -> tuple[Path, Path]:
+	def init_as_boot(self,
+		name: str = "BOOTDISK",
+		efi_size: Size | str = "512MiB",
+		root_size: Size | str = "100%",
+		data_name: str = "DATA",
+		data_fs: str = "ntfs"
+	) -> tuple[Path, Path, ...]:
 		"""Create gpt partition table, efi and root partition with filesystems"""
+		efi_size = efi_size.string(precision=0) if isinstance(efi_size, Size) else f"{efi_size}"
+		if root_size != "100%":
+			root_size = root_size.string(precision=0) if isinstance(root_size, Size) else f"{root_size}"
 		self.run_parted(["mklabel", "gpt"])
-		self.run_parted(["mkpart", "EFI", "fat32", "1MiB", efi_size.string(precision=0) if isinstance(efi_size, Size) else f"{efi_size}"])
+		self.run_parted(["mkpart", "EFI", "fat32", "1MiB", efi_size)
 		self.run_parted(["set", "1", "esp", "on"])
 		efi_part = self.wait_new_partition()
-		self.run_parted(["mkpart", "root", "ext4", "512MiB", "100%"])
+		self.run_parted(["mkpart", "root", "ext4", "512MiB", root_size])
 		root_part = self.wait_new_partition({efi_part})
+		if root_size != "100%":
+			self.run_parted(["mkpart", "-a", "optimal" "primary", data_fs, "0%", "100%"])
+			data_part = self.wait_new_partition({efi_part})
+		else:
+			data_part = None
 		self.run_mkfs(efi_part, "fat32", "EFI")
 		self.run_mkfs(root_part, "ext4", name)
-		return efi_part, root_part
+		if data_part:
+			self.run_mkfs(data_part, data_fs, data_name)
+		return efi_part, root_part, data_part
 
 class Installer:
 	"""Interface to Arch Install Scripts"""
 
 	PACSTRAP_PACKAGES = [
-		"base", "linux", "linux-firmware",
+		"base", "linux", "linux-firmware", "intel-ucode", "amd-ucode",
 		"e2fsprogs", "ntfs-3g", "exfat-utils", "dosfstools",
 		"libewf", "python", "python-pyfiglet", "python-termcolor"
 	]
 
 	def __init__(self,
-		image: Path | str = None,
+		disk: Path | str = None,
 		name: str = "LIVEROOT",
-		dev_size: Size | str = "4GiB",
 		efi_size: Size | str = "512MiB",
 		root: Path | str | None = None,
+		root_size: Size | str = "100%",
+		data_name: str = "DATA",
+		data_fs: str = "ntfs"
+		loop_size: Size | str = "4GiB",
 		coreutils: CoreUtils | None = None
 	):
-		self.image = Path(image) if image else Path(__file__).parent.parent.joinpath(f"{name.lower()}.img").resolve()
+		self.disk = Path(disk) if disk else None
 		self.name = name
-		self.dev_size = dev_size if isinstance(dev_size, Size) else Size(dev_size)
 		self.efi_size = efi_size
-		self.root = root
+		self.root_mnt = root
+		self.root_size = root_size.string(precision=0) if isinstance(root_size, Size) else f"{root_size}"
+		self.data_name = data_name
+		self.data_fs = data_fs
+		self.loop_size = loop_size.string(precision=0) if isinstance(loop_size, Size) else f"{loop_size}"
 		self._cu = coreutils if coreutils else CoreUtils()
 		self._f = FWrite(self._cu)
-		self.loop = None
+		self.image = None
 		self.efi_partition = None
 		self.root_partition = None
-		self.root_mnt = None
+		self.data_partition = None
 		self.efi_mnt = None
+		self.root_mnt = None
+		self.data_mnt = None
 
-	def mkloop(self) -> Path:
-		"""Create loop device, partitions and mount"""
+	def init_disk(self) -> tuple[Path, Path]:
+		"""Initialize device to use as bootable disk"""
+		if not self.disk:
+			self.image = Path(__file__).parent.parent.joinpath(f"{self.name.lower()}.img").resolve()
 		with open(self.image, "wb") as f:
-			f.truncate(self.dev_size)
-		self.loop = self._cu.losetup(self.image)
-		self.efi_partition, self.root_partition = Disk(self.loop).init_as_boot(name=self.name, efi_size = self.efi_size)
+			f.truncate(self.loop_size)
+			self.disk = self._cu.losetup(self.image)
+		self.efi_partition, self.root_partition, self.data_partition = Disk(self.disk).init_as_boot(
+			name = self.name,
+			efi_size = self.efi_size,
+			root_size = self.root_size,
+			data_name = self.data_name,
+			data_fs = self.data_fs
+		)
 		self.root_mnt = self._cu.mount(self.root_partition, mnt=self.root, ro=False)
 		self.efi_mnt = self._cu.mount(self.efi_partition, mnt=self.root_mnt / "boot" / "efi", ro=False)
-		return self.root_mnt
+		if self.data_partition:
+			self.data_mnt = self._cu.mount(self.data_partition, mnt=self.root_mnt / "mnt", ro=False)
+		return self.root_mnt, self.data_mnt
 
-	def pacstrap(self) -> int:
+	def pacstrap(self) -> str:
 		"""Run pacstrap for base and base-devel into the chroot"""
 		proc = self._cu.popen(["pacstrap", "-K", self.root_mnt, *self.PACSTRAP_PACKAGES], merge_stderr=True)
 		for line in proc.stdout:
 			print(line.strip())
-		proc.wait()
 		return proc.stderr.read().strip()
 
 	def generate_fstab(self) -> None:
@@ -224,18 +258,73 @@ class Installer:
 		stdout, stderr = self._cu.run(["bootctl", f"--esp-path={self.root_mnt/'boot'/'efi'}", "install"])
 		if stderr:
 			raise ChildProcessError(stderr)
-		self._f.write("""default  fallbackboot.conf
-timeout  2
-console-mode max
-editor   no
-""", self.root_mnt / "boot" / "loader" / "loader.conf")
+		self._f.write("default fallbackboot.conf\ntimeout 2\nconsole-mode max\neditor no\n", self.root_mnt / "boot" / "loader" / "loader.conf")
 		boot_loader_entries = self.root_mnt / "boot" / "loader" / "entries"
 		root_uuid = self._cu.get_uuid(self.root_partition)
 		self._cu.mkdir(boot_loader_entries, parents=True)
-		self._f.write(f"""title   FallbackBoot
-linux   /vmlinuz-linux
-initrd  /initramfs-linux.img
-options root=UUID={root_uuid} rw
-""", boot_loader_entries / "fallbackboot.conf")
+		self._f.write(f"title FallbackBoot\nlinux /vmlinuz-linux\ninitrd /initramfs-linux.img\noptions root=UUID={root_uuid} rw\n",
+			boot_loader_entries / "fallbackboot.conf")
+		return stdout
 
 
+
+"""# Custom systemd service for console getty
+
+[Unit]
+Description=Getty on %I
+Documentation=man:agetty(8) man:systemd-getty-generator(8)
+Documentation=https://0pointer.de/blog/projects/serial-console.html
+After=systemd-user-sessions.service plymouth-quit-wait.service getty-pre.target
+
+# If additional gettys are spawned during boot then we should make
+# sure that this is synchronized before getty.target, even though
+# getty.target didn't actually pull it in.
+Before=getty.target
+IgnoreOnIsolate=yes
+
+# IgnoreOnIsolate causes issues with sulogin, if someone isolates
+# rescue.target or starts rescue.service from multi-user.target or
+# graphical.target.
+Conflicts=rescue.service
+Before=rescue.service
+
+# On systems without virtual consoles, don't start any getty. Note
+# that serial gettys are covered by serial-getty@.service, not this
+# unit.
+ConditionPathExists=/dev/tty0
+
+[Service]
+ExecStart=-/usr/bin/agetty --noreset --noclear - ${TERM}
+
+ExecStart=
+ExecStart=-/usr/bin/agetty --autologin root --noclear %I $TERM
+
+Type=idle
+Restart=always
+RestartSec=0
+UtmpIdentifier=%I
+StandardInput=tty
+StandardOutput=tty
+TTYPath=/dev/%I
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+IgnoreSIGPIPE=no
+SendSIGHUP=yes
+
+ImportCredential=tty.virtual.%I.agetty.*:agetty.
+ImportCredential=tty.virtual.%I.login.*:login.
+ImportCredential=agetty.*
+ImportCredential=login.*
+ImportCredential=shell.*
+
+# Unset locale for the console getty since the console has problems
+# displaying some internationalized messages.
+UnsetEnvironment=LANG LANGUAGE LC_CTYPE LC_NUMERIC LC_TIME LC_COLLATE LC_MONETARY LC_MESSAGES LC_PAPER LC_NAME LC_ADDRESS LC_TELEPHONE LC_MEASUREMENT LC_IDENTIFICATION
+
+[Install]
+Alias=autovt@.service
+
+WantedBy=getty.target
+DefaultInstance=tty1
+"""
