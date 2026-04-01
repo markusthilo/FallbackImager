@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 
 from pathlib import Path
-from time import sleep
+from os import getlogin
 from __version__ import __version__
 from . import CoreUtils, PipedPopen
 from .size import Size
@@ -12,7 +12,7 @@ from .json import Json
 class EWFImager:
 	'''Acquire E01/EWF image'''
 
-	DEFAULT_EXAMINER_NAME = f"{CoreUtils.whoami().upper()}"
+	DEFAULT_EXAMINER_NAME = f"{getlogin().upper()}"
 	DEFAULT_NOTES = f"Acquired on host {CoreUtils.get_host()}"
 	DEFAULT_SEGMENT_SIZE = "/40*1GiB"
 

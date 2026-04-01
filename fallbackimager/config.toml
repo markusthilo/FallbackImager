@@ -84,3 +84,11 @@ swap_byte_pairs = false
 
 # zero sectors on read error (mimic EnCase like behavior, default = false)
 zero_sectors = false
+
+[fallbackup]	# configuration for fallbackup / boot image
+
+# defaut_keymap
+default_keymap = "de"
+
+# common keymaps to suggest
+suggested_keymaps = ["us", "us-intl", "uk", "de", "fr", "es", "it", "ru", "dk", "ara"]

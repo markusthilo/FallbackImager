@@ -256,6 +256,19 @@ class CoreUtils:
 			return
 		return not any(path.iterdir())
 
+	@staticmethod
+	def get_keymaps() -> list[str, ...]:
+		"""Get available keymaps"""
+		return run(["localectl", "list-keymaps"], capture_output=True, text=True).stdout.strip().split("\n")
+
+	@staticmethod
+	def loadkeys(keymap: str) -> None:
+		"""Load keymap"""
+		stdout, stderr = run(["loadkeys", f"{keymap}"], capture_output=True, text=True)
+		if stderr:
+			raise ChildProcessError(stderr)
+		return stdout
+
 	### root / sudo required ###
 
 	def __init__(self, password: str | None = None):
@@ -324,6 +337,13 @@ class CoreUtils:
 		"""Poweroff machine"""
 		ret = self.run("shutdown", "--poweroff")
 		return ret.stdout, ret.stderr
+
+	def cp(self, src: Path | str, dst: Path | str) -> str:
+		"""Copy file or directory"""
+		stdout, stderr = self.run(["cp", "-rva", f"{src}", f"{dst}"])
+		if stderr:
+			raise ChildProcessError(stderr)
+		return stdout
 
 	def file(self, path: Path | str) -> str | None:
 		"""Get filetype of given path"""
