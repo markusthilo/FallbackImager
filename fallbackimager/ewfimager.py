@@ -3,7 +3,6 @@
 
 from argparse import ArgumentParser
 from pathlib import Path
-from os import system
 from termcolor import colored
 from pyfiglet import Figlet
 from time import sleep
@@ -90,7 +89,7 @@ if __name__ == "__main__":
 	if args.sources:
 		sources = args.sources
 	else:
-		system("clear")
+		coreutils.cls()
 		warning = Figlet(font="big").renderText("Warning")
 		blckd = BlckD(coreutils)
 		if blckd.is_available():

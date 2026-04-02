@@ -2,23 +2,59 @@
 # -*- coding: utf-8 -*-
 
 from pathlib import Path
-from os import system
 from termcolor import colored
 from pyfiglet import Figlet
 from time import sleep
 from getpass import getpass
+from __version__ import __version__
 from utils import CoreUtils, Size, DetectBlockDevs, Mount
 from utils.interfaces import BlckD
 from utils.config import Config
 from utils.ewf import EWFImager
 
 if __name__ == "__main__":
-
-    # try:
-	coreutils = CoreUtils()
-	while True:
+	#try:	catch all kinds of errors to shutdown system if script fails
+	while True:	### DEBUG ###
+		coreutils = CoreUtils()
+		config = Config()
 		print(colored(Figlet(font="cyberlarge").renderText("fallbackup"), "yellow"))
-		break
+		print(colored(f"Forenic Backup Software, Version {__version__}, GPL-3.0", "yellow"))
+		print(colored("This is part of the FallbackImager project: https://codeberg.org/markusthilo/FallbackImager", "yellow"))
+		print()
+		print("Select keymap, use line to test, press Ctrl+C to abort and keep current, hit Enter with empty field to show all available.")
+		print(f"Suggestions: {', '.join(config.fallbackup.suggested_keymaps)}")
+		try:
+			#while True:
+			while False:	### DEBUG ###
+				if keymap := input("> ").strip().lower():
+					try:
+						coreutils.loadkeys(keymap)
+					except:
+						print(colored("Invalid keymap:", "red"), f"{keymap}")
+						continue
+					break
+				print(colored("Available keymaps:", "red"))
+				print(colored(", ".join(coreutils.get_keymaps()), "cyan"))
+		except KeyboardInterrupt:
+			pass
+		coreutils.cls()
+		print("Enter actual date andtime including time zone, e.g. 2026-10-31 16:00 UTC+1/CET.")
+		print("The entry is stored in the info file without being checked for validity, you might add other infos.")
+		print("The moment you hit enter the hardware time is read and will also be stored in the info file.")
+		while True:
+			try:
+				real_date = input("> ").strip()
+				hw_clock = coreutils.hwclock()
+				print(colored(f"{hw_clock}", "cyan"))
+				print(colored("Your entry:", "yellow"), f"{real_date}")
+				if not input(f"Hit Enter to continue or type anything followed by Enter to repeat: ").strip():
+					break
+			except KeyboardInterrupt:
+				continue
+		coreutils.cls()
+		inxi = coreutils.inxi()
+		print(colored(inxi, "cyan"))
+		break	### DEBUG ###
 	"""
 		blockdevs = DetectBlockDevs()
 		print("Attach source drive or press Ctrl+C to abort")

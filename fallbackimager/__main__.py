@@ -4,7 +4,7 @@
 __author__ = "Markus Thilo"
 __license__ = "GPL-3"
 __email__ = "markus.thilo@proton.me"
-__description__ = "TUI for ewfacquire"
+__description__ = "TUI and tools around ewfacquire"
 
 from argparse import ArgumentParser
 from pathlib import Path

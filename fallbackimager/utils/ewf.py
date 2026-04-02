@@ -9,10 +9,12 @@ from .size import Size
 from .config import Config
 from .json import Json
 
+__user__ = getlogin()
+
 class EWFImager:
 	'''Acquire E01/EWF image'''
 
-	DEFAULT_EXAMINER_NAME = f"{getlogin().upper()}"
+	DEFAULT_EXAMINER_NAME = "Anonymous" if __user__ == "root" else f"{__user__.upper()}"
 	DEFAULT_NOTES = f"Acquired on host {CoreUtils.get_host()}"
 	DEFAULT_SEGMENT_SIZE = "/40*1GiB"
 

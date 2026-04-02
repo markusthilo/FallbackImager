@@ -49,6 +49,11 @@ class CoreUtils:
 	### static methods where no root privileges are required ###
 
 	@staticmethod
+	def cls() -> None:
+		"""Clear screen"""
+		run(["clear"])
+
+	@staticmethod
 	def get_host() -> str:
 		return f"{node()} ({system()} {release()} {machine()})"
 
@@ -366,9 +371,14 @@ class CoreUtils:
 			return	# -> None if no partition table found
 		return stdout
 
-	def get_hwclock(self) -> str:
+	def hwclock(self) -> str:
 		"""Use hwclock -rv to set hardware clock"""
 		stdout, stderr = self.run(["hwclock", "-rv"])
+		return stdout + stderr
+
+	def inxi(self) -> str:
+		"""Use inxi to get infos about host hardware"""
+		stdout, stderr = self.run(["inxi", "-MGmdLluoJnEBRA"])
 		return stdout + stderr
 
 	def chown(self, path: Path | str) -> None:
