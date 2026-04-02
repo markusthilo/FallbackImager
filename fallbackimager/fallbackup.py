@@ -38,9 +38,9 @@ if __name__ == "__main__":
 		except KeyboardInterrupt:
 			pass
 		coreutils.cls()
-		print("Enter actual date andtime including time zone, e.g. 2026-10-31 16:00 UTC+1/CET.")
-		print("The entry is stored in the info file without being checked for validity, you might add other infos.")
-		print("The moment you hit enter the hardware time is read and will also be stored in the info file.")
+		print("Enter actual date and time including time zone, e.g. 2026-10-31 16:00 UTC+1/CET.")
+		print("The entry is stored in the info file without being checked for validity You might add other briefinfos.")
+		print("The moment you hit Enter the hardware time is read and will also be stored in the info file.")
 		while True:
 			try:
 				real_date = input("> ").strip()
@@ -52,8 +52,17 @@ if __name__ == "__main__":
 			except KeyboardInterrupt:
 				continue
 		coreutils.cls()
-		inxi = coreutils.inxi()
-		print(colored(inxi, "cyan"))
+		print(colored(Figlet(font="chunky").renderText("/dev/"), "cyan"))
+		for line in coreutils.devtree(no_zram=True, no_loop=True, no_mounted=True):
+			print(colored(line, "cyan"))
+
+
+
+
+
+
+		#inxi = coreutils.inxi()
+		#print(colored(inxi, "cyan"))
 		break	### DEBUG ###
 	"""
 		blockdevs = DetectBlockDevs()

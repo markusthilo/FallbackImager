@@ -187,6 +187,44 @@ class CoreUtils:
 						yielded = True
 
 	@staticmethod
+	def get_not_mounted_rootdevs() -> Generator[Path, ...]:
+		"""Get root devices that are not mounted"""
+		mounted = tuple(CoreUtils.get_mounted())
+		for dev in CoreUtils.get_rootdevs():
+			if dev not in mounted:
+				yield dev
+
+	@staticmethod
+	def starts_with(dev: str, prefixes: list[Path | str, ...]) -> bool:
+		"""Return True if line starts with any of the prefixes"""
+		prefixes = tuple(f"{prefix}" for prefix in prefixes)
+		dev = f"{dev}"
+		for prefix in prefixes:
+			if dev.startswith(prefix):
+				return True
+		return False
+
+	@staticmethod
+	def devtree(no_zram: bool = False, no_loop: bool = False, no_mounted: bool = False) -> Generator[Path, ...]:
+		"""Get device tree"""
+		exclude = list()
+		if no_zram:
+			exclude.append("/dev/zram")
+		if no_loop:
+			exclude.append("/dev/loop")
+		if no_mounted:
+			exclude.extend(CoreUtils.get_mounted())
+		proc = PipedPopen(["lsblk", "-o", "PATH,NAME,SIZE,TYPE", "-T=NAME", "-n"])
+		for raw in proc.stdout:
+			if line := raw.strip():
+				if CoreUtils.starts_with(line, exclude):
+					continue
+				try:
+					yield line.split(" ", 1)[1].strip()
+				except IndexError:
+					yield line
+
+	@staticmethod
 	def is_mounted(dev: Path | str) -> bool:
 		"""Return True if device is mounted"""
 		return Path(dev) in tuple(CoreUtils.get_mounted_partitions())
