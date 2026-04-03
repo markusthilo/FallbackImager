@@ -1,22 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
-from hmac import new
 from pathlib import Path
 from termcolor import colored
 from pyfiglet import Figlet
 from time import sleep
-from getpass import getpass
 from __version__ import __version__
 from utils import CoreUtils, Size, DetectBlockDevs, Mount
-from utils.interfaces import BlckD
 from utils.config import Config
 from utils.settings import FBUSettings
 from utils.ewf import EWFImager
 
-if __name__ == "__main__":
-	#try:	catch all kinds of errors to shutdown system if script fails
-	while True:	### DEBUG ###
+while __name__ == "__main__":
+	try:	# catch all errors to restart or shutdown system if script fails
+	#while True:	### DEBUG ###
 		coreutils = CoreUtils()
 		config = Config()
 		settings = FBUSettings()
@@ -28,8 +25,7 @@ if __name__ == "__main__":
 		print()
 		print("Select keymap, use line to test, type 'keep' or '+' to keep current or hit Enter with empty field to show all available.")
 		print(f"Suggestions: {', '.join(config.fallbackup.suggested_keymaps)}")
-		#while True:	########## Keymap ##########
-		while False:	### DEBUG ###
+		while True:	########## Keymap ##########
 			if inp := input("> ").strip().lower():
 				if inp.lower() in ("keep", "+"):
 					break
@@ -46,8 +42,7 @@ if __name__ == "__main__":
 		print("Enter actual date and time including time zone, e.g. 2026-10-31 16:00 UTC+1/CET.")
 		print("The entry is stored in the info file without being checked for validity You might add other briefinfos.")
 		print("The moment you hit Enter the hardware time is read and will also be stored in the info file.")
-		#while True:	########## Date & Time ##########
-		while False:	### DEBUG ###
+		while True:	########## Date & Time ##########
 			try:
 				real_date = input("> ").strip()
 				hw_clock = coreutils.hwclock()
@@ -60,9 +55,7 @@ if __name__ == "__main__":
 		msg = colored(Figlet(font="chunky").renderText("/dev/"), "cyan")
 		msg += colored(coreutils.devtree(no_zram=True, no_loop=True, no_mounted=True), "cyan")
 		rootdevs = tuple(coreutils.get_not_mounted_rootdevs(no_zram=True, no_loop=True))
-		#while True:	########## Source ############
-		while False:	### DEBUG ###
-		#while False:	### DEBUG ###
+		while True:	########## Source ############
 			sources = list(rootdevs)
 			coreutils.cls()
 			print(msg)
@@ -77,8 +70,7 @@ if __name__ == "__main__":
 					continue
 			if sources:
 				break
-		#while True:	########## Details ##########
-		while False:	### DEBUG ###
+		while True:	########## Details ##########
 			coreutils.cls()
 			print(colored(Figlet(font="small").renderText("Details") +
 				"Examiner name, case number, evidence number, segment size, description", "yellow"))
@@ -143,10 +135,10 @@ if __name__ == "__main__":
 				print(f"    Notes:       {notes[source]}")
 			if input(f"Hit Enter to continue or type anything to restart settings dialog: ").strip():
 				break
-		#settings.examiner_name = examiner_name
-		#settings.segment_size = segment_size
-		#settings.verify = verify
-		#settings.save()
+		settings.examiner_name = examiner_name
+		settings.segment_size = segment_size
+		settings.verify = verify
+		settings.save()
 		coreutils.cls()	########## Target device ##########
 		print(colored(Figlet(font="rectangles").renderText("Target"), "yellow"))
 		while True:
@@ -174,41 +166,59 @@ if __name__ == "__main__":
 				continue
 			destination = mount.mnt
 			break
-
-		"""
-
-
-	imager = EWFImager(sources, destination,
-		case_number = args.case_number,
-		evidence_number = args.evidence_number,
-		description = args.description,
-		examiner_name = args.examiner_name,
-		notes = args.notes,
-		media_type = args.media_type,
-		media_flags = args.media_flags,
-		segment_size = args.segment_size,
-		add_options = add_options,
-		config = Config(args.config),
-		coreutils = coreutils
-	)
-	imager.start_log()
-	for line in imager.ewfacquire():
-		print(line)
-	if imager.sterr:
-		raise ChildProcessError(imager.sterr)
-	if args.verify:
-		for line in imager.ewfverify():
-			print(line)
-		if imager.sterr:
-			raise ChildProcessError(imager.sterr)
-	imager.infos.write()
-	imager.close_log()
-	imager.chown_target()
-	if mount:
-		print(colored(f"Finished writing to {args.destination}", "green"))
-		if input(f"Do you want to Unmount?  (yes/no): ").strip().lower() in ("y", "yes"):
-			mount.umount()
-    	"""
-		#inxi = coreutils.inxi()
-		#print(colored(inxi, "cyan"))
-		break	### DEBUG ###
+		coreutils.cls()	########## Acquisition ##########
+		errors = list()
+		for source in sources:
+			stderr = ""
+			imager = EWFImager([source], destination,
+				case_number = case_number,
+				evidence_number = evidence_number,
+				description = descriptions[source],
+				examiner_name = settings.examiner_name,
+				notes = notes[source],
+				segment_size = settings.segment_size,
+				config = config,
+				coreutils = coreutils
+			)
+			imager.start_log()
+			for line in imager.ewfacquire():
+				print(line)
+			if imager.stderr:
+				stderr += imager.stderr
+			if settings.verify:
+				for line in imager.ewfverify():
+					print(line)
+				if imager.stderr:
+					stderr += imager.stderr
+			imager.infos.write()
+			imager.close_log()
+			if stderr:
+				errors.append(source, stderr)
+		text_file = Path(config.fallbackup.info_text.replace("%C", case_number).replace("%e", examiner_name).replace("%E", evidence_number))
+		text = f"Case number: {case_number}\nEvidence number: {evidence_number}\nExaminer name: {settings.examiner_name}\n"
+		text += f"Acquisition date: {real_date}\nHardware clock: {hw_clock}\nDevice:\n\n"
+		text += coreutils.inxi()
+		if errors:
+			error_text = "\n\nErrors and warnings while acquiring:\n"
+			for dev, stderr in errors:
+				error_text += f"\n{dev}:\n{stderr}\n"
+			text += error_text
+		else:
+			error_text = ""
+		text_file.write_text(text)
+		json_file = Path(config.fallbackup.info_json.replace("%C", case_number).replace("%e", examiner_name).replace("%E", evidence_number))
+		inxi = coreutils.inxi(json_file)
+		coreutils.cls()	########## Fiished ##########
+		print(colored(Figlet(font="stop").renderText("Finished"), "yellow"))
+		if error_text:
+			print(colored(error_text, "red"))
+	except Exception as e:
+		print(colored(f"{type(e).__name__}: {e}", "red"))
+	print()
+	while True:
+		inp = input("Exit and shutdown or restart acquisition? (exit/restart): ").strip().lower()
+		if inp == "exit":
+			exit(0) ### DEBUG ###
+			#coreutils.shutdown()
+		elif inp == "restart":
+			continue

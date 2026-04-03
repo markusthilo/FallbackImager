@@ -94,6 +94,7 @@ class EWFImager:
 		self.source_size = Size(0)	# total size of all sources
 		self.infos = Json(self.directory / self._gen_path(self._config.ewfacquire.json_file))
 		self.infos["host"] = self._cu.get_host()
+		self.stderr = ""
 
 	def start_log(self) -> None:
 		'''Make destination directory and open new log file'''
@@ -112,11 +113,9 @@ class EWFImager:
 			self._logfh.close()
 
 	def _gen_path(self, raw: str) -> Path:
-		string = raw.replace("%C", self.case_number).replace("%D", self.description).replace("%e", self.examiner_name)
-		string = string.replace("%E", self.evidence_number).replace("%N", self.notes)
-		for char in " <>:'\"\\|!?=$*%()[]{}":
-			string = string.replace(char, '_')
-		return Path(''.join(char if ord(char) >= 32 else '_' for char in string))
+		string = raw.replace("%C", self.case_number).replace("%D", self.description)
+		string = string.replace("%e", self.examiner_name).replace("%E", self.evidence_number)
+		return Path(self._cu.pathable(string))
 
 	def _basic_options(self) -> list[str, ...]:
 		'''Generate base options'''

@@ -89,6 +89,13 @@ class CoreUtils:
 		return string[:len] if len else string
 
 	@staticmethod
+	def pathable(arg: str) -> Path:
+		"""Replace chars not suitable for paths by _"""
+		for char in " <>:'\"\\|!?=$*%()[]{}":
+			arg = arg.replace(char, '_')
+		return ''.join(char if ord(char) >= 32 else '_' for char in arg)
+
+	@staticmethod
 	def get_blockdevs(no_zram: bool = False, no_loop: bool = False) -> Generator[Path, ...]:
 		"""Use lsblk with JSON output to get block devices"""
 		return (
@@ -416,9 +423,12 @@ class CoreUtils:
 		stdout, stderr = self.run(["hwclock", "-rv"])
 		return stdout + stderr
 
-	def inxi(self) -> str:
+	def inxi(self, json: Path | str	| None = None) -> str:
 		"""Use inxi to get infos about host hardware"""
-		stdout, stderr = self.run(["inxi", "-MGmdLluoJnEBRA"])
+		cmd = ["inxi", "-MGmdLluoJnEBRA"]
+		if json:
+			cmd.extend(["--output", "json", "--otput-file", f"{json.resolve()}"])
+		stdout, stderr = self.run(cmd)
 		return stdout + stderr
 
 	def chown(self, path: Path | str) -> None:

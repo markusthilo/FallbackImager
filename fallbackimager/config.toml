@@ -44,7 +44,6 @@ use_chunk_data = false
 # %D = description
 # %e = examiner name 
 # %E = evidence number
-# %N = notes
 directory = "%C_BU/%E_%D"
 
 # EWF target file name without extension
@@ -98,11 +97,9 @@ default_notes = "Backuped with ewfacquire / FALLBACKUP (FallbackImager Project)"
 
 # file path for the machine info file (timestamps, hardware details etc.)
 # %C = case number
-# %D = description
 # %e = examiner name 
 # %E = evidence number
-# %N = notes
-text_file = "%C_BU/%E_%D_info.txt"
+info_text = "%C_BU/%E_info.txt"
 
 # file path to the machine info file in JSON format
-json_file = "%C_BU/%E_%D_info.json"
+info_json = "%C_BU/%E_info.json"
