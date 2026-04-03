@@ -16,6 +16,7 @@ class Size(int):
 		if isinstance(arg, Path):
 			return super().__new__(cls, arg.stat().st_size)
 		elif isinstance(arg, str):
+			arg = arg.strip()
 			for unit, value in (Size.UNITS["iec"] | Size.UNITS["metric"]).items():
 				if arg.lower().endswith(unit.lower()):
 					return super().__new__(cls, int(float(arg[:-len(unit)].strip()) * value))

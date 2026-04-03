@@ -134,7 +134,7 @@ if __name__ == "__main__":
 			print()
 			print(colored(blockdevs), "yellow")
 			while True:
-				destination = Path("/dev", input("Destination block device (e.g. sdc1), Enter to abort: /dev/"))
+				destination = Path("/dev", input("Destination block device (e.g. sdc1), Enter to abort: /dev/").strip())
 				if destination in blockdevs.get_new():
 					break
 				print(colored("Invalid destination device:", "red"), f"{destination}")

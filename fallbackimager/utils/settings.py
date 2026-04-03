@@ -60,7 +60,6 @@ class FBUSettings(Settings):
 
 	DEFAULT = {
 		"examiner_name": "Anonymous",
-		"default_notes": "Backuped with ewfacquire / FALLBACKUP (FallbackImager Project)",
 		"segment_size": EWFImager.DEFAULT_SEGMENT_SIZE,
 		"verify": False
 	}

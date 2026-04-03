@@ -16,7 +16,7 @@ class EWFImager:
 
 	DEFAULT_EXAMINER_NAME = "Anonymous" if __user__ == "root" else f"{__user__.upper()}"
 	DEFAULT_NOTES = f"Acquired on host {CoreUtils.get_host()}"
-	DEFAULT_SEGMENT_SIZE = "/40*1GiB"
+	DEFAULT_SEGMENT_SIZE = "/40:1GiB"
 
 	BLCKDEV_INFO = {
 		"Type": "type",
@@ -203,7 +203,7 @@ class EWFImager:
 		if isinstance(self._segment_size, int) or isinstance(self._segment_size, Size):
 			segment_size = Size(self._segment_size)
 		elif self._segment_size.startswith('/'):
-			quot, size_step = self._segment_size[1:].split('*', 1)
+			quot, size_step = self._segment_size[1:].split(':', 1)
 			segment_size = self.source_size / int(quot)
 			size_step = Size(size_step)
 			if segment_size < size_step:

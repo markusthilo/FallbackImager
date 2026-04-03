@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
+from hmac import new
 from pathlib import Path
 from termcolor import colored
 from pyfiglet import Figlet
@@ -18,6 +19,7 @@ if __name__ == "__main__":
 	while True:	### DEBUG ###
 		coreutils = CoreUtils()
 		config = Config()
+		settings = FBUSettings()
 		print(colored(Figlet(font="cyberlarge").renderText("FALLBACKUP"), "yellow"))
 		print(colored(f"Forenic Backup Software, Version {__version__}, GPL-3.0", "yellow"))
 		print(colored("This is part of the FallbackImager project: https://codeberg.org/markusthilo/FallbackImager", "yellow"))
@@ -26,7 +28,7 @@ if __name__ == "__main__":
 		print()
 		print("Select keymap, use line to test, type 'keep' or '+' to keep current or hit Enter with empty field to show all available.")
 		print(f"Suggestions: {', '.join(config.fallbackup.suggested_keymaps)}")
-		#while True:
+		#while True:	########## Keymap ##########
 		while False:	### DEBUG ###
 			if inp := input("> ").strip().lower():
 				if inp.lower() in ("keep", "+"):
@@ -44,7 +46,7 @@ if __name__ == "__main__":
 		print("Enter actual date and time including time zone, e.g. 2026-10-31 16:00 UTC+1/CET.")
 		print("The entry is stored in the info file without being checked for validity You might add other briefinfos.")
 		print("The moment you hit Enter the hardware time is read and will also be stored in the info file.")
-		#while True:
+		#while True:	########## Date & Time ##########
 		while False:	### DEBUG ###
 			try:
 				real_date = input("> ").strip()
@@ -58,7 +60,8 @@ if __name__ == "__main__":
 		msg = colored(Figlet(font="chunky").renderText("/dev/"), "cyan")
 		msg += colored(coreutils.devtree(no_zram=True, no_loop=True, no_mounted=True), "cyan")
 		rootdevs = tuple(coreutils.get_not_mounted_rootdevs(no_zram=True, no_loop=True))
-		while True:
+		#while True:	########## Source ############
+		while False:	### DEBUG ###
 		#while False:	### DEBUG ###
 			sources = list(rootdevs)
 			coreutils.cls()
@@ -74,20 +77,47 @@ if __name__ == "__main__":
 					continue
 			if sources:
 				break
-		settings = FBUSettings()
-		while True:
+		#while True:	########## Details ##########
+		while False:	### DEBUG ###
 			coreutils.cls()
-			examiner_name = settings.examiner_name
 			print(colored(Figlet(font="small").renderText("Details") +
 				"Examiner name, case number, evidence number, segment size, description", "yellow"))
 			if inp := input(f"\nExaminer name (leave empty for '{settings.examiner_name}'): ").strip():
-				settings.examiner_name = inp
+				examiner_name = inp
+			else:
+				examiner_name = settings.examiner_name
 			while True:
 				if case_number := input("Case number: ").strip():
 					break
 			while True:
 				if evidence_number := input("Evidence number: ").strip():
 					break
+			while True:
+				if segment_size := input(f"Segment size (leave empty for '{settings.segment_size}'): ").strip():
+					try:
+						if inp.startswith('/'):
+							quot, size_step = segment_size[1:].split(':', 1)
+							if Size(size_step) < Size("1MiB"):
+								raise ValueError("Size step must be at least 1MiB")
+							if int(quot) <= 0:
+								raise ValueError("Quotient must be greater than 0")
+							break
+						segment_size = Size(segment_size)
+						break
+					except:
+						print(colored(f"Invalid segment size: {segment_size}", "red"))
+						continue
+				else:
+					segment_size = settings.segment_size
+					break
+			default = "yes" if settings.verify else "no"
+			inp = input(f"Run ewfverify after acquisition? (yes/no, just hit Enter for {default}): ").strip().lower()
+			if inp in ("y", "yes"):
+				verify = True
+			elif inp in ("n", "no"):
+				verify = False
+			else:
+				verify = settings.verify
 			descriptions = dict()
 			notes = dict()
 			for source in sources:
@@ -96,79 +126,58 @@ if __name__ == "__main__":
 					if inp := input("    Description: ").strip():
 						descriptions[source] = inp
 						break
-				print(f"    Notes (leave empty for '{settings.default_notes}')")
+				print(f"    Notes (leave empty for '{config.fallbackup.default_notes}')")
 				if inp := input("  > ").strip():
 					notes[source] = inp
-			break
-
-
-
-		#inxi = coreutils.inxi()
-		#print(colored(inxi, "cyan"))
-		break	### DEBUG ###
-	"""
-		blockdevs = DetectBlockDevs()
-		print("Attach source drive or press Ctrl+C to abort")
-		try:
+				else:
+					notes[source] = config.fallbackup.default_notes
+			print(colored("Summary:", "yellow"))
+			print(f"Examiner name: {examiner_name}")
+			print(f"Case number: {case_number}")
+			print(f"Evidence number: {evidence_number}")
+			print(f"Segment size: {segment_size}")
+			print(f"Verify after acquisition: {'yes' if verify else 'no'}")
+			for source in sources:
+				print(colored(f"{source}", "cyan"))
+				print(f"    Description: {descriptions[source]}")
+				print(f"    Notes:       {notes[source]}")
+			if input(f"Hit Enter to continue or type anything to restart settings dialog: ").strip():
+				break
+		#settings.examiner_name = examiner_name
+		#settings.segment_size = segment_size
+		#settings.verify = verify
+		#settings.save()
+		coreutils.cls()	########## Target device ##########
+		print(colored(Figlet(font="rectangles").renderText("Target"), "yellow"))
+		while True:
+			blockdevs = DetectBlockDevs()
+			print("Attach drive to write EWF/E01\n")
 			while not any(blockdevs.get_new()):
 				sleep(1)
-			print()
-			print(blockdevs)
-			while True:
-				source = Path("/dev", input("Source block device (e.g. sdb): /dev/"))
-				if source in blockdevs.get_new():
-					break
-				print(colored("Invalid source device:", "red"), f"{source}")
-				print(colored("Try again or press Ctrl+C to abort", "red"))
-		except KeyboardInterrupt:
-			raise SystemExit("\rAborted by user, no source was given or selected\n")
-		sources = [source]
-		if blckd.is_alive():
-			blckd.stop()
-			print()
-			print(colored(warning, "red"))
-			print(colored("Write block daemon has been disabled, already attached will remain ro!", "red"))
-			print()
-	destination = None
-	mount = None
-	if args.destination:
-		destination = args.destination
-	else:
-		blockdevs = DetectBlockDevs()
-		print("Attach destination drive or press Ctrl+C to abort")
-		try:
-			while not any(blockdevs.get_new()):
-				sleep(1)
+			new_partitions = [dev for dev in blockdevs.get_new() if coreutils.is_partition(dev)]
+			if len(new_partitions) == 1:
+				destination = new_partitions[0]
+				break
 			print()
 			print(colored(blockdevs), "yellow")
 			while True:
-				destination = Path("/dev", input("Destination block device (e.g. sdc1), Enter to abort: /dev/"))
-				if destination in blockdevs.get_new():
+				if inp:= input("Destination block device (e.g. sdc1), leave empty to restart: /dev/").strip():
+					destination = Path("/dev", inp)
+					if not destination in new_partitions:
+						print(colored("Invalid destination device:", "red"), f"{destination}")
+						continue
 					break
-				print(colored("Invalid destination device:", "red"), f"{destination}")
-				print(colored("Try again or press Ctrl+C to abort", "red"))
-		except KeyboardInterrupt:
-			raise SystemExit("\rAborted by user, no target was given or selected\n")
-	if destination.is_block_device():
-		if mountpoints := coreutils.get_mountpoints_of(destination):
-			destination = mountpoints[0]
-			mount = None
-		else:
-			if coreutils.is_ro(destination):
-				if not args.force_rw_mount:
-					print()
-					print(colored(warning, "red"))
-					print(colored("Device", "red"), f"{destination}", colored("is currently read-only", "red"))
-					print()
-					if input(f"Do you want to continue and mount with read-write access? (yes/no): ").strip().lower() == "yes":
-						mount = Mount(destination, coreutils, rw="force")
-					else:
-						raise SystemExit("Operation cancelled by user.")
-			else:
+			try:
 				mount = Mount(destination, coreutils, rw=True)
+			except Exception as e:
+				print(colored(f"Error mounting target device: {e}", "red"))
+				continue
 			destination = mount.mnt
-	elif not destination.is_dir():
-		raise ValueError(f"Destination '{args.destination}' is neither a directory nor a block device")
+			break
+
+		"""
+
+
 	imager = EWFImager(sources, destination,
 		case_number = args.case_number,
 		evidence_number = args.evidence_number,
@@ -199,4 +208,7 @@ if __name__ == "__main__":
 		print(colored(f"Finished writing to {args.destination}", "green"))
 		if input(f"Do you want to Unmount?  (yes/no): ").strip().lower() in ("y", "yes"):
 			mount.umount()
-    """
+    	"""
+		#inxi = coreutils.inxi()
+		#print(colored(inxi, "cyan"))
+		break	### DEBUG ###

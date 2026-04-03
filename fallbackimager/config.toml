@@ -93,6 +93,9 @@ default_keymap = "de"
 # common keymaps to suggest
 suggested_keymaps = ["us", "us-intl", "uk", "de", "fr", "es", "it", "ru", "dk", "ara"]
 
+# proposed notes to store in the EWF/E01 file
+default_notes = "Backuped with ewfacquire / FALLBACKUP (FallbackImager Project)"
+
 # file path for the machine info file (timestamps, hardware details etc.)
 # %C = case number
 # %D = description
