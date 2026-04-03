@@ -10,6 +10,7 @@ from __version__ import __version__
 from utils import CoreUtils, Size, DetectBlockDevs, Mount
 from utils.interfaces import BlckD
 from utils.config import Config
+from utils.settings import FBUSettings
 from utils.ewf import EWFImager
 
 if __name__ == "__main__":
@@ -17,31 +18,34 @@ if __name__ == "__main__":
 	while True:	### DEBUG ###
 		coreutils = CoreUtils()
 		config = Config()
-		print(colored(Figlet(font="cyberlarge").renderText("fallbackup"), "yellow"))
+		print(colored(Figlet(font="cyberlarge").renderText("FALLBACKUP"), "yellow"))
 		print(colored(f"Forenic Backup Software, Version {__version__}, GPL-3.0", "yellow"))
 		print(colored("This is part of the FallbackImager project: https://codeberg.org/markusthilo/FallbackImager", "yellow"))
 		print()
-		print("Select keymap, use line to test, press Ctrl+C to abort and keep current, hit Enter with empty field to show all available.")
+		print(colored("Hint: Ctr+C will interrupt at any point and return here to start over.", "blue"))
+		print()
+		print("Select keymap, use line to test, type 'keep' or '+' to keep current or hit Enter with empty field to show all available.")
 		print(f"Suggestions: {', '.join(config.fallbackup.suggested_keymaps)}")
-		try:
-			#while True:
-			while False:	### DEBUG ###
-				if keymap := input("> ").strip().lower():
-					try:
-						coreutils.loadkeys(keymap)
-					except:
-						print(colored("Invalid keymap:", "red"), f"{keymap}")
-						continue
+		#while True:
+		while False:	### DEBUG ###
+			if inp := input("> ").strip().lower():
+				if inp.lower() in ("keep", "+"):
 					break
-				print(colored("Available keymaps:", "red"))
-				print(colored(", ".join(coreutils.get_keymaps()), "cyan"))
-		except KeyboardInterrupt:
-			pass
+				try:
+					coreutils.loadkeys(inp)
+				except:
+					print(colored("Invalid keymap:", "red"), f"{inp}")
+					continue
+				if not input(f"Hit Enter to accept or type anything followed by Enter to repeat: ").strip():
+					break
+			print(colored("Available keymaps:", "red"))
+			print(colored(", ".join(coreutils.get_keymaps()), "cyan"))
 		coreutils.cls()
 		print("Enter actual date and time including time zone, e.g. 2026-10-31 16:00 UTC+1/CET.")
 		print("The entry is stored in the info file without being checked for validity You might add other briefinfos.")
 		print("The moment you hit Enter the hardware time is read and will also be stored in the info file.")
-		while True:
+		#while True:
+		while False:	### DEBUG ###
 			try:
 				real_date = input("> ").strip()
 				hw_clock = coreutils.hwclock()
@@ -51,13 +55,51 @@ if __name__ == "__main__":
 					break
 			except KeyboardInterrupt:
 				continue
-		coreutils.cls()
-		print(colored(Figlet(font="chunky").renderText("/dev/"), "cyan"))
-		for line in coreutils.devtree(no_zram=True, no_loop=True, no_mounted=True):
-			print(colored(line, "cyan"))
-
-
-
+		msg = colored(Figlet(font="chunky").renderText("/dev/"), "cyan")
+		msg += colored(coreutils.devtree(no_zram=True, no_loop=True, no_mounted=True), "cyan")
+		rootdevs = tuple(coreutils.get_not_mounted_rootdevs(no_zram=True, no_loop=True))
+		while True:
+		#while False:	### DEBUG ###
+			sources = list(rootdevs)
+			coreutils.cls()
+			print(msg)
+			print("The following block device(s) will be backuped: /dev/...")
+			print(" ".join(src.name for src in sources))
+			if inp := input("\nHit Enter to continue or type a list to exclude (delimiter: space)\n> ").strip():
+				exclude = inp.split(" ")
+				sources = [dev for dev in sources if dev.name not in exclude]
+				print("The following block device(s) will still be backuped: /dev/...")
+				print(" ".join(src.name for src in sources))
+				if input(f"\nHit Enter to continue or type anything followed by Enter to repeat: ").strip():
+					continue
+			if sources:
+				break
+		settings = FBUSettings()
+		while True:
+			coreutils.cls()
+			examiner_name = settings.examiner_name
+			print(colored(Figlet(font="small").renderText("Details") +
+				"Examiner name, case number, evidence number, segment size, description", "yellow"))
+			if inp := input(f"\nExaminer name (leave empty for '{settings.examiner_name}'): ").strip():
+				settings.examiner_name = inp
+			while True:
+				if case_number := input("Case number: ").strip():
+					break
+			while True:
+				if evidence_number := input("Evidence number: ").strip():
+					break
+			descriptions = dict()
+			notes = dict()
+			for source in sources:
+				print(colored(f"\n{source}", "cyan"))
+				while True:
+					if inp := input("    Description: ").strip():
+						descriptions[source] = inp
+						break
+				print(f"    Notes (leave empty for '{settings.default_notes}')")
+				if inp := input("  > ").strip():
+					notes[source] = inp
+			break
 
 
 

@@ -22,6 +22,10 @@ class Settings:
 
 	def __init__(self):
 		self.path = Path.home() / ".config/fallbackimager/settings.toml"
+		self.load()
+
+	def load(self) -> None:
+		"""Load settings from file"""
 		try:
 			settings = loads(self.path.read_text())
 		except:
@@ -48,3 +52,19 @@ class Settings:
 		for key in self.DEFAULT:
 			string += f"{key}: {self.__dict__[key]}\n"
 		return string
+
+class FBUSettings(Settings):
+	"""Settings for FALLBACKUP"""
+
+	HEAD = "# Settings for FALLBACKUP\n\n"
+
+	DEFAULT = {
+		"examiner_name": "Anonymous",
+		"default_notes": "Backuped with ewfacquire / FALLBACKUP (FallbackImager Project)",
+		"segment_size": EWFImager.DEFAULT_SEGMENT_SIZE,
+		"verify": False
+	}
+
+	def __init__(self):
+		self.path = Path.home() / "fallbackup_settings.toml"
+		self.load()

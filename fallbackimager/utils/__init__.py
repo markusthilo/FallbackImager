@@ -187,10 +187,10 @@ class CoreUtils:
 						yielded = True
 
 	@staticmethod
-	def get_not_mounted_rootdevs() -> Generator[Path, ...]:
+	def get_not_mounted_rootdevs(no_zram: bool = False, no_loop: bool = False) -> Generator[Path, ...]:
 		"""Get root devices that are not mounted"""
 		mounted = tuple(CoreUtils.get_mounted())
-		for dev in CoreUtils.get_rootdevs():
+		for dev in CoreUtils.get_rootdevs(no_zram, no_loop):
 			if dev not in mounted:
 				yield dev
 
@@ -214,15 +214,17 @@ class CoreUtils:
 			exclude.append("/dev/loop")
 		if no_mounted:
 			exclude.extend(CoreUtils.get_mounted())
+		string = ""
 		proc = PipedPopen(["lsblk", "-o", "PATH,NAME,SIZE,TYPE", "-T=NAME", "-n"])
 		for raw in proc.stdout:
 			if line := raw.strip():
 				if CoreUtils.starts_with(line, exclude):
 					continue
 				try:
-					yield line.split(" ", 1)[1].strip()
+					string += line.split(" ", 1)[1].strip() + "\n"
 				except IndexError:
-					yield line
+					string += line + "\n"
+		return string
 
 	@staticmethod
 	def is_mounted(dev: Path | str) -> bool:
