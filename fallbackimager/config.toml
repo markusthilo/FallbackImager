@@ -97,7 +97,7 @@ default_notes = "Backuped with ewfacquire / FALLBACKUP (FallbackImager Project)"
 
 # file path for the machine info file (timestamps, hardware details etc.)
 # %C = case number
-# %e = examiner name 
+# %e = examiner name
 # %E = evidence number
 info_text = "%C_BU/%E_info.txt"
 

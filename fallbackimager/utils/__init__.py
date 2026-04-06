@@ -257,6 +257,20 @@ class CoreUtils:
 			return
 
 	@staticmethod
+	def get_short_infos(dev: Path | str) -> str | None:
+		"""Return shrt one line infos about given device"""
+		msg = ["lsblk", "-d", "-n", "-o"]
+		if CoreUtils.is_partition(dev):
+			msg.append("PATH,TYPE,SIZE,LABEL,FSTYPE")
+		else:
+			msg.append("PATH,TYPE,SIZE,VENDOR,MODEL")
+		msg.append(f"{dev}")
+		try:
+			return run(msg, capture_output=True, text=True).stdout.strip()
+		except:
+			return
+
+	@staticmethod
 	def dev_type(dev: Path | str) -> str | None:
 		"""Use lsblk with JSON output to get type"""
 		try:
@@ -423,11 +437,11 @@ class CoreUtils:
 		stdout, stderr = self.run(["hwclock", "-rv"])
 		return stdout + stderr
 
-	def inxi(self, json: Path | str	| None = None) -> str:
+	def inxi(self, json: bool = False) -> str:
 		"""Use inxi to get infos about host hardware"""
 		cmd = ["inxi", "-MGmdLluoJnEBRA"]
 		if json:
-			cmd.extend(["--output", "json", "--otput-file", f"{json.resolve()}"])
+			cmd.extend(["--output", "json", "--output-file", "print"])
 		stdout, stderr = self.run(cmd)
 		return stdout + stderr
 

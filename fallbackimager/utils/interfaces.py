@@ -101,9 +101,12 @@ class Disk:
 		elif fs == 'exfat':
 			max_len = 15
 			valid_chars = self.FAT_LABEL_CHARS
-		else:
+		elif fs == 'fat32':
 			max_len = 11
 			valid_chars = self.FAT_LABEL_CHARS
+		else:
+			max_len = 16
+			valid_chars = self.NTFS_LABEL_CHARS
 		if len(label) > max_len:
 			return max_len
 		for char in label:
@@ -282,10 +285,17 @@ class Installer:
 ExecStart=
 ExecStart=-/sbin/agetty -o '-p -- \\u' --noclear --autologin root %I $TERM
 """, getty_dir / "autologin.conf")
-		self._f.write("/usr/bin/python /opt/fallbackimager/fallbackup.py\n", self.root_mnt / "root" / ".bash_profile")
+		self._f.write("""#!/usr/bin/bash
+
+# This is the FALLBACKBOOT/FALLBACKUP startup script
+
+/opt/fallbackimager.bin/blockdevsro	# set not mounted block devices to read only
+while true; do	# run fallbackup.py in endless loop
+	/usr/bin/python /opt/fallbackimager/fallbackup.py
+""", self.root_mnt / "root" / ".bash_profile")
 
 	def cp_fallbackimager(self) -> None:
-		"""Copy fallbackimager to opt/fallbackimager"""
+		"""Copy fallbackimager to /opt/fallbackimager/ in installation"""
 		self._cu.cp(Path(__file__).parent.parent, self.root_mnt / "opt" / "fallbackimager")
 
 	def __del__(self) -> None:
