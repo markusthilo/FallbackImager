@@ -187,11 +187,20 @@ class Disk:
 class Installer:
 	"""Interface to Arch Install Scripts"""
 
-	PACSTRAP_PACKAGES = [
-		"base", "linux", "linux-firmware", "intel-ucode", "amd-ucode",
-		"e2fsprogs", "ntfs-3g", "exfat-utils", "dosfstools",
-		"libewf", "python", "python-pyfiglet", "python-termcolor"
-	]
+	DEBOOTSRAP_INCLUDE = (
+		"linux-image-amd64",
+		"grub-efi-amd64-signed",
+		"shim-signed",
+		"systemd-sysv",
+		"python3",
+		"python3-termcolor",
+		"python3-pyfiglet",
+		"ewf-tools",
+		"e2fsprogs",
+		"ntfs-3g",
+		"exfatprogs",
+		"dosfstools"
+	)
 
 	def __init__(self,
 		name: str = "FALLBACK",
@@ -223,7 +232,7 @@ class Installer:
 		self.data_partition = None
 		self.efi_mnt = None
 		self.root_mnt = None
-		self.cert_dir = None
+		self.src_root = None
 
 	def init_disk(self) -> tuple[Path, Path, Path]:
 		"""Initialize device to use as bootable disk"""
@@ -256,13 +265,22 @@ class Installer:
 		self.efi_mnt = self._cu.mount(self.efi_partition, mnt=self.root_mnt / "boot", ro=False)
 		return self.efi_mnt,self.root_mnt
 
-	def pacstrap(self, root: Path | str = None) -> Generator[str, ...]:
-		"""Run pacstrap for base and base-devel into the chroot"""
-		root = Path(root) if root else self.root_mnt
-		proc = self._cu.popen(["pacstrap", "-K", f"{root}", *self.PACSTRAP_PACKAGES], merge_stderr=True)
+	def debootstrap(self,
+		root_dir: Path | str = None,
+		release: str = "stable",
+		url: str = "http://deb.debian.org/debian"
+	) -> Generator[str, ...]:
+		"""Run debootstrap"""
+		self.src_root = Path(root_dir) if root_dir else self.root_mnt
+		proc = self._cu.popen(["debootstrap",
+			"--arch", "amd64",
+			f"--include={','.join(self.DEBOOTSRAP_INCLUDE)}",
+			release,
+			f"{self.src_root}",
+			url
+		], merge_stderr=True)
 		for line in proc.stdout:
 			yield(line.strip())
-		self._cu.run(["gpgconf", "--kill", "all"])
 
 	def gen_fstab(self) -> None:
 		"""Generate fstab file"""
@@ -272,64 +290,33 @@ class Installer:
 		self._f.write(stdout, self.root_mnt / "etc" / "fstab")
 		return stdout
 
-	def gen_mok(self, cert_dir: Path | str) -> None:
-		"""Generate MOK key and certificate"""
-		self.cert_dir = Path(out_dir)
-		self.cert_dir.mkdir(parents=True, exist_ok=True)
-		stdout, stderr = self._cu.run(["openssl",
-			"req",
-			"-new",
-			"-x509",
-			"-newkey", "rsa:2048",
-			"-nodes",
-			"-keyout", f"{self.cert_dir / 'MOK.key'}",
-			"-out", f"{self.cert_dir / 'MOK.crt'}",
-			"-days", "3650",
-			"-subj", "/CN=Fallback Boot Key/"
-		])
-		if stderr:
-			raise ChildProcessError(stderr)
-		stdout, stderr = self._cu.run(["openssl",
-			"x509",
-			"-in", "MOK.crt",
-			"-out", f"{self.cert_dir / 'MOK.cer'}",
-			"-outform", "DER"
-		])
-		if stderr:
-			raise ChildProcessError(stderr)
-
-	def gen_boot(self, cert_dir: Path | str = None) -> None:
+	def gen_boot(self, src_root: Path | str = None) -> None:
 		"""Install bootloader"""
-		stdout, stderr = self._cu.run(["bootctl", f"--esp-path={self.efi_mnt}", "install"])
-		if stderr:
-			raise ChildProcessError(stderr)
-		self._f.write("default fallbackboot.conf\ntimeout 2\nconsole-mode max\neditor no\n", self.efi_mnt / "loader" / "loader.conf")
+		if src_root:
+			self.src_root = Path(src_root)
+		self._cu.cp(
+			self.src_root / "usr" / "lib" / "shim" / "shimx64.efi.signed",
+			self.efi_mnt / "EFI" / "BOOT" / "BOOTX64.EFI"
+		)
+		self._cu.cp(
+			self.src_root / "usr" / "lib" / "grub" / "x86_64-efi-signed" / "grubx64.efi.signed",
+			self.efi_mnt / "EFI" / "BOOT" / "grubx64.efi"
+		)
+		self._cu.cp(
+			self.src_root / "usr" / "lib" / "shim" / "mmx64.efi",
+			self.efi_mnt / "EFI" / "BOOT" / "mmx64.efi"
+		)
 		root_uuid = self._cu.get_uuid(self.root_partition)
-		self._f.write(f"title FallbackBoot\nlinux /vmlinuz-linux\ninitrd /initramfs-linux.img\noptions root=UUID={root_uuid} rw\n",
-			self.efi_mnt / "loader" / "entries" / "fallbackboot.conf")
-		if not cert_dir or not self.cert_dir:
-			return
-		if cert_dir:
-			self.cert_dir = Path(cert_dir)
-		self._cu.cp("/usr/share/shim-signed/shimx64.efi", self.efi_mnt / "EFI" / "BOOT" / "BOOTX64.EFI")
-		self._cu.cp("/usr/share/shim-signed/mmx64.efi", self.efi_mnt / "EFI" / "BOOT" / "mmx64.efi")
-		self._cu.cp(self.efi_mnt / "EFI" / "systemd" / "systemd-bootx64.efi", self.efi_mnt / "EFI" / "BOOT" / "grubx64.efi")
-		stdout, stderr = self._cu.run(["sbsign",
-			"--key", f"{self.cert_dir / 'MOK.key'}",
-			"--cert", f"{self.cert_dir / 'MOK.crt'}",
-			"--output", f"{self.efi_mnt / 'EFI' / 'BOOT' / 'grubx64.efi'}",
-			f"{self.efi_mnt / 'EFI' / 'BOOT' / 'grubx64.efi'}"
-		])
-		if stderr:
-			raise ChildProcessError(stderr)
-		stdout, stderr = self._cu.run(["sbsign",
-			"--key", f"{self.cert_dir / 'MOK.key'}",
-			"--cert", f"{self.cert_dir / 'MOK.crt'}",
-			"--output", f"{self.efi_mnt / 'vmlinuz-linux'}",
-			f"{self.efi_mnt / 'vmlinuz-linux'}"
-		])
-		if stderr:
-			raise ChildProcessError(stderr)
+		grub_cfg = "set default=0\nset timeout=2\n\n"
+		grub_cfg += f'menuentry "{self.name}"' + "{"
+		grub_cfg += f"""
+	search --no-floppy --fs-uuid --set=root {root_uuid}
+	linux /vmlinuz root=UUID={root_uuid} rw quiet
+    initrd /initrd.img
+""" + "}\n"
+		self._f.write(grub_cfg, self.efi_mnt / "grub" / "grub.cfg")
+		self._cu.cp(self.src_root / "vmlinuz", self.efi_mnt)
+		self._cu.cp(self.src_root / "initrd.img", self.efi_mnt)
 
 	def gen_autostart(self) -> None:
 		"""Generate autologin and autostart services"""
@@ -346,7 +333,7 @@ ExecStart=-/sbin/agetty -o '-p -- \\u' --noclear --autologin root %I $TERM
 
 /opt/fallbackimager.bin/blockdevsro	# set not mounted block devices to read only
 while true; do	# run fallbackup.py in endless loop
-	/usr/bin/python /opt/fallbackimager/fallbackup.py
+	/usr/bin/python3 /opt/fallbackimager/fallbackup.py
 """, self.root_mnt / "root" / ".bash_profile")
 
 	def cp_fallbackimager(self) -> None:
