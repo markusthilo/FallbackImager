@@ -208,17 +208,10 @@ class Installer:
 		self.name = name
 		if disk and loop_image:
 			raise ValueError("disk and loop_image cannot be used together")
-		if loop_image:
-			self.disk = None
-			self.loop_image = Path(loop_image) if loop_image else Path(__file__).parent.parent.joinpath(f"{self.name.lower()}.img").resolve()
-			self.loop_size = loop_size if isinstance(loop_size, Size) else Size(loop_size)
-		else:
-			if not disk:
-				raise ValueError("disk or loop_image is required")
-			self.disk = Path(disk)
-			self.loop_image = None
-			self.loop_size = None
-		self.efi_size = efi_size
+		self.disk = disk
+		self.loop_image = loop_image
+		self.loop_size = loop_size if isinstance(loop_size, Size) else Size(loop_size)
+		self.efi_size = efi_size if isinstance(efi_size, Size) else Size(efi_size)
 		self.root_mnt = root
 		self.root_size = root_size.string(precision=0) if isinstance(root_size, Size) else f"{root_size}"
 		self.data_name = data_name
@@ -230,9 +223,20 @@ class Installer:
 		self.data_partition = None
 		self.efi_mnt = None
 		self.root_mnt = None
+		self.cert_dir = None
 
 	def init_disk(self) -> tuple[Path, Path, Path]:
 		"""Initialize device to use as bootable disk"""
+		if self.loop_image:
+			self.disk = None
+			self.loop_image = Path(self.loop_image) if self.loop_image else Path(__file__).parent.parent.joinpath(f"{self.name.lower()}.img").resolve()
+			self.loop_size = self.loop_size if isinstance(self.loop_size, Size) else Size(self.loop_size)
+		else:
+			if not self.disk:
+				raise ValueError("disk or loop_image is required")
+			self.disk = Path(self.disk)
+			self.loop_image = None
+			self.loop_size = None
 		if self.loop_image:
 			with open(self.loop_image, "wb") as f:
 				f.truncate(self.loop_size)
@@ -252,9 +256,10 @@ class Installer:
 		self.efi_mnt = self._cu.mount(self.efi_partition, mnt=self.root_mnt / "boot", ro=False)
 		return self.efi_mnt,self.root_mnt
 
-	def pacstrap(self) -> str:
+	def pacstrap(self, root: Path | str = None) -> Generator[str, ...]:
 		"""Run pacstrap for base and base-devel into the chroot"""
-		proc = self._cu.popen(["pacstrap", "-K", self.root_mnt, *self.PACSTRAP_PACKAGES], merge_stderr=True)
+		root = Path(root) if root else self.root_mnt
+		proc = self._cu.popen(["pacstrap", "-K", f"{root}", *self.PACSTRAP_PACKAGES], merge_stderr=True)
 		for line in proc.stdout:
 			yield(line.strip())
 		self._cu.run(["gpgconf", "--kill", "all"])
@@ -267,17 +272,67 @@ class Installer:
 		self._f.write(stdout, self.root_mnt / "etc" / "fstab")
 		return stdout
 
-	def gen_boot(self) -> None:
+	def gen_mok(self, cert_dir: Path | str) -> None:
+		"""Generate MOK key and certificate"""
+		self.cert_dir = Path(out_dir)
+		self.cert_dir.mkdir(parents=True, exist_ok=True)
+		stdout, stderr = self._cu.run(["openssl",
+			"req",
+			"-new",
+			"-x509",
+			"-newkey", "rsa:2048",
+			"-nodes",
+			"-keyout", f"{self.cert_dir / 'MOK.key'}",
+			"-out", f"{self.cert_dir / 'MOK.crt'}",
+			"-days", "3650",
+			"-subj", "/CN=Fallback Boot Key/"
+		])
+		if stderr:
+			raise ChildProcessError(stderr)
+		stdout, stderr = self._cu.run(["openssl",
+			"x509",
+			"-in", "MOK.crt",
+			"-out", f"{self.cert_dir / 'MOK.cer'}",
+			"-outform", "DER"
+		])
+		if stderr:
+			raise ChildProcessError(stderr)
+
+	def gen_boot(self, cert_dir: Path | str = None) -> None:
 		"""Install bootloader"""
 		stdout, stderr = self._cu.run(["bootctl", f"--esp-path={self.efi_mnt}", "install"])
+		if stderr:
+			raise ChildProcessError(stderr)
 		self._f.write("default fallbackboot.conf\ntimeout 2\nconsole-mode max\neditor no\n", self.efi_mnt / "loader" / "loader.conf")
 		root_uuid = self._cu.get_uuid(self.root_partition)
 		self._f.write(f"title FallbackBoot\nlinux /vmlinuz-linux\ninitrd /initramfs-linux.img\noptions root=UUID={root_uuid} rw\n",
 			self.efi_mnt / "loader" / "entries" / "fallbackboot.conf")
-		return stdout + stderr
+		if not cert_dir or not self.cert_dir:
+			return
+		if cert_dir:
+			self.cert_dir = Path(cert_dir)
+		self._cu.cp("/usr/share/shim-signed/shimx64.efi", self.efi_mnt / "EFI" / "BOOT" / "BOOTX64.EFI")
+		self._cu.cp("/usr/share/shim-signed/mmx64.efi", self.efi_mnt / "EFI" / "BOOT" / "mmx64.efi")
+		self._cu.cp(self.efi_mnt / "EFI" / "systemd" / "systemd-bootx64.efi", self.efi_mnt / "EFI" / "BOOT" / "grubx64.efi")
+		stdout, stderr = self._cu.run(["sbsign",
+			"--key", f"{self.cert_dir / 'MOK.key'}",
+			"--cert", f"{self.cert_dir / 'MOK.crt'}",
+			"--output", f"{self.efi_mnt / 'EFI' / 'BOOT' / 'grubx64.efi'}",
+			f"{self.efi_mnt / 'EFI' / 'BOOT' / 'grubx64.efi'}"
+		])
+		if stderr:
+			raise ChildProcessError(stderr)
+		stdout, stderr = self._cu.run(["sbsign",
+			"--key", f"{self.cert_dir / 'MOK.key'}",
+			"--cert", f"{self.cert_dir / 'MOK.crt'}",
+			"--output", f"{self.efi_mnt / 'vmlinuz-linux'}",
+			f"{self.efi_mnt / 'vmlinuz-linux'}"
+		])
+		if stderr:
+			raise ChildProcessError(stderr)
 
-	def gen_autologin(self) -> None:
-		"""Generate autologin service"""
+	def gen_autostart(self) -> None:
+		"""Generate autologin and autostart services"""
 		self._f.write("LANG=en_US.UTF-8\n", self.root_mnt / "etc" / "locale.conf")
 		getty_dir = self.root_mnt / "etc" / "systemd" / "system" / "getty@tty1.service.d"
 		self._cu.mkdir(getty_dir)
@@ -297,6 +352,10 @@ while true; do	# run fallbackup.py in endless loop
 	def cp_fallbackimager(self) -> None:
 		"""Copy fallbackimager to /opt/fallbackimager/ in installation"""
 		self._cu.cp(Path(__file__).parent.parent, self.root_mnt / "opt" / "fallbackimager")
+
+	def cp_root(self, src_root: Path | str) -> None:
+		"""Copy root files to /root/ in installation"""
+		self._cu.cp(src_root, self.root_mnt)
 
 	def __del__(self) -> None:
 		"""Umount partitions and detach loop image"""

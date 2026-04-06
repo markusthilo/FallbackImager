@@ -406,7 +406,8 @@ class CoreUtils:
 
 	def cp(self, src: Path | str, dst: Path | str) -> str:
 		"""Copy file or directory"""
-		stdout, stderr = self.run(["cp", "-rva", f"{src}", f"{dst}"])
+		options = "-rva" if Path(src).is_dir() else "-av"
+		stdout, stderr = self.run(["cp", options, f"{src}", f"{dst}"])
 		if stderr:
 			raise ChildProcessError(stderr)
 		return stdout

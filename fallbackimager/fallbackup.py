@@ -33,8 +33,7 @@ while __name__ == "__main__":
 				print(f"Current	keymap: {selected}, hit enter to keep.")
 			except:
 				selected = None
-			while False:	########## DEBUG ##########
-			#while True:	########## Keymap ##########
+			while True:	########## Keymap ##########
 				if inp := input("> ").strip().lower():
 					try:
 						coreutils.loadkeys(inp)
