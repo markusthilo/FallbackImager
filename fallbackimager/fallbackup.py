@@ -147,24 +147,34 @@ while __name__ == "__main__":
 			coreutils.cls()	########## Target device ##########
 			print(colored(Figlet(font="rectangles").renderText("Target"), "yellow"))
 			while True:
-				blockdevs = DetectBlockDevs()
-				print("Attach drive to write EWF/E01\n")
-				while not any(blockdevs.get_new()):
-					sleep(1)
-				new_partitions = [dev for dev in blockdevs.get_new() if coreutils.is_partition(dev)]
-				if len(new_partitions) == 1:
-					dst_partition = new_partitions[0]
-				else:
-					print()
-					for part in new_partitions:
-						print(colored(coreutils.get_short_infos(part), "cyan"))
-					print()
-					while True:
-						if inp:= input("Target device/partition (e.g. sdc1), leave empty to restart: /dev/").strip():
-							dst_partition = Path("/dev", inp)
-							if dst_partition in new_partitions:
-								break
-							print(colored("Invalid target device:", "red"), f"{dst_partition}")
+				if coreutils.is_mounted("/mnt"):
+					print("Do you want to use the data partition on the boot drive? (yes/no)")
+					inp = input("yes/no: ").strip().lower():
+					if inp in ("y", "yes"):
+						dst_partition = Path("/mnt")
+					elif inp in ("n", "no"):
+						dst_partition = None
+					else:
+						continue
+				if not dst_partition:
+					blockdevs = DetectBlockDevs()
+					print("Attach drive to write EWF/E01\n")
+					while not any(blockdevs.get_new()):
+						sleep(1)
+					new_partitions = [dev for dev in blockdevs.get_new() if coreutils.is_partition(dev)]
+					if len(new_partitions) == 1:
+						dst_partition = new_partitions[0]
+					else:
+						print()
+						for part in new_partitions:
+							print(colored(coreutils.get_short_infos(part), "cyan"))
+						print()
+						while True:
+							if inp:= input("Target device/partition (e.g. sdc1), leave empty to restart: /dev/").strip():
+								dst_partition = Path("/dev", inp)
+								if dst_partition in new_partitions:
+									break
+								print(colored("Invalid target device:", "red"), f"{dst_partition}")
 				try:
 					mount = Mount(dst_partition, coreutils, rw=True)
 				except Exception as e:

@@ -301,12 +301,21 @@ class CoreUtils:
 	@staticmethod
 	def get_mountpoints_of(dev: Path | str) -> list[Path, ...]:
 		"""Get mointpoints of given device"""
-		return (
-			Path(mountpoint)
-			for mountpoint in run(["lsblk", "-n", "-o", "MOUNTPOINTS", f"{dev}"],
-				capture_output=True, text=True).stdout.strip().split("\n")
-			if mountpoint
-		)
+		for mountpoint in run(["lsblk", "-n", "-o", "MOUNTPOINTS", f"{dev}"],
+			capture_output=True, text=True).stdout.strip().split("\n"):
+			if mountpoint:
+				yield Path(mountpoint)
+
+	@staticmethod
+	def get_device_of(mnt: Path | str) -> Path | None:
+		"""Get device of given mountpoint"""
+		mnt = f"{mnt}"
+		if mnt != "/":
+			mnt = mnt.rstrip("/")
+		for dev in loads(run(["lsblk", "--json", "-o", "PATH,MOUNTPOINTS"],
+				capture_output=True, text=True).stdout)["blockdevices"]:
+			if mnt in dev["mountpoints"]:
+				return Path(dev["path"])
 
 	@staticmethod
 	def get_fs(dev: Path | str) -> str | None:
@@ -585,7 +594,14 @@ class Mount:
 	def __init__(self, dev: Path | str, coreutils: CoreUtils = CoreUtils(), rw: bool | str = True):
 		self._cu = coreutils
 		if self._cu.is_mounted(dev):
-			raise OSError(f"Device {dev} is already mounted")
+			if mnt := next(self._cu.get_mountpoints_of(dev)):
+				if rw and self._cu.is_ro(mnt):
+					raise OSError(f"Device {dev} is mounted read only on {mnt}")
+				self.mnt = mnt
+				self.dev = Path(dev)
+				self.rootdev = self._cu.get_rootdev_of(self.dev)
+				return
+			raise OSError(f"Unable to mount {dev}")
 		if self._cu.is_partition(dev):
 			self.dev = Path(dev)
 		else:

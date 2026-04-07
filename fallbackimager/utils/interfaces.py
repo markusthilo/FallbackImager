@@ -84,6 +84,13 @@ class FWrite:
 class Disk:
 	"""Interface for block devices"""
 
+		ARCH_REQUIREMENTS = (
+		"e2fsprogs",
+		"ntfs-3g",
+		"exfatprogs",
+		"dosfstools"
+	)
+
 	SLEEP_TIME = .1
 	RETRIES = 20
 	NTFS_LABEL_CHARS = r'abcdefghijklmnopqrstuvwxyz0123456789!§$%&()@-_#=[]{}€'
@@ -186,6 +193,12 @@ class Disk:
 
 class Installer:
 	"""Interface to Arch Install Scripts"""
+
+	ARCH_REQUIREMENTS = (
+		"arch-install-scripts",
+		"debootstrap",
+		"virtualbox"
+	)
 
 	DEBOOTSRAP_INCLUDE = (
 		"linux-image-amd64",
@@ -343,6 +356,14 @@ while true; do	# run fallbackup.py in endless loop
 	def cp_root(self, src_root: Path | str) -> None:
 		"""Copy root files to /root/ in installation"""
 		self._cu.cp(src_root, self.root_mnt)
+
+	def gen_vdi(self, raw: Path | str | None = None, vdi: Path | str | None = None) -> None:
+		"""Generate vdi image from raw image"""
+		if not raw:
+			raw = self.loop_image
+		if not vdi:
+			vdi = self.loop_image.with_suffix(".vdi")
+		self._cu.run(["vboxmanage", "convertfromraw", raw, vdi])
 
 	def __del__(self) -> None:
 		"""Umount partitions and detach loop image"""
