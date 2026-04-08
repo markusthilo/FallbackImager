@@ -288,12 +288,21 @@ class Installer:
 		return self.efi_mnt,self.root_mnt
 
 	def debootstrap(self,
-		src_root: Path | str = None,
+		target: Path | str = None,
 		release: str = "stable",
 		url: str = "http://deb.debian.org/debian"
 	) -> Generator[str, None, None]:
-		"""Run debootstrap"""
-		self.src_root = Path(src_root) if src_root else self.root_mnt
+		"""
+		Run debootstrap
+		target = None means use root_mnt
+		target = 'fallbackimager' use FallbackImager/debian-base
+		"""
+		if target == 'fallbackimager':
+			self.src_root = Path(__file__).parent.parent.parent.joinpath("debian-base")
+		elif target is None:
+			self.src_root = self.root_mnt
+		else:
+			self.src_root = Path(target).resolve()
 		proc = self._cu.popen(["debootstrap",
 			"--arch", "amd64",
 			f"--include={','.join(self.DEBOOTSRAP_INCLUDE)}",
@@ -309,6 +318,8 @@ class Installer:
 		"""Copy files from src_root to root directory (/) in installation"""
 		if src_root:
 			self.src_root = Path(src_root).resolve()
+		else:
+			self.src_root = Path(__file__).parent.parent.parent.joinpath("debian-base")
 		if root_mnt:
 			self.root_mnt = Path(root_mnt).resolve()
 		if not self.src_root.is_dir():
@@ -369,12 +380,12 @@ menuentry "{self.name}" {{
 		self._f.write(self.name, self.root_mnt / "etc" / "hostname")
 		self._f.write("""# FALLBACKUP service
 [Unit]
-Description=Portable Interactive Script
+Description=Run FALLBACKUP script
 # Ensure it starts after the console is ready
 After=getty.target
 
 [Service]
-# This is the magic part: it runs as root and takes over TTY1
+# Run as root and take over TTY1
 Type=simple
 ExecStart=/usr/bin/bash /opt/fallbackimager/fallbackup.sh
 User=root
