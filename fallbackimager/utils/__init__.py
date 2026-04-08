@@ -415,8 +415,29 @@ class CoreUtils:
 
 	def cp(self, src: Path | str, dst: Path | str) -> str:
 		"""Copy file or directory"""
-		options = "-rva" if Path(src).is_dir() else "-av"
+		options = "-rv" if Path(src).is_dir() else "-v"
 		stdout, stderr = self.run(["cp", options, f"{src}", f"{dst}"])
+		if stderr:
+			raise ChildProcessError(stderr)
+		return stdout
+
+	def cp_into(self, src: Path | str, dst: Path | str) -> str:
+		"""Copy file or directory"""
+		src_path = Path(src)
+		if src_path.is_dir():
+			options = "-rv"
+			src_string = f"{src_path}".rstrip('/') + "/."
+		else:
+			options = "-v"
+			src_string = f"{src_path}"
+		stdout, stderr = self.run(["cp", options, src_string, f"{dst}"])
+		if stderr:
+			raise ChildProcessError(stderr)
+		return stdout
+
+	def ln(self, src: Path | str, dst: Path | str) -> str:
+		"""Create symlink"""
+		stdout, stderr = self.run(["ln", "-sf", f"{src}", f"{dst}"])
 		if stderr:
 			raise ChildProcessError(stderr)
 		return stdout
@@ -462,7 +483,7 @@ class CoreUtils:
 		if stderr:
 			raise ChildProcessError(stderr)
 
-	def mkdir(self, path: Path | str, parents: bool = False) -> Path:
+	def mkdir(self, path: Path | str, parents: bool = False, chown: bool = True) -> Path:
 		"""Generate directory with root privileges"""
 		cmd = ["mkdir"]
 		if parents:
@@ -471,7 +492,8 @@ class CoreUtils:
 		stdout, stderr = self.run(cmd)
 		if stderr:
 			raise ChildProcessError(stderr)
-		self.chown(path)
+		if chown:
+			self.chown(path)
 		return Path(path)
 
 	def mount(self, part: Path | str, mnt: Path | str | None = None, ro: bool = False) -> Path:
@@ -598,19 +620,19 @@ class Mount:
 				if rw and self._cu.is_ro(mnt):
 					raise OSError(f"Device {dev} is mounted read only on {mnt}")
 				self.mnt = mnt
-				self.dev = Path(dev)
+				self.dev = Path(dev).resolve()
 				self.rootdev = self._cu.get_rootdev_of(self.dev)
 				return
 			raise OSError(f"Unable to mount {dev}")
 		if self._cu.is_partition(dev):
-			self.dev = Path(dev)
+			self.dev = Path(dev).resolve()
 		else:
 			if partitions := list(self._cu.get_partitions_of(dev)):
 				if len(partitions) > 1:
 					raise OSError(f"Device {dev} does not have a unique partition")
 				self.dev = partitions[0]
 			else:
-				self.dev = Path(dev)
+				self.dev = Path(dev).resolve()
 		self.rootdev = self._cu.get_rootdev_of(self.dev)
 		if not rw:
 			self.mnt = self._cu.mount(self.dev, ro=True)
@@ -626,6 +648,18 @@ class Mount:
 	def umount(self) -> None:
 		"""Unmount"""
 		self._cu.umount(self.mnt, rmdir=True)
+
+class LoopDevice:
+	"""Loop device"""
+
+	def __init__(self, image: Path | str, coreutils: CoreUtils = CoreUtils()):
+		self.image = Path(image).resolve()
+		self._cu = coreutils
+		self.dev = self._cu.losetup(self.image)
+	
+	def detach(self) -> None:
+		"""Unmount loop device"""
+		self._cu.lodetach(self.dev)
 
 class DetectBlockDevs:
 	"""Detect plug in of block devices"""

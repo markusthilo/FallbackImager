@@ -4,8 +4,9 @@
 from pathlib import Path
 from time import sleep
 from os import getlogin
-from subprocess import Popen, PIPE, STDOUT
-from . import CoreUtils, Mount
+from subprocess import Popen, run
+from collections.abc import Generator
+from . import CoreUtils, LoopDevice
 from .size import Size
 
 class BlckD:
@@ -84,7 +85,7 @@ class FWrite:
 class Disk:
 	"""Interface for block devices"""
 
-		ARCH_REQUIREMENTS = (
+	ARCH_REQUIREMENTS = (
 		"e2fsprogs",
 		"ntfs-3g",
 		"exfatprogs",
@@ -126,8 +127,9 @@ class Disk:
 		if stderr:
 			raise ChildProcessError(stderr)
 
-	def wait_new_partition(self, old_partitions: set[Path, ...] = set()) -> Path:
+	def wait_new_partition(self, old_partitions: set[Path] | None = None) -> Path:
 		"""Wait for new partition to be available"""
+		old_partitions = old_partitions or set()
 		for _ in range(self.RETRIES):
 			sleep(self.SLEEP_TIME)
 			if new_partitions := set(self._cu.get_partitions_of(self._disk_path)) - old_partitions:
@@ -181,8 +183,11 @@ class Disk:
 			efi_size.string(precision=0), root_size.string(precision=0) if root_size != "100%" else "100%"])
 		root_part = self.wait_new_partition({efi_part})
 		if root_size != "100%":
-			self.run_parted(["mkpart", "-a", "optimal" "primary", data_fs, (efi_size+root_size).string(precision=0), "100%"])
-			data_part = self.wait_new_partition({efi_part})
+			self.run_parted([
+				"mkpart", "-a", "optimal", "primary", data_fs,
+				(efi_size + root_size).string(precision=0), "100%"
+			])
+			data_part = self.wait_new_partition({efi_part, root_part})
 		else:
 			data_part = None
 		self.run_mkfs(efi_part, "fat32", "EFI")
@@ -196,8 +201,7 @@ class Installer:
 
 	ARCH_REQUIREMENTS = (
 		"arch-install-scripts",
-		"debootstrap",
-		"virtualbox"
+		"debootstrap"
 	)
 
 	DEBOOTSRAP_INCLUDE = (
@@ -205,6 +209,10 @@ class Installer:
 		"grub-efi-amd64-signed",
 		"shim-signed",
 		"systemd-sysv",
+		"coreutils",
+		"bash",
+		"util-linux",
+		"kmod",
 		"python3",
 		"python3-termcolor",
 		"python3-pyfiglet",
@@ -218,8 +226,8 @@ class Installer:
 	def __init__(self,
 		name: str = "FALLBACK",
 		disk: Path | str = None,
-		loop_image: Path | str | None = None,
-		loop_size: Size | str = "4GiB",
+		image: Path | str | None = None,
+		image_size: Size | str = "4GiB",
 		efi_size: Size | str = "1GiB",
 		root: Path | str | None = None,
 		root_size: Size | str = "100%",
@@ -227,14 +235,14 @@ class Installer:
 		data_fs: str = "ntfs",
 		coreutils: CoreUtils | None = None
 	):
+		if disk and image:
+			raise ValueError("disk and image cannot be used together")
 		self.name = name
-		if disk and loop_image:
-			raise ValueError("disk and loop_image cannot be used together")
 		self.disk = disk
-		self.loop_image = loop_image
-		self.loop_size = loop_size if isinstance(loop_size, Size) else Size(loop_size)
+		self.image = image
+		self.image_size = image_size if isinstance(image_size, Size) else Size(image_size)
 		self.efi_size = efi_size if isinstance(efi_size, Size) else Size(efi_size)
-		self.root_mnt = root
+		self.root_mnt = Path(root).resolve() if root else None
 		self.root_size = root_size.string(precision=0) if isinstance(root_size, Size) else f"{root_size}"
 		self.data_name = data_name
 		self.data_fs = data_fs
@@ -244,25 +252,26 @@ class Installer:
 		self.root_partition = None
 		self.data_partition = None
 		self.efi_mnt = None
-		self.root_mnt = None
 		self.src_root = None
+		self._loop = None
 
-	def init_disk(self) -> tuple[Path, Path, Path]:
+	def init_disk(self, disk: Path | str | None = None, image: Path | str | None = None) -> tuple[Path, Path, Path]:
 		"""Initialize device to use as bootable disk"""
-		if self.loop_image:
+		if disk and image:
+			raise ValueError("disk and image cannot be used together")
+		if image:
 			self.disk = None
-			self.loop_image = Path(self.loop_image) if self.loop_image else Path(__file__).parent.parent.joinpath(f"{self.name.lower()}.img").resolve()
-			self.loop_size = self.loop_size if isinstance(self.loop_size, Size) else Size(self.loop_size)
-		else:
-			if not self.disk:
-				raise ValueError("disk or loop_image is required")
-			self.disk = Path(self.disk)
-			self.loop_image = None
-			self.loop_size = None
-		if self.loop_image:
-			with open(self.loop_image, "wb") as f:
-				f.truncate(self.loop_size)
-				self.disk = self._cu.losetup(self.loop_image)
+			self.image = Path(image).resolve()
+		elif disk:
+			self.disk = Path(disk).resolve()
+			self.image = None
+		if not self.disk:
+			if not self.image:
+				self.image = Path(__file__).parent.parent.parent.joinpath(f"{self.name.lower()}.img").resolve()
+			if not self.image.exists():
+				self.image.open("wb").truncate(int(self.image_size))
+			self._loop = LoopDevice(self.image)
+			self.disk = self._loop.dev
 		self.efi_partition, self.root_partition, self.data_partition = Disk(self.disk).init_as_boot(
 			name = self.name,
 			efi_size = self.efi_size,
@@ -279,12 +288,12 @@ class Installer:
 		return self.efi_mnt,self.root_mnt
 
 	def debootstrap(self,
-		root_dir: Path | str = None,
+		src_root: Path | str = None,
 		release: str = "stable",
 		url: str = "http://deb.debian.org/debian"
-	) -> Generator[str, ...]:
+	) -> Generator[str, None, None]:
 		"""Run debootstrap"""
-		self.src_root = Path(root_dir) if root_dir else self.root_mnt
+		self.src_root = Path(src_root) if src_root else self.root_mnt
 		proc = self._cu.popen(["debootstrap",
 			"--arch", "amd64",
 			f"--include={','.join(self.DEBOOTSRAP_INCLUDE)}",
@@ -292,10 +301,23 @@ class Installer:
 			f"{self.src_root}",
 			url
 		], merge_stderr=True)
-		for line in proc.stdout:
-			yield(line.strip())
+		if proc.stdout:
+			for line in proc.stdout:
+				yield line.strip()
 
-	def gen_fstab(self) -> None:
+	def cp_root(self, src_root: Path | str | None = None, root_mnt: Path | str | None = None) -> None:
+		"""Copy files from src_root to root directory (/) in installation"""
+		if src_root:
+			self.src_root = Path(src_root).resolve()
+		if root_mnt:
+			self.root_mnt = Path(root_mnt).resolve()
+		if not self.src_root.is_dir():
+			raise NotADirectoryError(f"Source root {self.src_root} is not a directory")
+		if not self.root_mnt.is_dir():
+			raise NotADirectoryError(f"Root mount point {self.root_mnt} is not a directory")
+		self._cu.cp_into(self.src_root, self.root_mnt)
+
+	def gen_fstab(self) -> str:
 		"""Generate fstab file"""
 		stdout, stderr = self._cu.run(["genfstab", "-U", self.root_mnt])
 		if stderr:
@@ -303,10 +325,11 @@ class Installer:
 		self._f.write(stdout, self.root_mnt / "etc" / "fstab")
 		return stdout
 
-	def gen_boot(self, src_root: Path | str = None) -> None:
+	def gen_boot(self, src_root: Path | str | None = None) -> None:
 		"""Install bootloader"""
 		if src_root:
-			self.src_root = Path(src_root)
+			self.src_root = Path(src_root).resolve()
+		self._cu.mkdir(self.efi_mnt / "EFI" / "BOOT", parents=True, chown=False)
 		self._cu.cp(
 			self.src_root / "usr" / "lib" / "shim" / "shimx64.efi.signed",
 			self.efi_mnt / "EFI" / "BOOT" / "BOOTX64.EFI"
@@ -319,57 +342,76 @@ class Installer:
 			self.src_root / "usr" / "lib" / "shim" / "mmx64.efi",
 			self.efi_mnt / "EFI" / "BOOT" / "mmx64.efi"
 		)
+		boot_uuid = self._cu.get_uuid(self.efi_partition)
 		root_uuid = self._cu.get_uuid(self.root_partition)
-		grub_cfg = "set default=0\nset timeout=2\n\n"
-		grub_cfg += f'menuentry "{self.name}"' + "{"
-		grub_cfg += f"""
-	search --no-floppy --fs-uuid --set=root {root_uuid}
+		self._f.write(f"""# FALLBACKUP grub.cfg
+set default=0
+set timeout=2
+search --no-floppy --fs-uuid --set=root {boot_uuid}
+
+menuentry "{self.name}" {{
+	insmod gzio
+	insmod part_gpt
+	insmod ext2
+	search --no-floppy --fs-uuid --set=root {boot_uuid}
 	linux /vmlinuz root=UUID={root_uuid} rw quiet
-    initrd /initrd.img
-""" + "}\n"
-		self._f.write(grub_cfg, self.efi_mnt / "grub" / "grub.cfg")
+	initrd /initrd.img
+}}
+""",
+			self.efi_mnt / "EFI" / "BOOT" / "grub.cfg"
+		)
 		self._cu.cp(self.src_root / "vmlinuz", self.efi_mnt)
 		self._cu.cp(self.src_root / "initrd.img", self.efi_mnt)
 
 	def gen_autostart(self) -> None:
 		"""Generate autologin and autostart services"""
 		self._f.write("LANG=en_US.UTF-8\n", self.root_mnt / "etc" / "locale.conf")
-		getty_dir = self.root_mnt / "etc" / "systemd" / "system" / "getty@tty1.service.d"
-		self._cu.mkdir(getty_dir)
-		self._f.write("""[Service]
-ExecStart=
-ExecStart=-/sbin/agetty -o '-p -- \\u' --noclear --autologin root %I $TERM
-""", getty_dir / "autologin.conf")
-		self._f.write("""#!/usr/bin/bash
+		self._f.write(self.name, self.root_mnt / "etc" / "hostname")
+		self._f.write("""# FALLBACKUP service
+[Unit]
+Description=Portable Interactive Script
+# Ensure it starts after the console is ready
+After=getty.target
 
-# This is the FALLBACKBOOT/FALLBACKUP startup script
+[Service]
+# This is the magic part: it runs as root and takes over TTY1
+Type=simple
+ExecStart=/usr/bin/bash /opt/fallbackimager/fallbackup.sh
+User=root
+WorkingDirectory=/root
+StandardInput=tty
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/tty1
+# Restarts the script if it crashes/exits
+Restart=always
 
-/opt/fallbackimager.bin/blockdevsro	# set not mounted block devices to read only
-while true; do	# run fallbackup.py in endless loop
-	/usr/bin/python3 /opt/fallbackimager/fallbackup.py
-""", self.root_mnt / "root" / ".bash_profile")
+[Install]
+WantedBy=multi-user.target
+""", self.root_mnt / "etc" / "systemd" / "system" / "fallbackup.service")
+		self._cu.ln("/dev/null", self.root_mnt / "etc" / "systemd" / "system" / "getty@tty1.service")
 
 	def cp_fallbackimager(self) -> None:
 		"""Copy fallbackimager to /opt/fallbackimager/ in installation"""
-		self._cu.cp(Path(__file__).parent.parent, self.root_mnt / "opt" / "fallbackimager")
+		self._cu.cp(Path(__file__).parent.parent, self.root_mnt / "opt")
 
-	def cp_root(self, src_root: Path | str) -> None:
-		"""Copy root files to /root/ in installation"""
-		self._cu.cp(src_root, self.root_mnt)
-
-	def gen_vdi(self, raw: Path | str | None = None, vdi: Path | str | None = None) -> None:
-		"""Generate vdi image from raw image"""
-		if not raw:
-			raw = self.loop_image
-		if not vdi:
-			vdi = self.loop_image.with_suffix(".vdi")
-		self._cu.run(["vboxmanage", "convertfromraw", raw, vdi])
-
-	def __del__(self) -> None:
+	def umount(self) -> None:
 		"""Umount partitions and detach loop image"""
+		exceptions = list()
 		if self.efi_mnt:
-			self._cu.umount(self.efi_mnt)
+			try:
+				self._cu.umount(self.efi_mnt)
+			except Exception as e:
+				exceptions.append(e)
 		if self.root_mnt:
-			self._cu.umount(self.root_mnt)
-		if self.loop_image:
-			self._cu.lodetach(self.loop_image)
+			try:
+				self._cu.umount(self.root_mnt)
+			except Exception as e:
+				exceptions.append(e)
+		if self._loop:
+			try:
+				self._loop.detach()
+			except Exception as e:
+				exceptions.append(e)
+		if exceptions:
+			raise Exception("Errors occured while unmounting:\n" + "\n".join(f"{type(e)}: {e}" for e in exceptions))
