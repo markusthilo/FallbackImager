@@ -59,7 +59,8 @@ class FBUSettings(Settings):
 	HEAD = "# Settings for FALLBACKUP\n\n"
 
 	DEFAULT = {
-		"examiner_name": "Anonymous",
+		"keymap": None,
+		"examiner_name": None,
 		"segment_size": EWFImager.DEFAULT_SEGMENT_SIZE,
 		"verify": False
 	}

@@ -27,6 +27,8 @@ while __name__ == "__main__":
 			print()
 			print(colored("Select keymap, use line to test or type help (or anything but a keymap) to show all available.", "cyan"))
 			print(f"Suggestions: {', '.join(config.fallbackup.suggested_keymaps)}")
+			if not settings.keymap:
+				selected = config.fallbackup.default_keymap
 			try:
 				selected = settings.keymap
 				coreutils.loadkeys(settings.keymap)
@@ -75,6 +77,8 @@ while __name__ == "__main__":
 						continue
 				if sources:
 					break
+			if not settings.examiner_name:
+				settings.examiner_name = config.fallbackup.default_examiner_name
 			while True:	########## Details ##########
 				coreutils.cls()
 				print(colored(Figlet(font="small").renderText("Details") +
@@ -147,6 +151,7 @@ while __name__ == "__main__":
 			coreutils.cls()	########## Target device ##########
 			print(colored(Figlet(font="rectangles").renderText("Target"), "yellow"))
 			while True:
+				dst_partition = None
 				if coreutils.is_mounted("/mnt"):
 					print("Do you want to use the data partition on the boot drive? (yes/no)")
 					inp = input("yes/no: ").strip().lower()
@@ -185,7 +190,7 @@ while __name__ == "__main__":
 			print(colored(Figlet(font="speed").renderText("Acquisition"), "yellow"))
 			print()
 			while True:
-				inp = input("Start ewfacquire (yes/no)").strip().lower()
+				inp = input("Start ewfacquire (yes/no): ").strip().lower()
 				if inp in ("y", "yes"):
 					break
 				elif inp in ("n", "no"):
@@ -251,10 +256,10 @@ while __name__ == "__main__":
 				pass
 			try:
 				mount.umount()
-			except:
-				pass
-			coreutils.cls()	########## Finished ##########
-			print(colored(Figlet(font="stop").renderText("Finished"), "yellow"))
+			except Exception as e:
+				error_text += f"\n{type(e).__name__}: {e}"
+			print()	########## Finished ##########
+			print(colored(Figlet(font="mini").renderText("Finished"), "red" if error_text else "green"))
 			if error_text:
 				print(colored(error_text, "red"))
 		except Exception as e:
@@ -266,4 +271,4 @@ while __name__ == "__main__":
 			if inp == "exit":
 				coreutils.shutdown()
 			elif inp == "restart":
-				continue
+				break

@@ -370,7 +370,7 @@ menuentry "{self.name}" {{
 	insmod part_gpt
 	insmod ext2
 	search --no-floppy --fs-uuid --set=root {boot_uuid}
-	linux /vmlinuz root=UUID={root_uuid} rw quiet
+	linux /vmlinuz root=UUID={root_uuid} rw acpi=off
 	initrd /initrd.img
 }}
 """,
@@ -436,4 +436,4 @@ WantedBy=multi-user.target
 			except Exception as e:
 				exceptions.append(e)
 		if exceptions:
-			raise Exception("Errors occured while unmounting:\n" + "\n".join(f"{type(e)}: {e}" for e in exceptions))
+			raise Exception("Errors occured while unmounting:\n" + "\n".join(f"{type(e.__name__)}: {e}" for e in exceptions))

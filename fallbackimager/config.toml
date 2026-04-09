@@ -86,7 +86,10 @@ zero_sectors = false
 
 [fallbackup]	# configuration for fallbackup / boot image
 
-# defaut_keymap
+# default examiner name
+default_examiner_name = "Anonymous"
+
+# defaut keymap
 default_keymap = "de"
 
 # common keymaps to suggest
