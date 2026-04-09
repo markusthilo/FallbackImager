@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*$py.class
+debootstrap/
+bin/
+*.log
+*.img
+*.E??
+*.e??
+test*
+

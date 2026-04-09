@@ -201,6 +201,8 @@ class Installer:
 
 	ARCH_REQUIREMENTS = (
 		"arch-install-scripts",
+		"dpkg",
+		"debian-archive-keyring",
 		"debootstrap"
 	)
 
@@ -295,10 +297,13 @@ class Installer:
 		"""
 		Run debootstrap
 		target = None means use root_mnt
-		target = 'fallbackimager' use FallbackImager/debian-base
+		target = 'var' -> /var/cache/debootstrap
+		target = 'fallbackimager' -> FallbackImager/debian-base
 		"""
-		if target == 'fallbackimager':
-			self.src_root = Path(__file__).parent.parent.parent.joinpath("debian-base")
+		if target.lower().strip("/") == "var":
+			self.src_root = Path("/var/cache/debootstrap")
+		elif target.lower().strip() == "fallbackimager":
+			self.src_root = Path(__file__).parent.parent.parent.joinpath("debootstrap")
 		elif target is None:
 			self.src_root = self.root_mnt
 		else:
@@ -318,8 +323,8 @@ class Installer:
 		"""Copy files from src_root to root directory (/) in installation"""
 		if src_root:
 			self.src_root = Path(src_root).resolve()
-		else:
-			self.src_root = Path(__file__).parent.parent.parent.joinpath("debian-base")
+		if not self.src_root:
+			self.src_root = Path("/var/cache/debootstrap")
 		if root_mnt:
 			self.root_mnt = Path(root_mnt).resolve()
 		if not self.src_root.is_dir():
@@ -377,12 +382,13 @@ menuentry "{self.name}" {{
 	def gen_autostart(self) -> None:
 		"""Generate autologin and autostart services"""
 		self._f.write("LANG=en_US.UTF-8\n", self.root_mnt / "etc" / "locale.conf")
-		self._f.write(self.name, self.root_mnt / "etc" / "hostname")
+		self._f.write(f"{self.name}\n", self.root_mnt / "etc" / "hostname")
 		self._f.write("""# FALLBACKUP service
 [Unit]
 Description=Run FALLBACKUP script
-# Ensure it starts after the console is ready
-After=getty.target
+Conflicts=getty@tty1.service
+After=systemd-user-sessions.service
+Wants=systemd-user-sessions.service
 
 [Service]
 # Run as root and take over TTY1
@@ -390,17 +396,22 @@ Type=simple
 ExecStart=/usr/bin/bash /opt/fallbackimager/fallbackup.sh
 User=root
 WorkingDirectory=/root
-StandardInput=tty
+StandardInput=tty-force
 StandardOutput=tty
 StandardError=tty
 TTYPath=/dev/tty1
 # Restarts the script if it crashes/exits
 Restart=always
+RestartSec=1
 
 [Install]
 WantedBy=multi-user.target
 """, self.root_mnt / "etc" / "systemd" / "system" / "fallbackup.service")
 		self._cu.ln("/dev/null", self.root_mnt / "etc" / "systemd" / "system" / "getty@tty1.service")
+		self._cu.ln(
+			self.root_mnt / "etc" / "systemd" / "system" / "fallbackup.service",
+			self.root_mnt / "etc" / "systemd" / "system" / "multi-user.target.wants" / "fallbackup.service"
+		)
 
 	def cp_fallbackimager(self) -> None:
 		"""Copy fallbackimager to /opt/fallbackimager/ in installation"""

@@ -149,7 +149,7 @@ while __name__ == "__main__":
 			while True:
 				if coreutils.is_mounted("/mnt"):
 					print("Do you want to use the data partition on the boot drive? (yes/no)")
-					inp = input("yes/no: ").strip().lower():
+					inp = input("yes/no: ").strip().lower()
 					if inp in ("y", "yes"):
 						dst_partition = Path("/mnt")
 					elif inp in ("n", "no"):
