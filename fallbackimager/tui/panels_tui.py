@@ -11,8 +11,7 @@ from tui.ewfimager_tui import EWFImagerDialog, UmountDialog, UnmountingInfoDialo
 from tui.output_tui import EWFImagerOutputScreen
 from tui.ewfinspector_tui import EWFInspectorDialog
 from utils import CoreUtils, Mount
-from utils.config import Config
-from utils.settings import Settings
+from utils.config import Config, Settings
 from utils.interfaces import BlckD
 from utils.ewf import EWFImager, EWFInspector
 
@@ -88,8 +87,8 @@ class PanelsScreen(App):
 
 	def __init__(self, config: Config | None = None, title: str = None):
 		self._config = config if config else Config()
+		self._settings = Settings(self._config)
 		self._app_title = title
-		self._settings = Settings()
 		self._params = dict()
 		self._mount = None
 		self._cu = None
@@ -195,7 +194,7 @@ class PanelsScreen(App):
 		destination = EWFImager.check_destination(cursor_path)
 		sources = self.query_one("#left_tree", SelectableDirectoryTree).selected_files
 		self.push_screen(
-			EWFImagerDialog(sources, destination, self._settings, self._params, self._cu),
+			EWFImagerDialog(sources, destination, self._config, self._settings, self._params, self._cu),
 			self.run_ewfimager
 		)
 

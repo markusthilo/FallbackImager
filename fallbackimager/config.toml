@@ -1,5 +1,28 @@
 # Configuration for FallbackImager
 
+[settings]
+
+	# settings file path relative to home of user
+	path = ".config/fallbackimager/settings.toml"
+
+	# settings file path for FALLBACKUP
+	etc_path = "/etc/fallbackimager/settings.toml"
+
+	# head of settings TOML file
+	head = "# Settings for FallbackImager\n\n"
+
+[default_settings]	# default settings, can modified by CLI and TUI
+
+	theme = "textual-dark"
+	writeblock = false
+	destination = ""
+	examiner_name = ""
+	notes = "Backuped with ewfacquire / FallbackImager"
+	segment_size = "/40:1GiB"
+	ewfimager_verify = true
+	keymap = "de"
+	fallbackup_verify = false
+
 [tui] # user interface 
 
 	available_themes = [
@@ -19,90 +42,111 @@
 
 [ewf] # configuration for all libewf tools
 
-# codepage of header section, options: ascii (default = ""),
-# windows-874, windows-932, windows-936, windows-949,
-# windows-950, windows-1250, windows-1251, windows-1252,
-# windows-1253, windows-1254, windows-1255, windows-1256,
-# windows-1257 or windows-1258
-codepage = ""
+	# codepage of header section, options: ascii (default = ""),
+	# windows-874, windows-932, windows-936, windows-949,
+	# windows-950, windows-1250, windows-1251, windows-1252,
+	# windows-1253, windows-1254, windows-1255, windows-1256,
+	# windows-1257 or windows-1258
+	codepage = ""
 
-# calculate additional digest (hash) types besides md5
-# options: sha1, sha256 (default is md5 only = "")
-digest_type = "sha256"
+	# calculate additional digest (hash) types besides md5
+	# options: sha1, sha256 (default is md5 only = "")
+	digest_type = "sha256"
 
-# specify the process buffer size (default is the chunk size = 0)
-process_buffer_size = 0
+	# specify the process buffer size (default is the chunk size = 0)
+	process_buffer_size = 0
 
-# use the chunk data instead of the buffered read and write
-# functions, default = false
-use_chunk_data = false
+	# use the chunk data instead of the buffered read and write
+	# functions, default = false
+	use_chunk_data = false
 
-[ewfacquire]  # configuration for ewfacquire
+	[ewfacquire]  # configuration for ewfacquire
 
-# directory path for the parent of the EWF/E01 and log/info files
-# %C = case number
-# %D = description
-# %e = examiner name 
-# %E = evidence number
-directory = "%C_BU/%E_%D"
+	# directory path for the parent of the EWF/E01 and log/info files
+	# %C = case number
+	# %D = description
+	# %e = examiner name 
+	# %E = evidence number
+	directory = "%C_BU/%E_%D"
 
-# EWF target file name without extension
-target_file = "%E_%D"
+	# EWF target file name without extension
+	target_file = "%E_%D"
 
-# log/info file name with extension
-log_file = "%E_%D_log.txt"
+	# log/info file name with extension
+	log_file = "%E_%D_log.txt"
 
-# JSON file with infos
-json_file = "%E_%D_info.json"
+	# JSON file with infos
+	json_file = "%E_%D_info.json"
 
-# specify the compression values as: level or method:level
-# compression method options: deflate (default)
-# compression level options: none (default = ""), empty-block,
-# fast or best
-compression_values = "best"
+	# specify the compression values as: level or method:level
+	# compression method options: deflate (default)
+	# compression level options: none (default = ""), empty-block,
+	# fast or best
+	compression_values = "best"
 
-# specify the number of sectors to read at once (per chunk),
-# options: 16, 32, 64 (default = 0), 128, 256, 512, 1024, 2048, 4096,
-# 8192, 16384 or 32768
-sectors_per_chunk = 0
+	# specify the number of sectors to read at once (per chunk),
+	# options: 16, 32, 64 (default = 0), 128, 256, 512, 1024, 2048, 4096,
+	# 8192, 16384 or 32768
+	sectors_per_chunk = 0
 
-# specify the number of sectors to be used as error granularity (default = 0)
-error_granularity = 0
+	# specify the number of sectors to be used as error granularity (default = 0)
+	error_granularity = 0
 
-# specify the number of retries when a read error occurs
-# (default is 2 = 0)
-read_error_retries = 0
+	# specify the number of retries when a read error occurs
+	# (default is 2 = 0)
+	read_error_retries = 0
 
-# specify the number of bytes per sector (default is 512 = 0)
-# (use this to override the automatic bytes per sector detection)
-bytes_per_sector = 0
+	# specify the number of bytes per sector (default is 512 = 0)
+	# (use this to override the automatic bytes per sector detection)
+	bytes_per_sector = 0
 
-# swap byte pairs of the media data (from AB to BA)
-# use this for big to little endian conversion and vice versa (default = none)
-swap_byte_pairs = false
+	# swap byte pairs of the media data (from AB to BA)
+	# use this for big to little endian conversion and vice versa (default = none)
+	swap_byte_pairs = false
 
-# zero sectors on read error (mimic EnCase like behavior, default = false)
-zero_sectors = false
+	# zero sectors on read error (mimic EnCase like behavior, default = false)
+	zero_sectors = false
 
 [fallbackup]	# configuration for fallbackup / boot image
 
-# default examiner name
-default_examiner_name = "Anonymous"
+	#default image parameters
+	root_name = "FALLBACK"
+	efi_size = "1GiB"
+	root_size = "1GiB"
+	bu_size = "0%"
+	bu_name = "BU"
+	bu_fs = "NTFS"
+	url = "http://deb.debian.org/debian"
+	release = "stable"
+	arch = "amd64"
+	debootstrap_include = [
+		"linux-image-amd64",
+		"grub-efi-amd64-signed",
+		"shim-signed",
+		"systemd-sysv",
+		"coreutils",
+		"bash",
+		"util-linux",
+		"kmod",
+		"python3",
+		"python3-termcolor",
+		"python3-pyfiglet",
+		"ewf-tools",
+		"e2fsprogs",
+		"ntfs-3g",
+		"exfatprogs",
+		"dosfstools"
+	]
+	local_debootstrap = "/var/cache/debootsrap"
 
-# defaut keymap
-default_keymap = "de"
+	# common keymaps to suggest
+	suggested_keymaps = ["us-intl", "us", "uk", "de", "fr", "es", "it", "ru", "dk", "ara"]
 
-# common keymaps to suggest
-suggested_keymaps = ["us-intl", "us", "uk", "de", "fr", "es", "it", "ru", "dk", "ara"]
+	# file path for the machine info file (timestamps, hardware details etc.)
+	# %C = case number
+	# %e = examiner name
+	# %E = evidence number
+	info_text = "%C_BU/%E_info.txt"
 
-# proposed notes to store in the EWF/E01 file
-default_notes = "Backuped with ewfacquire / FALLBACKUP (FallbackImager Project)"
-
-# file path for the machine info file (timestamps, hardware details etc.)
-# %C = case number
-# %e = examiner name
-# %E = evidence number
-info_text = "%C_BU/%E_info.txt"
-
-# file path to the machine info file in JSON format
-info_json = "%C_BU/%E_info.json"
+	# file path to the machine info file in JSON format
+	info_json = "%C_BU/%E_info.json"

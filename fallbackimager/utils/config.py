@@ -7,9 +7,9 @@ from tomllib import loads
 class Config:
 	"""Configuration from file"""
 
-	def __init__(self, file: Path | str | None = None):
+	def __init__(self, path: Path | str | None = None):
 		super().__init__()
-		self.path = Path(file) if file else Path().home() / ".config/fallbackimager/config.toml"
+		self.path = Path(path) if path else Path.home() / ".config/fallbackimager/config.toml"
 		self._fallback_path = Path(__file__).parent.parent / "config.toml"
 		try:
 			text = self.path.read_text()
@@ -47,3 +47,42 @@ class Config:
 			return self.path
 		except:
 			return
+
+class Settings:
+	"""Settings representing user selections"""
+
+	def __init__(self, config: Config | None = None):
+		self._config = config if config else Config()
+		self.path = Path.home().joinpath(self._config.settings.path)
+		self.load()
+
+	def load(self) -> None:
+		"""Load settings from file"""
+		try:
+			settings = loads(self.path.read_text())
+		except:
+			settings = self._config.default_settings
+		for key in self._config.default_settings:
+			try:
+				self.__setattr__(key, settings[key])
+			except KeyError:
+				self.__setattr__(key, self._config.default_settings[key])
+
+	def save(self, path: Path | str | None = None) -> Path:
+		"""Save settings to file"""
+		path = Path(path) if path else self.path
+		path.parent.mkdir(parents=True, exist_ok=True)
+		text = self._config.settings.head
+		for key in self._config.default_settings:
+			text += f"{key} = "
+			text += f'"{self.__dict__[key]}"' if isinstance(self.__dict__[key], str) else f"{repr(self.__dict__[key]).lower()}"
+			text += "\n"
+		path.write_text(text)
+		return path
+
+	def __repr__(self) -> str:
+		"""String representation"""
+		string = ""
+		for key in self._config.default_settings:
+			string += f"{key}: {self.__dict__[key]}\n"
+		return string

@@ -6,12 +6,13 @@ from textual.containers import Horizontal, Container
 from textual.widgets import Button, Input, Label, Select, Checkbox, Static
 from textual.screen import ModalScreen
 from pathlib import Path
+from getpass import getuser
 from time import sleep
 from shlex import join as sh_join, split as sh_split
 from utils import CoreUtils, DetectBlockDevs
-from utils.settings import Settings
-from utils.ewf import EWFImager
+from utils.config import Settings
 
+__user__ = getuser()
 
 class PlugInDialog(ModalScreen):
 	"""Modal dialog waiting for a new block device to be plugged in"""
@@ -80,13 +81,14 @@ class EWFImagerDialog(ModalScreen):
 
 	CSS_PATH = "styles.tcss"
 
-	def __init__(self, sources: list[Path | str, ...], destination: Path | None, settings: Settings, params: dict, coreutils: CoreUtils):
+	def __init__(self, sources: list[Path | str, ...], destination: Path | None, config: Config, settings: Settings, params: dict, coreutils: CoreUtils):
 		super().__init__()
+		self._config = config
 		self._settings = settings
 		self._params = params
 		self._cu = coreutils
 		self._sources = sh_join(sources)
-		self._destination = f"{destination}" if destination else self._settings.destination
+		self._destination = f"{destination}" if destination else self._settings.destination if self._settings.destination else f"{Path.home()}"
 
 	def compose(self) -> ComposeResult:
 		with Container(id="ewfimager_dialog"):
@@ -108,13 +110,17 @@ class EWFImagerDialog(ModalScreen):
 				yield Input(placeholder="Description of the source (required)", id="description")
 			with Horizontal(classes="input_row"):
 				yield Label("Examiner Name:")
-				yield Input(placeholder=f"Put your name or ID here, e.g.: {EWFImager.DEFAULT_EXAMINER_NAME}", value=self._settings.examiner_name, id="examiner_name")
+				yield Input(placeholder="Put your name or ID here"
+					+ (f"e.g.: {self._config.default_settings.examiner_name}" if self._config.default_settings.examiner_name else ""),
+					value=self._settings.examiner_name if self._settings.examiner_name else __user__.upper(), id="examiner_name")
 			with Horizontal(classes="input_row"):
 				yield Label("Notes:")
-				yield Input(placeholder=f"E.g.: {EWFImager.DEFAULT_NOTES}", value=self._settings.notes, id="notes")
+				yield Input(placeholder=f"E.g.: {self._config.default_settings.notes}",
+					value=self._settings.notes if self._settings.notes else self._config.default_settings.notes, id="notes")
 			with Horizontal(classes="input_row"):
 				yield Label("Segment Size:")
-				yield Input(placeholder=f"E.g.: {EWFImager.DEFAULT_SEGMENT_SIZE}", value=self._settings.segment_size, id="segment_size")
+				yield Input(placeholder=f"E.g.: {self._config.default_settings.segment_size}",
+					value=self._settings.segment_size if self._settings.segment_size else self._config.default_settings.segment_size, id="segment_size")
 			with Horizontal(classes="input_row"):
 				yield Label("Media Type:")
 				yield Select([("fixed", "fixed"), ("removable", "removable"), ("optical", "optical"), ("memory", "memory")],
@@ -127,7 +133,7 @@ class EWFImagerDialog(ModalScreen):
 				yield Input(placeholder="Run 'python ewfimager -h' to learn about", id="add_parameters")
 			with Horizontal(classes="input_row"):
 				yield Label("")
-				yield Checkbox("Verify after acquisition", self._settings.verify, id="verify")
+				yield Checkbox("Verify after acquisition", self._settings.ewfimager_verify, id="verify")
 			with Horizontal(id="button_container"):
 				yield Button("Start", variant="primary", id="start_btn")
 				yield Button("Cancel", variant="default", id="cancel_btn")
@@ -187,7 +193,7 @@ class EWFImagerDialog(ModalScreen):
 			self._params["add_parameters"] = sh_split(self.query_one("#add_parameters", Input).value)
 		else:
 			self._params["add_parameters"] = None
-		self._settings.verify = self._params["verify"] = self.query_one("#verify", Checkbox).value
+		self._settings.ewfimager_verify = self._params["verify"] = self.query_one("#verify", Checkbox).value
 		self._settings.examiner_name = self.query_one("#examiner_name", Input).value
 		self._settings.notes = self.query_one("#notes", Input).value
 		self._settings.segment_size = self.query_one("#segment_size", Input).value

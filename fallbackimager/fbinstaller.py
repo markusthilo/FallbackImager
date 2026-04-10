@@ -6,59 +6,53 @@ from pathlib import Path
 from termcolor import colored
 from pyfiglet import Figlet
 from sys import exit
-from getpass import getpass
+from getpass import getpass, getuser
 from utils import CoreUtils, Size, DetectBlockDevs
 from utils.interfaces import Installer
-from utils.config import Config
+from utils.config import Config, Settings
+
+__user__ = getuser()
 
 if __name__ == "__main__":
+	config = Config()
+	settings = Settings(config)
 	arg_parser = ArgumentParser(description="FALLBACKUP Installer GUI")
-	#arg_parser.add_argument("-B", "--bytes_to_acquire", type=Size,
-	#	help="specify the number of bytes to acquire (default is all bytes)", metavar="BYTES"
-	#)
+	arg_parser.add_argument("-b", "--busize", type=str, help="Size of the BU (backup) partition (default: 0 = 0%% = no BU partition)", metavar="SIZE|PERCENTAGE")
 	arg_parser.add_argument("-c", "--config", type=Path, help="Path to config file", metavar="FILE")
-	arg_parser.add_argument("-d", "--downoad", type="store_true",
-    help="Download Debian base, set path with -l/--local (default is /var/cache/debootstrap)"
+	arg_parser.add_argument("-d", "--download", action="store_true",
+    	help=f"Download Debian, set path with -l/--local (default: {config.fallbackup.local_debootstrap})"
 	)
-	arg_parser.add_argument("-D", "--description", type=str, required=True,
-		help="Description (required, example: PC01 HD01)", metavar="STRING"
+	default_name = settings.examiner_name if settings.examiner_name else config.default_settings.examiner_name if config.default_settings.examiner_name else __user__.upper()
+	arg_parser.add_argument("-e", "--examiner_name", type=str, default=default_name, help=f"Examiner name (default: {default_name})", metavar="STRING")
+	arg_parser.add_argument("--efisize", type=Size, help=f"Size of the EFI partition (default: {config.fallbackup.efi_size})", metavar="SIZE")
+	arg_parser.add_argument("-f", "--fs", type=str, help=f"Filesystem for the data partition (default: {config.fallbackup.bu_fs})", metavar="STRING")
+	arg_parser.add_argument("-i", "--image", type=Path, help=f"When image file to store installation", metavar="FILE")
+	arg_parser.add_argument("-l", "--local", type=Path,
+		help=f"Local directory to use as Debian base (default: {config.fallbackup.local_debootstrap})", metavar="DIRECTORY"
 	)
-	name_help = "Examiner name"
-	name = CoreUtils.whoami()
-	name = "" if name =="root" else name.upper()
-	if name:
-		name_help += f" (default is {name})"
-	arg_parser.add_argument("-e", "--examiner_name", type=str, default=name, help=name_help, metavar="STRING")
-	arg_parser.add_argument("-E", "--evidence_number", type=str, required=True, help="Evidence number", metavar="STRING")
-	arg_parser.add_argument("--force_rw_mount", action="store_true",
-		help="Force mount -rw if destination is a block device - CAUTION: sets target device and parent to rw!"
-	)
-
-	arg_parser.add_argument("-l", "--media_type", type=Path,
-		help="Local directory to use as Debian base (default is /var/cache/debootstrap)", metavar="DIRECTORY"
-	)
-
-	arg_parser.add_argument("-M", "--media_flags", type=str, choices=("logical", "physical"),
-		help="Specify the media flags, options: logical, physical (try to detect if not set)",
-		metavar="STRING"
-	)
-	arg_parser.add_argument("-N", "--notes", type=str, default=EWFImager.DEFAULT_NOTES,
-		help=f"Notes, e.g. used write blocker, default: {EWFImager.DEFAULT_NOTES}", metavar="STRING"
-	)
-	arg_parser.add_argument("-o", "--offset", type=Size,
-		help="Specify the offset to start to acquire (default is 0)", metavar="BYTES"
-	)
-	arg_parser.add_argument("-R", "--resume", action="store_true",
-		help="Resume acquiry at a safe point (if something went wrong before)"
-	)
-	arg_parser.add_argument("-S", "--segment_size", type=str, default=EWFImager.DEFAULT_SEGMENT_SIZE,
-			help=f"Segment file size in MiB, GiB, TiB or /n*b (default is {EWFImager.DEFAULT_SEGMENT_SIZE})",
-			metavar="BYTES|STRING"
-		)
-	arg_parser.add_argument("-t", "--this", action="store_true",
-		help="Image block devices on this machine (ignores all other options except -v)",
-	)
+	arg_parser.add_argument("-k", "--keymap", type=str, help=f"Initial keymap for the system (default: {config.default_settings.keymap})", metavar="STRING")
+	arg_parser.add_argument("-n", "--name", type=str, help=f"Name of the system / root partition (default: {config.fallbackup.root_name})", metavar="STRING")
+	arg_parser.add_argument("-r", "--release", type=str, help=f"Release of Debian for debootstrap (default: {config.fallbackup.release})", metavar="STRING")
+	arg_parser.add_argument("--rootsize", type=Size, help=f"Size of the root partition (default: {config.fallbackup.root_size})", metavar="SIZE")
+	arg_parser.add_argument("-t", "--target", type=Path, help=f"Target device of installation", metavar="DEVICE")
+	arg_parser.add_argument("-u", "--url", type=str, help=f"URL for debootstrap to download Debian (default: {config.fallbackup.url})", metavar="URL")
+	arg_parser.add_argument("-v", "--verify", action="store_true", help="Verify after acquisition by default")
 	args = arg_parser.parse_args()
+
+
+	"""
+		name: str = "FALLBACK",
+		disk: Path | str = None,
+		image: Path | str | None = None,
+		image_size: Size | str = "4GiB",
+		efi_size: Size | str = "1GiB",
+		root: Path | str | None = None,
+		root_size: Size | str = "100%",
+		data_name: str = "DATA",
+		data_fs: str = "ntfs",
+keymap = "de"
+	fallbackup_verify = false
+
 	add_options = list()
 	if args.bytes_to_acquire:
 		add_options.extend(("-B", args.bytes_to_acquire))
@@ -190,3 +184,4 @@ if __name__ == "__main__":
 		if input(f"Do you want to Unmount?  (yes/no): ").strip().lower() in ("y", "yes"):
 			mount.umount()
 	exit(0)
+    """

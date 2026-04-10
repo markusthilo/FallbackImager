@@ -9,8 +9,7 @@ from json import dump
 from traceback import format_exc
 from __version__ import __version__
 from utils import CoreUtils, Size, DetectBlockDevs, Mount
-from utils.config import Config
-from utils.settings import FBUSettings
+from utils.config import Config, Settings
 from utils.ewf import EWFImager
 
 while __name__ == "__main__":
@@ -18,7 +17,7 @@ while __name__ == "__main__":
 		try:	# catch all errors to restart or shutdown system if script fails
 			coreutils = CoreUtils()
 			config = Config()
-			settings = FBUSettings()
+			settings = Settings(config)
 			print(colored(Figlet(font="cyberlarge").renderText("FALLBACKUP"), "yellow"))
 			print(colored(f"Forenic Backup Software, Version {__version__}, GPL-3.0", "yellow"))
 			print(colored("This is part of the FallbackImager project: https://codeberg.org/markusthilo/FallbackImager", "yellow"))
@@ -27,11 +26,9 @@ while __name__ == "__main__":
 			print()
 			print(colored("Select keymap, use line to test or type help (or anything but a keymap) to show all available.", "cyan"))
 			print(f"Suggestions: {', '.join(config.fallbackup.suggested_keymaps)}")
-			if not settings.keymap:
-				selected = config.fallbackup.default_keymap
 			try:
 				selected = settings.keymap
-				coreutils.loadkeys(settings.keymap)
+##### DEBUG #####				coreutils.loadkeys(settings.keymap)
 				print(f"Current	keymap: {selected}, hit enter to keep.")
 			except:
 				selected = None
@@ -77,13 +74,12 @@ while __name__ == "__main__":
 						continue
 				if sources:
 					break
-			if not settings.examiner_name:
-				settings.examiner_name = config.fallbackup.default_examiner_name
 			while True:	########## Details ##########
 				coreutils.cls()
 				print(colored(Figlet(font="small").renderText("Details") +
 					"Examiner name, case number, evidence number, segment size, description", "yellow"))
-				if inp := input(f"\nExaminer name (leave empty for '{settings.examiner_name}'): ").strip():
+				question = "\nExaminer name" + f" (leave empty for '{settings.examiner_name}'): " if settings.examiner_name else ": "
+				if inp := input(question).strip():
 					examiner_name = inp
 				else:
 					examiner_name = settings.examiner_name
@@ -111,14 +107,14 @@ while __name__ == "__main__":
 					else:
 						segment_size = settings.segment_size
 						break
-				default = "yes" if settings.verify else "no"
+				default = "yes" if settings.fallbackup_verify else "no"
 				inp = input(f"Run ewfverify after acquisition? (yes/no, just hit Enter for {default}): ").strip().lower()
 				if inp in ("y", "yes"):
 					verify = True
 				elif inp in ("n", "no"):
 					verify = False
 				else:
-					verify = settings.verify
+					verify = settings.fallbackup_verify
 				descriptions = dict()
 				notes = dict()
 				for source in sources:
@@ -127,11 +123,11 @@ while __name__ == "__main__":
 						if inp := input("    Description: ").strip():
 							descriptions[source] = inp
 							break
-					print(f"    Notes (leave empty for '{config.fallbackup.default_notes}')")
+					print(f"    Notes (leave empty for '{settings.notes}')")
 					if inp := input("    > ").strip():
 						notes[source] = inp
 					else:
-						notes[source] = config.fallbackup.default_notes
+						notes[source] = settings.notes
 				print(colored("\nSummary:", "yellow"))
 				print(f"Examiner name: {examiner_name}")
 				print(f"Case number: {case_number}")
@@ -142,11 +138,11 @@ while __name__ == "__main__":
 					print(colored(f"{coreutils.get_short_infos(source)}", "cyan"))
 					print(f"    Description: {descriptions[source]}")
 					print(f"    Notes:       {notes[source]}")
-				if not input(f"Hit Enter to continue or type anything to restart settings dialog: ").strip():
+				if not input(f"\nHit Enter to continue or type anything to restart settings dialog: ").strip():
 					break
 			settings.examiner_name = examiner_name
 			settings.segment_size = segment_size
-			settings.verify = verify
+			settings.fallbackup_verify = verify
 			settings.save()
 			coreutils.cls()	########## Target device ##########
 			print(colored(Figlet(font="rectangles").renderText("Target"), "yellow"))

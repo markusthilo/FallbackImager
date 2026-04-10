@@ -2,14 +2,14 @@
 # -*- coding: utf-8 -*-
 
 from pathlib import Path
-from os import getlogin
+from getpass import getuser
 from __version__ import __version__
 from . import CoreUtils, PipedPopen
 from .size import Size
-from .config import Config
+from .config import Config, Settings
 from .json import Json
 
-__user__ = getlogin()
+__user__ = getuser()
 
 class EWFImager:
 	'''Acquire E01/EWF image'''
@@ -17,10 +17,6 @@ class EWFImager:
 	ARCH_REQUIREMENTS = (
 		"libewf"
 	)
-
-	DEFAULT_EXAMINER_NAME = "Anonymous" if __user__ == "root" else f"{__user__.upper()}"
-	DEFAULT_NOTES = f"Acquired on host {CoreUtils.get_host()}"
-	DEFAULT_SEGMENT_SIZE = "/40:1GiB"
 
 	BLCKDEV_INFO = {
 		"Type": "type",
@@ -79,18 +75,19 @@ class EWFImager:
 		config: Config | None = None,
 		coreutils: CoreUtils | None = None
 	):
+		self._config = config if config else Config()
+		self._settings = Settings(self._config)
+		self._cu = coreutils if coreutils else CoreUtils()
 		self.sources = sources	# source block devices or files
 		self.case_number = case_number	# case number to store in ewf file
 		self.evidence_number = evidence_number	# evidence number to store in ewf file
 		self.description = description	# description to store in ewf file
-		self.examiner_name = examiner_name if examiner_name else self.DEFAULT_EXAMINER_NAME	# to store in ewf file
-		self.notes = notes if notes else self.DEFAULT_NOTES # to store in ewf file
+		self.examiner_name = examiner_name if examiner_name else self._settings.examiner_name if self._settings.examiner_name else __user__.upper()
+		self.notes = notes if notes else self._settings.notes if self._settings.notes else self._config.default_settings.notes # to store in ewf file
 		self.media_type = media_type	# media type to store in ewf file: fixed (default), removable, optical, memory
 		self.media_flags = media_flags	# media flags to store in ewf file: logical, physical (default)
-		self._segment_size = segment_size if segment_size else self.DEFAULT_SEGMENT_SIZE
+		self._segment_size = segment_size if segment_size else self._settings.segment_size if self._settings.segment_size else self._config.default_settings.segment_size
 		self._add_options = add_options	# additional options to pass to ewfacquire
-		self._config = config if config else Config()
-		self._cu = coreutils if coreutils else CoreUtils()
 		self.directory = Path(destination_dir, self._gen_path(self._config.ewfacquire.directory))
 		self.target_file = self.directory / self._gen_path(self._config.ewfacquire.target_file)
 		self.log_file = self.directory / self._gen_path(self._config.ewfacquire.log_file)

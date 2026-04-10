@@ -7,11 +7,13 @@ from termcolor import colored
 from pyfiglet import Figlet
 from time import sleep
 from sys import exit
-from getpass import getpass
+from getpass import getpass, getuser
 from utils import CoreUtils, Size, DetectBlockDevs, Mount
 from utils.interfaces import BlckD
 from utils.config import Config
 from utils.ewf import EWFImager
+
+__user__ = getuser()
 
 if __name__ == "__main__":
 	arg_parser = ArgumentParser(description="CLI for EWFImager")
@@ -27,12 +29,8 @@ if __name__ == "__main__":
 	arg_parser.add_argument("-D", "--description", type=str, required=True,
 		help="Description (required, example: PC01 HD01)", metavar="STRING"
 	)
-	name_help = "Examiner name"
-	name = CoreUtils.whoami()
-	name = "" if name =="root" else name.upper()
-	if name:
-		name_help += f" (default is {name})"
-	arg_parser.add_argument("-e", "--examiner_name", type=str, default=name, help=name_help, metavar="STRING")
+	default_name = settings.examiner_name if settings.examiner_name else config.default_settings.examiner_name if config.default_settings.examiner_name else __user__.upper()
+	arg_parser.add_argument("-e", "--examiner_name", type=str, default=default_name, help=f"Examiner name (default: {default_name})", metavar="STRING")
 	arg_parser.add_argument("-E", "--evidence_number", type=str, required=True, help="Evidence number", metavar="STRING")
 	arg_parser.add_argument("--force_rw_mount", action="store_true",
 		help="Force mount -rw if destination is a block device - CAUTION: sets target device and parent to rw!"
@@ -57,9 +55,6 @@ if __name__ == "__main__":
 			help=f"Segment file size in MiB, GiB, TiB or /n*b (default is {EWFImager.DEFAULT_SEGMENT_SIZE})",
 			metavar="BYTES|STRING"
 		)
-	arg_parser.add_argument("-t", "--this", action="store_true",
-		help="Image block devices on this machine (ignores all other options except -v)",
-	)
 	args = arg_parser.parse_args()
 	add_options = list()
 	if args.bytes_to_acquire:

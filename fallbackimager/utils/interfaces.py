@@ -3,11 +3,11 @@
 
 from pathlib import Path
 from time import sleep
-from os import getlogin
-from subprocess import Popen, run
+from subprocess import Popen
 from collections.abc import Generator
 from . import CoreUtils, LoopDevice
 from .size import Size
+from .config import Config, Settings
 
 class BlckD:
 	"""Interface for the software writeblocker blckd"""
@@ -16,11 +16,12 @@ class BlckD:
 		self._cu = core_utils if core_utils else CoreUtils()
 		self._proc = None
 		for self._path in (
-			Path(__file__).parent.parent.joinpath('bin/blckd'),
-			Path(__file__).parent.parent.joinpath('blckd'),
-			Path(__file__).parent.joinpath('blckd'),
-			Path('/usr/bin/blckd'),
-			Path('/usr/local/bin/blckd')
+			Path(__file__).parent.parent.joinpath("bin/blckd"),
+			Path(__file__).parent.parent.joinpath("blckd"),
+			Path(__file__).parent.joinpath("blckd"),
+			Path("/opt/fallbackimager/bin/blckd"),
+			Path("/usr/bin/blckd"),
+			Path("/usr/local/bin/blckd")
 		):
 			if self._path.is_file():
 				return
@@ -65,11 +66,12 @@ class FWrite:
 	def __init__(self, core_utils: CoreUtils | None = None):
 		self._cu = core_utils if core_utils else CoreUtils()
 		for self._path in (
-			Path(__file__).parent.parent.joinpath('bin/fwrite'),
-			Path(__file__).parent.parent.joinpath('fwrite'),
-			Path(__file__).parent.joinpath('fwrite'),
-			Path('/usr/bin/fwrite'),
-			Path('/usr/local/bin/fwrite')
+			Path(__file__).parent.parent.joinpath("bin/fwrite"),
+			Path(__file__).parent.parent.joinpath("fwrite"),
+			Path(__file__).parent.joinpath("fwrite"),
+			Path("/opt/fallbackimager/bin/fwrite"),
+			Path("/usr/bin/fwrite"),
+			Path("/usr/local/bin/fwrite")
 		):
 			if self._path.is_file():
 				return
@@ -206,48 +208,42 @@ class Installer:
 		"debootstrap"
 	)
 
-	DEBOOTSRAP_INCLUDE = (
-		"linux-image-amd64",
-		"grub-efi-amd64-signed",
-		"shim-signed",
-		"systemd-sysv",
-		"coreutils",
-		"bash",
-		"util-linux",
-		"kmod",
-		"python3",
-		"python3-termcolor",
-		"python3-pyfiglet",
-		"ewf-tools",
-		"e2fsprogs",
-		"ntfs-3g",
-		"exfatprogs",
-		"dosfstools"
-	)
+	DEFAULT_IMAGE_PATH = Path(__file__).parent.parent.parent.joinpath("fallbackup.img").resolve()
 
 	def __init__(self,
-		name: str = "FALLBACK",
+		name: str | None = None,
 		disk: Path | str = None,
 		image: Path | str | None = None,
-		image_size: Size | str = "4GiB",
-		efi_size: Size | str = "1GiB",
+		image_size: Size | str | None = None,
+		efi_size: Size | str | None = None,
 		root: Path | str | None = None,
-		root_size: Size | str = "100%",
-		data_name: str = "DATA",
-		data_fs: str = "ntfs",
+		root_size: Size | str | None = None,
+		data_name: str | None = None,
+		data_fs: str | None = None,
+		debian_path: Path | str | None = None,
+		debian_release: str | None = None,
+		debian_arch: str | None = None,
+		debian_url: str | None = None,
+		config: Config | None = None,
 		coreutils: CoreUtils | None = None
 	):
 		if disk and image:
-			raise ValueError("disk and image cannot be used together")
-		self.name = name
-		self.disk = disk
-		self.image = image
-		self.image_size = image_size if isinstance(image_size, Size) else Size(image_size)
-		self.efi_size = efi_size if isinstance(efi_size, Size) else Size(efi_size)
+			raise ValueError("Disk and image cannot be used together")
+		self._config = config if config else Config()
+		self.name = name if name else self._config.fallbackup.default_system_name
+		self.disk = Path(disk).resolve() if disk else None
+		self.image = Path(image).resolve() if image else self.DEFAULT_IMAGE_PATH
+		self.image_size = image_size if image_size else self._config.fallbackup.default_image_size
+		self.efi_size = efi_size if efi_size else self._config.fallbackup.default_efi_size
+		self.root_size = root_size if root_size else self._config.fallbackup.default_root_size
 		self.root_mnt = Path(root).resolve() if root else None
-		self.root_size = root_size.string(precision=0) if isinstance(root_size, Size) else f"{root_size}"
-		self.data_name = data_name
-		self.data_fs = data_fs
+		self.data_name = data_name if data_name else self._config.fallbackup.default_data_name
+		self.data_fs = data_fs if data_fs else self._config.fallbackup.default_data_filesystem
+		self.debian_path = Path(debian_path).resolve() if debian_path else Path(self._config.fallbackup.local_debootstrap)
+		self.debian_release = debian_release if debian_release else self._config.fallbackup.default_release
+		self.debian_arch = debian_arch if debian_arch else self._config.fallbackup.default_architecture
+		self.debian_url = debian_url if debian_url else self._config.fallbackup.default_url
+		self.debian_include = self._config.fallbackup.debootstrap_include
 		self._cu = coreutils if coreutils else CoreUtils()
 		self._f = FWrite(self._cu)
 		self.efi_partition = None
@@ -290,48 +286,35 @@ class Installer:
 		return self.efi_mnt,self.root_mnt
 
 	def debootstrap(self,
-		target: Path | str = None,
-		release: str = "stable",
-		url: str = "http://deb.debian.org/debian"
+		debian_path: Path | str = None,
+		debian_release: str | None = None,
+		debian_url: str | None = None,
 	) -> Generator[str, None, None]:
-		"""
-		Run debootstrap
-		target = None means use root_mnt
-		target = 'var' -> /var/cache/debootstrap
-		target = 'fallbackimager' -> FallbackImager/debian-base
-		"""
-		if target.lower().strip("/") == "var":
-			self.src_root = Path("/var/cache/debootstrap")
-		elif target.lower().strip() == "fallbackimager":
-			self.src_root = Path(__file__).parent.parent.parent.joinpath("debootstrap")
-		elif target is None:
-			self.src_root = self.root_mnt
-		else:
-			self.src_root = Path(target).resolve()
+		"""Run debootstrap"""
+		self.debian_path = Path(debian_path).resolve() if debian_path else self.debian_path
+		self.debian_release = debian_release if debian_release else self.debian_release
+		self.debian_url = debian_url if debian_url else self.debian_url
 		proc = self._cu.popen(["debootstrap",
-			"--arch", "amd64",
-			f"--include={','.join(self.DEBOOTSRAP_INCLUDE)}",
-			release,
-			f"{self.src_root}",
-			url
-		], merge_stderr=True)
-		if proc.stdout:
-			for line in proc.stdout:
-				yield line.strip()
+			"--arch", self._config.fallbackup.architectur,
+			f"--include={','.join(self.debian_include)}",
+			self.debian_release,
+			f"{self.debian_path}",
+			self.debian_url
+		])
+		for line in proc.stdout:
+			yield line.strip()
 
-	def cp_root(self, src_root: Path | str | None = None, root_mnt: Path | str | None = None) -> None:
+	def cp_root(self, debian_path: Path | str | None = None, root_mnt: Path | str | None = None) -> None:
 		"""Copy files from src_root to root directory (/) in installation"""
-		if src_root:
-			self.src_root = Path(src_root).resolve()
-		if not self.src_root:
-			self.src_root = Path("/var/cache/debootstrap")
+		if debian_path:
+			self.debian_path = Path(debian_path).resolve()
 		if root_mnt:
 			self.root_mnt = Path(root_mnt).resolve()
-		if not self.src_root.is_dir():
-			raise NotADirectoryError(f"Source root {self.src_root} is not a directory")
+		if not self.debian_path.is_dir():
+			raise NotADirectoryError(f"Source {self.debian_path} is not a directory")
 		if not self.root_mnt.is_dir():
-			raise NotADirectoryError(f"Root mount point {self.root_mnt} is not a directory")
-		self._cu.cp_into(self.src_root, self.root_mnt)
+			raise NotADirectoryError(f"Mount point {self.root_mnt} is not a directory")
+		self._cu.cp_into(self.debian_path, self.root_mnt)
 
 	def gen_fstab(self) -> str:
 		"""Generate fstab file"""
@@ -413,9 +396,22 @@ WantedBy=multi-user.target
 			self.root_mnt / "etc" / "systemd" / "system" / "multi-user.target.wants" / "fallbackup.service"
 		)
 
-	def cp_fallbackimager(self) -> None:
+	def cp_fallbackimager(self,
+		keymap: str | None = None,
+		examiner_name: str | None = None,
+		segment_size: str | int | Size | None = None,
+		notes: str | None = None,
+		verify: bool | None = None
+	) -> None:
 		"""Copy fallbackimager to /opt/fallbackimager/ in installation"""
 		self._cu.cp(Path(__file__).parent.parent, self.root_mnt / "opt")
+		settings = Settings(self._config)
+		settings.keymap = keymap if keymap else self._config.fallbackup.default_keymap
+		settings.examiner_name = examiner_name if examiner_name else self._config.fallbackup.default_examiner_name
+		settings.segment_size = segment_size if segment_size else self._config.fallbackup.default_segment_size
+		settings.notes = notes if notes else self._config.default_settings.notes
+		settings.fallbackup_verify = verify if verify is not None else self._config.default_settings.fallbackup_verify
+		settings.save(self.root_mnt / self._config.settings.etc_path)
 
 	def umount(self) -> None:
 		"""Umount partitions and detach loop image"""
