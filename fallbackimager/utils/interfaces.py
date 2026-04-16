@@ -202,7 +202,6 @@ class Installer:
 	"""Interface to Arch Install Scripts"""
 
 	ARCH_REQUIREMENTS = (
-		"arch-install-scripts",
 		"dpkg",
 		"debian-archive-keyring",
 		"debootstrap"
@@ -318,11 +317,12 @@ class Installer:
 
 	def gen_fstab(self) -> str:
 		"""Generate fstab file"""
-		stdout, stderr = self._cu.run(["genfstab", "-U", self.root_mnt])
-		if stderr:
-			raise ChildProcessError(stderr)
+		fstab = f"UUID={self._cu.get_uuid(self.efi_partition)} /boot/efi vfat umask=0077 0 2\n"
+		fstab += f"UUID={self._cu.get_uuid(self.root_partition)} / ext4 errors=remount-ro 0 1\n"
+		if self.data_partition:
+			fstab += f"UUID={self._cu.get_uuid(self.data_partition)} /mnt/data ntfs-3g rw,uid=1000,gid=1000,umask=000,nofail 0 0\n"
 		self._f.write(stdout, self.root_mnt / "etc" / "fstab")
-		return stdout
+		return fstab
 
 	def gen_boot(self, src_root: Path | str | None = None) -> None:
 		"""Install bootloader"""
