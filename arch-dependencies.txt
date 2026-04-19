@@ -1,0 +1,8 @@
+libewf
+e2fsprogs
+ntfs-3g
+exfatprogs
+dosfstools
+dpkg
+debian-archive-keyring
+debootstrap

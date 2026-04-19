@@ -26,7 +26,7 @@ if __name__ == "__main__":
 	arg_parser.add_argument("-e", "--examiner_name", type=str, default=default_name, help=f"Examiner name (default: {default_name})", metavar="STRING")
 	arg_parser.add_argument("--efisize", type=Size, help=f"Size of the EFI partition (default: {config.fallbackup.efi_size})", metavar="SIZE")
 	arg_parser.add_argument("-f", "--fs", type=str, help=f"Filesystem for the data partition (default: {config.fallbackup.bu_fs})", metavar="STRING")
-	arg_parser.add_argument("-i", "--image", type=Path, help=f"When image file to store installation", metavar="FILE")
+	arg_parser.add_argument("-i", "--image", type=Path, help=f"Image file to store installation (leave emty to install to target only)", metavar="FILE")
 	arg_parser.add_argument("-l", "--local", type=Path,
 		help=f"Local directory to use as Debian base (default: {config.fallbackup.local_debootstrap})", metavar="DIRECTORY"
 	)
@@ -34,11 +34,37 @@ if __name__ == "__main__":
 	arg_parser.add_argument("-n", "--name", type=str, help=f"Name of the system / root partition (default: {config.fallbackup.root_name})", metavar="STRING")
 	arg_parser.add_argument("-r", "--release", type=str, help=f"Release of Debian for debootstrap (default: {config.fallbackup.release})", metavar="STRING")
 	arg_parser.add_argument("--rootsize", type=Size, help=f"Size of the root partition (default: {config.fallbackup.root_size})", metavar="SIZE")
-	arg_parser.add_argument("-t", "--target", type=Path, help=f"Target device of installation", metavar="DEVICE")
+	arg_parser.add_argument("-t", "--target", type=Path, help=f"Target device of installation (default: next available loop device, e.g. loop0)", metavar="DEVICE")
 	arg_parser.add_argument("-u", "--url", type=str, help=f"URL for debootstrap to download Debian (default: {config.fallbackup.url})", metavar="URL")
 	arg_parser.add_argument("-v", "--verify", action="store_true", help="Verify after acquisition by default")
 	args = arg_parser.parse_args()
-
+	try:
+		coreutils = CoreUtils()
+	except:
+		coreutils = None
+		for msg in ("Root privileges required, enter password", "Wrong password, try again", "Wrong again, last try"):
+			print(msg)
+			try:
+				coreutils = CoreUtils(password=getpass())
+			except:
+				continue
+			else:
+				break
+		if not coreutils:
+			raise OSError("No valid password given")
+	if args.config:
+		config = Config(args.config)
+		settings = Settings(config)
+	installer = Installer(
+		name = args.name,
+		efi_size = args.efisize,
+		root_size = args.rootsize,
+		bu_size = args.busize,
+		bu_name = args.bu_name,
+		bu_fs = args.fs,
+		config = config,
+		coreutils = coreutils
+	)
 
 	"""
 		name: str = "FALLBACK",
@@ -64,20 +90,7 @@ keymap = "de"
 		add_options.extend(("-T", args.toc))
 	if args.secondary_target:
 		add_options.extend(("-2", args.secondary_target))
-	try:
-		coreutils = CoreUtils()
-	except:
-		coreutils = None
-		for msg in ("Root privileges required, enter password", "Wrong password, try again", "Wrong again, last try"):
-			print(msg)
-			try:
-				coreutils = CoreUtils(password=getpass())
-			except:
-				continue
-			else:
-				break
-		if not coreutils:
-			raise OSError("No valid password given")
+
 	if args.sources:
 		sources = args.sources
 	else:

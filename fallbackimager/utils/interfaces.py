@@ -87,13 +87,6 @@ class FWrite:
 class Disk:
 	"""Interface for block devices"""
 
-	ARCH_REQUIREMENTS = (
-		"e2fsprogs",
-		"ntfs-3g",
-		"exfatprogs",
-		"dosfstools"
-	)
-
 	SLEEP_TIME = .1
 	RETRIES = 20
 	NTFS_LABEL_CHARS = r'abcdefghijklmnopqrstuvwxyz0123456789!§$%&()@-_#=[]{}€'
@@ -170,8 +163,8 @@ class Disk:
 		name: str = "FALLBACK",
 		efi_size: Size | str = "1GiB",
 		root_size: Size | str = "100%",
-		data_name: str = "DATA",
-		data_fs: str = "ntfs"
+		bu_name: str = "BU",
+		bu_fs: str = "ntfs"
 	) -> tuple[Path, Path, ...]:
 		"""Create gpt partition table, efi and root partition with filesystems"""
 		efi_size = efi_size if isinstance(efi_size, Size) else Size(efi_size)
@@ -186,97 +179,81 @@ class Disk:
 		root_part = self.wait_new_partition({efi_part})
 		if root_size != "100%":
 			self.run_parted([
-				"mkpart", "-a", "optimal", "primary", data_fs,
+				"mkpart", "-a", "optimal", "primary", bu_fs,
 				(efi_size + root_size).string(precision=0), "100%"
 			])
-			data_part = self.wait_new_partition({efi_part, root_part})
+			bu_part = self.wait_new_partition({efi_part, root_part})
 		else:
-			data_part = None
+			bu_part = None
 		self.run_mkfs(efi_part, "fat32", "EFI")
 		self.run_mkfs(root_part, "ext4", name)
-		if data_part:
-			self.run_mkfs(data_part, data_fs, data_name)
-		return efi_part, root_part, data_part
+		if bu_part:
+			self.run_mkfs(bu_part, bu_fs, bu_name)
+		return efi_part, root_part, bu_part
 
 class Installer:
 	"""Interface to Arch Install Scripts"""
-
-	ARCH_REQUIREMENTS = (
-		"dpkg",
-		"debian-archive-keyring",
-		"debootstrap"
-	)
 
 	DEFAULT_IMAGE_PATH = Path(__file__).parent.parent.parent.joinpath("fallbackup.img").resolve()
 
 	def __init__(self,
 		name: str | None = None,
-		disk: Path | str = None,
-		image: Path | str | None = None,
-		image_size: Size | str | None = None,
 		efi_size: Size | str | None = None,
-		root: Path | str | None = None,
 		root_size: Size | str | None = None,
-		data_name: str | None = None,
-		data_fs: str | None = None,
-		debian_path: Path | str | None = None,
-		debian_release: str | None = None,
-		debian_arch: str | None = None,
-		debian_url: str | None = None,
+		bu_size: Size | str | None = None,
+		bu_name: str | None = None,
+		bu_fs: str | None = None,
 		config: Config | None = None,
 		coreutils: CoreUtils | None = None
 	):
-		if disk and image:
-			raise ValueError("Disk and image cannot be used together")
 		self._config = config if config else Config()
 		self.name = name if name else self._config.fallbackup.default_system_name
-		self.disk = Path(disk).resolve() if disk else None
-		self.image = Path(image).resolve() if image else self.DEFAULT_IMAGE_PATH
-		self.image_size = image_size if image_size else self._config.fallbackup.default_image_size
-		self.efi_size = efi_size if efi_size else self._config.fallbackup.default_efi_size
-		self.root_size = root_size if root_size else self._config.fallbackup.default_root_size
-		self.root_mnt = Path(root).resolve() if root else None
-		self.data_name = data_name if data_name else self._config.fallbackup.default_data_name
-		self.data_fs = data_fs if data_fs else self._config.fallbackup.default_data_filesystem
-		self.debian_path = Path(debian_path).resolve() if debian_path else Path(self._config.fallbackup.local_debootstrap)
-		self.debian_release = debian_release if debian_release else self._config.fallbackup.default_release
-		self.debian_arch = debian_arch if debian_arch else self._config.fallbackup.default_architecture
-		self.debian_url = debian_url if debian_url else self._config.fallbackup.default_url
+		self.efi_size = efi_size if efi_size else self._config.fallbackup.efi_size
+		self.root_size = root_size if root_size else self._config.fallbackup.root_size
+		self.bu_size = bu_size if bu_size else self._config.fallbackup.bu_size
+		self.bu_name = bu_name if bu_name else self._config.fallbackup.bu_name
+		self.bu_fs = bu_fs if bu_fs else self._config.fallbackup.bu_fs
+		self.debian_path = Path(self._config.fallbackup.local_debootstrap)
+		self.debian_release = self._config.fallbackup.release
+		self.debian_arch = self._config.fallbackup.arch
+		self.debian_url = self._config.fallbackup.url
 		self.debian_include = self._config.fallbackup.debootstrap_include
-		self._cu = coreutils if coreutils else CoreUtils()
-		self._f = FWrite(self._cu)
+		self.disk = None
+		self.image = None
+		self.image_size = None
 		self.efi_partition = None
 		self.root_partition = None
-		self.data_partition = None
+		self.bu_partition = None
 		self.efi_mnt = None
-		self.src_root = None
+		self.root_mnt = None
+		self._cu = coreutils if coreutils else CoreUtils()
+		self._f = FWrite(self._cu)
 		self._loop = None
 
-	def init_disk(self, disk: Path | str | None = None, image: Path | str | None = None) -> tuple[Path, Path, Path]:
+	def init_disk(self, disk: Path | str | None = None, image: Path | str | None = None, image_size: Size | str | None = None) -> tuple[Path, Path, Path]:
 		"""Initialize device to use as bootable disk"""
-		if disk and image:
-			raise ValueError("disk and image cannot be used together")
+		if not disk and not image:
+			raise ValueError("Either disk or image must be provided")
+		if disk:
+			self.disk = target = Path(disk).resolve()
+			self.image_size = self._cu.get_blockdev_size(self.disk)
+		elif image_size:
+			self.image_size = image_size if isinstance(image_size, Size) else Size(image_size)
+		else:
+			raise ValueError("Either disk or image_size must be provided")
 		if image:
-			self.disk = None
-			self.image = Path(image).resolve()
-		elif disk:
-			self.disk = Path(disk).resolve()
-			self.image = None
-		if not self.disk:
-			if not self.image:
-				self.image = Path(__file__).parent.parent.parent.joinpath(f"{self.name.lower()}.img").resolve()
-			if not self.image.exists():
-				self.image.open("wb").truncate(int(self.image_size))
+			self.image = target = Path(image).resolve()
+			self.image.open("wb").truncate(int(self.image_size))
 			self._loop = LoopDevice(self.image)
 			self.disk = self._loop.dev
-		self.efi_partition, self.root_partition, self.data_partition = Disk(self.disk).init_as_boot(
+		self.efi_partition, self.root_partition, self.bu_partition = Disk(target).init_as_boot(
 			name = self.name,
 			efi_size = self.efi_size,
 			root_size = self.root_size,
-			data_name = self.data_name,
-			data_fs = self.data_fs
+			bu_name = self.bu_name,
+			bu_fs = self.bu_fs
 		)
-		return self.efi_partition, self.root_partition, self.data_partition
+		return self.efi_partition, self.root_partition, self.bu_partition
 
 	def mount(self) -> tuple[Path, Path]:
 		"""Mount partitions"""
@@ -284,17 +261,16 @@ class Installer:
 		self.efi_mnt = self._cu.mount(self.efi_partition, mnt=self.root_mnt / "boot", ro=False)
 		return self.efi_mnt,self.root_mnt
 
-	def debootstrap(self,
-		debian_path: Path | str = None,
-		debian_release: str | None = None,
-		debian_url: str | None = None,
-	) -> Generator[str, None, None]:
+	def debootstrap(self, path: Path | str | None = None, release: str | None = None, url: str | None = None) -> Generator[str, ...]:
 		"""Run debootstrap"""
-		self.debian_path = Path(debian_path).resolve() if debian_path else self.debian_path
-		self.debian_release = debian_release if debian_release else self.debian_release
-		self.debian_url = debian_url if debian_url else self.debian_url
+		if path:
+			self.debian_path = Path(path).resolve()
+		if release:
+			self.debian_release = release
+		if url:
+			self.debian_url = url
 		proc = self._cu.popen(["debootstrap",
-			"--arch", self._config.fallbackup.architectur,
+			"--arch", self.arch,
 			f"--include={','.join(self.debian_include)}",
 			self.debian_release,
 			f"{self.debian_path}",
@@ -321,24 +297,22 @@ class Installer:
 		fstab += f"UUID={self._cu.get_uuid(self.root_partition)} / ext4 errors=remount-ro 0 1\n"
 		if self.data_partition:
 			fstab += f"UUID={self._cu.get_uuid(self.data_partition)} /mnt/data ntfs-3g rw,uid=1000,gid=1000,umask=000,nofail 0 0\n"
-		self._f.write(stdout, self.root_mnt / "etc" / "fstab")
+		self._f.write(fstab, self.root_mnt / "etc" / "fstab")
 		return fstab
 
-	def gen_boot(self, src_root: Path | str | None = None) -> None:
+	def gen_boot(self) -> None:
 		"""Install bootloader"""
-		if src_root:
-			self.src_root = Path(src_root).resolve()
 		self._cu.mkdir(self.efi_mnt / "EFI" / "BOOT", parents=True, chown=False)
 		self._cu.cp(
-			self.src_root / "usr" / "lib" / "shim" / "shimx64.efi.signed",
+			self.root_mnt / "usr" / "lib" / "shim" / "shimx64.efi.signed",
 			self.efi_mnt / "EFI" / "BOOT" / "BOOTX64.EFI"
 		)
 		self._cu.cp(
-			self.src_root / "usr" / "lib" / "grub" / "x86_64-efi-signed" / "grubx64.efi.signed",
+			self.root_mnt / "usr" / "lib" / "grub" / "x86_64-efi-signed" / "grubx64.efi.signed",
 			self.efi_mnt / "EFI" / "BOOT" / "grubx64.efi"
 		)
 		self._cu.cp(
-			self.src_root / "usr" / "lib" / "shim" / "mmx64.efi",
+			self.root_mnt / "usr" / "lib" / "shim" / "mmx64.efi",
 			self.efi_mnt / "EFI" / "BOOT" / "mmx64.efi"
 		)
 		boot_uuid = self._cu.get_uuid(self.efi_partition)
@@ -359,8 +333,8 @@ menuentry "{self.name}" {{
 """,
 			self.efi_mnt / "EFI" / "BOOT" / "grub.cfg"
 		)
-		self._cu.cp(self.src_root / "vmlinuz", self.efi_mnt)
-		self._cu.cp(self.src_root / "initrd.img", self.efi_mnt)
+		self._cu.cp(self.root_mnt / "vmlinuz", self.efi_mnt)
+		self._cu.cp(self.root_mnt / "initrd.img", self.efi_mnt)
 
 	def gen_autostart(self) -> None:
 		"""Generate autologin and autostart services"""
@@ -433,3 +407,11 @@ WantedBy=multi-user.target
 				exceptions.append(e)
 		if exceptions:
 			raise Exception("Errors occured while unmounting:\n" + "\n".join(f"{type(e.__name__)}: {e}" for e in exceptions))
+
+	def dd(self, bs: Size | str = "4M") -> Generator[str, ...]:
+		"""Run dd command to copy image to disk"""
+		if isinstance(bs, Size):
+			bs = bs.string(precision=0)
+		proc = self._cu.popen(["dd", f"if={self.image}", f"of={self.disk}", f"bs={bs}", "conv=fsync", "status=progress"])
+		for line in proc.stdout:
+			yield line.strip()
