@@ -30,7 +30,7 @@ if __name__ == "__main__":
 	arg_parser.add_argument("-l", "--local", type=Path,
 		help=f"Local directory to use as Debian base (default: {config.fallbackup.local_debootstrap})", metavar="DIRECTORY"
 	)
-	arg_parser.add_argument("-k", "--keymap", type=str, help=f"Initial keymap for the system (default: {config.default_settings.keymap})", metavar="STRING")
+	arg_parser.add_argument("-k", "--keymap", type=str, help=f"Initial keymap for the system (default: us)", metavar="STRING")
 	arg_parser.add_argument("-n", "--name", type=str, help=f"Name of the system / root partition (default: {config.fallbackup.root_name})", metavar="STRING")
 	arg_parser.add_argument("-r", "--release", type=str, help=f"Release of Debian for debootstrap (default: {config.fallbackup.release})", metavar="STRING")
 	arg_parser.add_argument("--rootsize", type=Size, help=f"Size of the root partition (default: {config.fallbackup.root_size})", metavar="SIZE")
@@ -65,19 +65,18 @@ if __name__ == "__main__":
 		config = config,
 		coreutils = coreutils
 	)
+	print(f"Installing {installer.name} to {installer.init_disk(disk=args.target, image_size=args.image_size)}")
+	efi, root = installer.mount()
+	print(f"Mounted root and EFI partitions to {root} and {efi}")
+	if args.download:
+		for line in installer.debootstrap(path=args.local if args.local else installer.root_mnt, release=args.release, url=args.url):
+			print(line)
+		if args.target and args.image:
+			installer.cp_root()
+	else:
+		installer.cp_root()
 
 	"""
-		name: str = "FALLBACK",
-		disk: Path | str = None,
-		image: Path | str | None = None,
-		image_size: Size | str = "4GiB",
-		efi_size: Size | str = "1GiB",
-		root: Path | str | None = None,
-		root_size: Size | str = "100%",
-		data_name: str = "DATA",
-		data_fs: str = "ntfs",
-keymap = "de"
-	fallbackup_verify = false
 
 	add_options = list()
 	if args.bytes_to_acquire:

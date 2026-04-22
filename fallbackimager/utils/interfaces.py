@@ -230,7 +230,7 @@ class Installer:
 		self._f = FWrite(self._cu)
 		self._loop = None
 
-	def init_disk(self, disk: Path | str | None = None, image: Path | str | None = None, image_size: Size | str | None = None) -> tuple[Path, Path, Path]:
+	def init_disk(self, disk: Path | str | None = None, image: Path | str | None = None, image_size: Size | str | None = None) -> Path:
 		"""Initialize device to use as bootable disk"""
 		if not disk and not image:
 			raise ValueError("Either disk or image must be provided")
@@ -253,7 +253,7 @@ class Installer:
 			bu_name = self.bu_name,
 			bu_fs = self.bu_fs
 		)
-		return self.efi_partition, self.root_partition, self.bu_partition
+		return target
 
 	def mount(self) -> tuple[Path, Path]:
 		"""Mount partitions"""
