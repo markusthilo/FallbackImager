@@ -200,7 +200,6 @@ class Installer:
 		name: str | None = None,
 		efi_size: Size | str | None = None,
 		root_size: Size | str | None = None,
-		bu_size: Size | str | None = None,
 		bu_name: str | None = None,
 		bu_fs: str | None = None,
 		config: Config | None = None,
@@ -210,7 +209,6 @@ class Installer:
 		self.name = name if name else self._config.fallbackup.default_system_name
 		self.efi_size = efi_size if efi_size else self._config.fallbackup.efi_size
 		self.root_size = root_size if root_size else self._config.fallbackup.root_size
-		self.bu_size = bu_size if bu_size else self._config.fallbackup.bu_size
 		self.bu_name = bu_name if bu_name else self._config.fallbackup.bu_name
 		self.bu_fs = bu_fs if bu_fs else self._config.fallbackup.bu_fs
 		self.debian_path = Path(self._config.fallbackup.local_debootstrap)
@@ -242,9 +240,9 @@ class Installer:
 		else:
 			raise ValueError("Either disk or image_size must be provided")
 		if image:
-			self.image = target = Path(image).resolve()
+			self.image = Path(image).resolve()
 			self.image.open("wb").truncate(int(self.image_size))
-			self._loop = LoopDevice(self.image)
+			self._loop = target = LoopDevice(self.image)
 			self.disk = self._loop.dev
 		self.efi_partition, self.root_partition, self.bu_partition = Disk(target).init_as_boot(
 			name = self.name,
@@ -259,7 +257,7 @@ class Installer:
 		"""Mount partitions"""
 		self.root_mnt = self._cu.mount(self.root_partition, mnt=self.root_mnt, ro=False)
 		self.efi_mnt = self._cu.mount(self.efi_partition, mnt=self.root_mnt / "boot", ro=False)
-		return self.efi_mnt,self.root_mnt
+		return self.efi_mnt, self.root_mnt
 
 	def debootstrap(self, path: Path | str | None = None, release: str | None = None, url: str | None = None) -> Generator[str, ...]:
 		"""Run debootstrap"""
@@ -270,7 +268,7 @@ class Installer:
 		if url:
 			self.debian_url = url
 		proc = self._cu.popen(["debootstrap",
-			"--arch", self.arch,
+			"--arch", self.debian_arch,
 			f"--include={','.join(self.debian_include)}",
 			self.debian_release,
 			f"{self.debian_path}",
@@ -279,7 +277,7 @@ class Installer:
 		for line in proc.stdout:
 			yield line.strip()
 
-	def cp_root(self, debian_path: Path | str | None = None, root_mnt: Path | str | None = None) -> None:
+	def cp_root(self, debian_path: Path | str | None = None, root_mnt: Path | str | None = None) -> Path:
 		"""Copy files from src_root to root directory (/) in installation"""
 		if debian_path:
 			self.debian_path = Path(debian_path).resolve()
@@ -290,17 +288,18 @@ class Installer:
 		if not self.root_mnt.is_dir():
 			raise NotADirectoryError(f"Mount point {self.root_mnt} is not a directory")
 		self._cu.cp_into(self.debian_path, self.root_mnt)
+		return self.root_mnt
 
 	def gen_fstab(self) -> str:
 		"""Generate fstab file"""
 		fstab = f"UUID={self._cu.get_uuid(self.efi_partition)} /boot/efi vfat umask=0077 0 2\n"
 		fstab += f"UUID={self._cu.get_uuid(self.root_partition)} / ext4 errors=remount-ro 0 1\n"
-		if self.data_partition:
-			fstab += f"UUID={self._cu.get_uuid(self.data_partition)} /mnt/data ntfs-3g rw,uid=1000,gid=1000,umask=000,nofail 0 0\n"
+		if self.bu_partition:
+			fstab += f"UUID={self._cu.get_uuid(self.bu_partition)} /mnt/data ntfs-3g rw,uid=1000,gid=1000,umask=000,nofail 0 0\n"
 		self._f.write(fstab, self.root_mnt / "etc" / "fstab")
 		return fstab
 
-	def gen_boot(self) -> None:
+	def gen_boot(self) -> Path:
 		"""Install bootloader"""
 		self._cu.mkdir(self.efi_mnt / "EFI" / "BOOT", parents=True, chown=False)
 		self._cu.cp(
@@ -335,11 +334,13 @@ menuentry "{self.name}" {{
 		)
 		self._cu.cp(self.root_mnt / "vmlinuz", self.efi_mnt)
 		self._cu.cp(self.root_mnt / "initrd.img", self.efi_mnt)
+		return self.efi_mnt
 
 	def gen_autostart(self) -> None:
 		"""Generate autologin and autostart services"""
-		self._f.write("LANG=en_US.UTF-8\n", self.root_mnt / "etc" / "locale.conf")
-		self._f.write(f"{self.name}\n", self.root_mnt / "etc" / "hostname")
+		etc = self.root_mnt / "etc"
+		self._f.write("LANG=en_US.UTF-8\n", etc / "locale.conf")
+		self._f.write(f"{self.name}\n", etc / "hostname")
 		self._f.write("""# FALLBACKUP service
 [Unit]
 Description=Run FALLBACKUP script
@@ -363,29 +364,27 @@ RestartSec=1
 
 [Install]
 WantedBy=multi-user.target
-""", self.root_mnt / "etc" / "systemd" / "system" / "fallbackup.service")
+""", etc / "systemd" / "system" / "fallbackup.service")
 		self._cu.ln("/dev/null", self.root_mnt / "etc" / "systemd" / "system" / "getty@tty1.service")
 		self._cu.ln(
-			self.root_mnt / "etc" / "systemd" / "system" / "fallbackup.service",
-			self.root_mnt / "etc" / "systemd" / "system" / "multi-user.target.wants" / "fallbackup.service"
+			etc / "systemd" / "system" / "fallbackup.service",
+			etc / "systemd" / "system" / "multi-user.target.wants" / "fallbackup.service"
 		)
+		return etc
 
-	def cp_fallbackimager(self,
-		keymap: str | None = None,
-		examiner_name: str | None = None,
-		segment_size: str | int | Size | None = None,
-		notes: str | None = None,
-		verify: bool | None = None
-	) -> None:
+	def cp_fallbackimager(self, keymap: str | None = None, examiner: str | None = None) -> tuple[Path, Path]:
 		"""Copy fallbackimager to /opt/fallbackimager/ in installation"""
-		self._cu.cp(Path(__file__).parent.parent, self.root_mnt / "opt")
+		opt_path = self.root_mnt / "opt"
+		etc_path = self.root_mnt / self._config.settings.etc_path
+		self._cu.cp(Path(__file__).parent.parent, opt_path)
 		settings = Settings(self._config)
 		settings.keymap = keymap if keymap else self._config.fallbackup.default_keymap
-		settings.examiner_name = examiner_name if examiner_name else self._config.fallbackup.default_examiner_name
-		settings.segment_size = segment_size if segment_size else self._config.fallbackup.default_segment_size
-		settings.notes = notes if notes else self._config.default_settings.notes
-		settings.fallbackup_verify = verify if verify is not None else self._config.default_settings.fallbackup_verify
+		settings.examiner_name = examiner if examiner else self._config.fallbackup.default_examiner_name
+		settings.segment_size = self._config.fallbackup.default_segment_size
+		settings.notes = self._config.default_settings.notes
+		settings.fallbackup_verify = self._config.fallbackup.verify
 		settings.save(self.root_mnt / self._config.settings.etc_path)
+		return opt_path, etc_path
 
 	def umount(self) -> None:
 		"""Umount partitions and detach loop image"""
@@ -406,7 +405,7 @@ WantedBy=multi-user.target
 			except Exception as e:
 				exceptions.append(e)
 		if exceptions:
-			raise Exception("Errors occured while unmounting:\n" + "\n".join(f"{type(e.__name__)}: {e}" for e in exceptions))
+			raise Exception("Errors occured while unmounting:\n" + "\n".join(f"{type(e).__name__}: {e}" for e in exceptions))
 
 	def dd(self, bs: Size | str = "4M") -> Generator[str, ...]:
 		"""Run dd command to copy image to disk"""

@@ -19,9 +19,8 @@
 	examiner_name = ""
 	notes = "Backuped with ewfacquire / FallbackImager"
 	segment_size = "/40:1GiB"
-	ewfimager_verify = true
+	verify = true
 	keymap = "de"
-	fallbackup_verify = false
 
 [tui] # user interface 
 
@@ -112,8 +111,7 @@
 	#default image parameters
 	root_name = "FALLBACK"
 	efi_size = "1GiB"
-	root_size = "1GiB"
-	bu_size = "0%"
+	root_size = "100%"
 	bu_name = "BU"
 	bu_fs = "NTFS"
 	url = "http://deb.debian.org/debian"
@@ -139,6 +137,9 @@
 	]
 	local_debootstrap = "/var/cache/debootsrap"
 
+	# default keymap for fallbackimager
+	default_keymap = "de"
+
 	# common keymaps to suggest
 	suggested_keymaps = ["us-intl", "us", "uk", "de", "fr", "es", "it", "ru", "dk", "ara"]
 
@@ -150,3 +151,9 @@
 
 	# file path to the machine info file in JSON format
 	info_json = "%C_BU/%E_info.json"
+
+	# segment size for ewfimager
+	segment_size = "/40:1GiB"
+
+	# run ewfverify after acquisition
+	verify = false
