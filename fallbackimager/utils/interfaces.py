@@ -206,7 +206,7 @@ class Installer:
 		coreutils: CoreUtils | None = None
 	):
 		self._config = config if config else Config()
-		self.name = name if name else self._config.fallbackup.default_system_name
+		self.name = name if name else self._config.fallbackup.root_name
 		self.efi_size = efi_size if efi_size else self._config.fallbackup.efi_size
 		self.root_size = root_size if root_size else self._config.fallbackup.root_size
 		self.bu_name = bu_name if bu_name else self._config.fallbackup.bu_name
@@ -228,30 +228,38 @@ class Installer:
 		self._f = FWrite(self._cu)
 		self._loop = None
 
-	def init_disk(self, disk: Path | str | None = None, image: Path | str | None = None, image_size: Size | str | None = None) -> Path:
+	def init_disk(self, disk: Path | str) -> Path:
 		"""Initialize device to use as bootable disk"""
-		if not disk and not image:
-			raise ValueError("Either disk or image must be provided")
-		if disk:
-			self.disk = target = Path(disk).resolve()
-			self.image_size = self._cu.get_blockdev_size(self.disk)
-		elif image_size:
-			self.image_size = image_size if isinstance(image_size, Size) else Size(image_size)
-		else:
-			raise ValueError("Either disk or image_size must be provided")
-		if image:
-			self.image = Path(image).resolve()
-			self.image.open("wb").truncate(int(self.image_size))
-			self._loop = target = LoopDevice(self.image)
-			self.disk = self._loop.dev
-		self.efi_partition, self.root_partition, self.bu_partition = Disk(target).init_as_boot(
+		self.disk = Path(disk).resolve()
+		self.efi_partition, self.root_partition, self.bu_partition = Disk(self.disk).init_as_boot(
 			name = self.name,
 			efi_size = self.efi_size,
 			root_size = self.root_size,
 			bu_name = self.bu_name,
 			bu_fs = self.bu_fs
 		)
-		return target
+		return self.disk
+
+	def init_image(self, image: Path | str, image_size: Size | None = None, disk: Path | str | None = None) -> Path:
+		"""Initialize image and loop device"""
+		if disk:
+			self.disk = Path(disk).resolve()
+			self.image_size = self._cu.get_blockdev_size(self.disk)
+		elif image_size:
+			self.image_size = Size(image_size)
+		else:
+			raise ValueError("Either disk or image_size must be provided")
+		self.image = Path(image).resolve()
+		self.image.open("wb").truncate(int(self.image_size))
+		self._loop = LoopDevice(self.image)
+		self.efi_partition, self.root_partition, self.bu_partition = Disk(self._loop.dev).init_as_boot(
+			name = self.name,
+			efi_size = self.efi_size,
+			root_size = self.root_size,
+			bu_name = self.bu_name,
+			bu_fs = self.bu_fs
+		)
+		return self._loop.dev
 
 	def mount(self) -> tuple[Path, Path]:
 		"""Mount partitions"""
@@ -388,7 +396,7 @@ WantedBy=multi-user.target
 
 	def umount(self) -> None:
 		"""Umount partitions and detach loop image"""
-		exceptions = list()
+		exceptions = list[Exception]()
 		if self.efi_mnt:
 			try:
 				self._cu.umount(self.efi_mnt)

@@ -3,11 +3,9 @@
 
 from argparse import ArgumentParser
 from pathlib import Path
-from termcolor import colored
-from pyfiglet import Figlet
 from sys import exit
 from getpass import getpass, getuser
-from utils import CoreUtils, Size, DetectBlockDevs
+from utils import CoreUtils, Size
 from utils.interfaces import Installer
 from utils.config import Config, Settings
 
@@ -19,9 +17,7 @@ if __name__ == "__main__":
 	arg_parser = ArgumentParser(description="FALLBACKUP Installer GUI")
 	arg_parser.add_argument("-b", "--buname", type=str, help=f"Name of the backup partition (default: {config.fallbackup.bu_name})", metavar="SIZE|PERCENTAGE")
 	arg_parser.add_argument("-c", "--config", type=Path, help="Path to config file", metavar="FILE")
-	arg_parser.add_argument("-d", "--download", action="store_true",
-    	help=f"Download Debian, set path with -l/--local (default: {config.fallbackup.local_debootstrap})"
-	)
+	arg_parser.add_argument("-d", "--drive", type=Path, help=f"Target block device of installation", metavar="DEVICE")
 	default_name = settings.examiner_name if settings.examiner_name else config.default_settings.examiner_name if config.default_settings.examiner_name else __user__.upper()
 	arg_parser.add_argument("-e", "--examiner", type=str, default=default_name, help=f"Examiner name (default: {default_name})", metavar="STRING")
 	arg_parser.add_argument("--efisize", type=Size, help=f"Size of the EFI partition (default: {config.fallbackup.efi_size})", metavar="SIZE")
@@ -32,12 +28,13 @@ if __name__ == "__main__":
 	)
 	arg_parser.add_argument("-k", "--keymap", type=str, help=f"Initial keymap for the system (default: us)", metavar="STRING")
 	arg_parser.add_argument("-n", "--name", type=str, help=f"Name of the system / root partition (default: {config.fallbackup.root_name})", metavar="STRING")
-	arg_parser.add_argument("-o", "--rootsize", type=Size, help=f"Size of the root partition (default: {config.fallbackup.root_size})", metavar="SIZE|PERCENTAGE")
+	arg_parser.add_argument("-o", "--rootsize", type=str, help=f"Size of the root partition (default: {config.fallbackup.root_size.replace("%", "%%")})", metavar="SIZE|PERCENTAGE")
 	arg_parser.add_argument("-r", "--release", type=str, help=f"Release of Debian for debootstrap (default: {config.fallbackup.release})", metavar="STRING")
 	arg_parser.add_argument("-s", "--size", type=Size, help=f"Size of the image file (leave empty to autodetect from target device)", metavar="SIZE")
-	arg_parser.add_argument("-t", "--target", type=Path, help=f"Target device of installation (default: next available loop device, e.g. loop0)", metavar="DEVICE")
+
 	arg_parser.add_argument("-u", "--url", type=str, help=f"URL for debootstrap to download Debian (default: {config.fallbackup.url})", metavar="URL")
 	arg_parser.add_argument("-v", "--verify", action="store_true", help="Verify after acquisition by default")
+	arg_parser.add_argument("-w", "--download", action="store_true", help="Download Debian (set path with -l/--local)")
 	args = arg_parser.parse_args()
 	try:
 		coreutils = CoreUtils()
@@ -65,7 +62,12 @@ if __name__ == "__main__":
 		config = config,
 		coreutils = coreutils
 	)
-	print(f"Installing {installer.name} to {installer.init_disk(disk=args.target, image_size=args.size)}")
+	if args.image:
+		print(f"Installing {installer.name} to {installer.init_image(args.image, image_size=args.size, disk=args.drive)}")
+	elif args.drive:
+		print(f"Installing {installer.name} to {installer.init_disk(args.drive)}")
+	else:
+		raise ValueError("Either image or drive must be provided")
 	efi, root = installer.mount()
 	if args.local:
 		installer.debian_path = args.local
