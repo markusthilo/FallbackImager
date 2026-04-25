@@ -62,32 +62,29 @@ if __name__ == "__main__":
 		config = config,
 		coreutils = coreutils
 	)
+	if args.download:
+		for line in installer.debootstrap(path=args.local, release=args.release, url=args.url):
+			print(line)
 	if args.image:
 		print(f"Installing {installer.name} to {installer.init_image(args.image, image_size=args.size, disk=args.drive)}")
 	elif args.drive:
 		print(f"Installing {installer.name} to {installer.init_disk(args.drive)}")
 	else:
-		raise ValueError("Either image or drive must be provided")
+		exit(0)
 	efi, root = installer.mount()
 	if args.local:
 		installer.debian_path = args.local
 	print(f"Mounted root and EFI partitions to {root} and {efi}")
-	if args.download:
-		for line in installer.debootstrap(path=args.local if args.local else installer.root_mnt, release=args.release, url=args.url):
-			print(line)
-		if args.target and args.image:
-			print(f"Copied debion base to {installer.cp_root()}")
-	else:
-		print(f"Copied debin base to {installer.cp_root()}")
+	print(f"Copied debian base to {installer.cp_root(path=args.local)}")
 	print(f"Generated fstab:\n{installer.gen_fstab()}\n")
 	print(f"Generated bootloader in {installer.gen_boot()}")
 	print(f"Generated autostart configuration in {installer.gen_autostart()}")
 	opt_path, etc_path = installer.cp_fallbackimager(keymap = args.keymap, examiner = args.examiner)
 	print(f"Copied fallbackimager to {opt_path} and settings to {etc_path}")
-	### DEBUG ### installer.umount()
-	if args.image and args.target:
+	installer.umount()
+	if args.image and args.drive:
 		for line in installer.dd():
 			print(line)
-		print(f"Finished writing to {args.target}")
+		print(f"Finished writing to {args.drive}")
 	print("All done.")
 	exit(0)

@@ -610,6 +610,12 @@ class CoreUtils:
 		if stderr:
 			raise ChildProcessError(stderr)
 
+	def rmrf(self, path: Path | str) -> None:
+		"""Remove file or directory (rm -rf)"""
+		stdout, stderr = self.run(["rm", "-rf", f"{path}"])
+		if stderr:
+			raise ChildProcessError(stderr)
+
 class Mount:
 	"""Mount and keep while objet exists, set rw to 'force' to mount ro as rw"""
 

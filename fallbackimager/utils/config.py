@@ -52,8 +52,9 @@ class Settings:
 	"""Settings representing user selections"""
 
 	def __init__(self, config: Config | None = None):
-		self._config = config if config else Config()
-		self.path = Path.home().joinpath(self._config.settings.path)
+		self.path = Path.home().joinpath(config.settings.path)
+		self._default_settings = config.default_settings
+		self._head = config.settings.head
 		self.load()
 
 	def load(self) -> None:
@@ -61,28 +62,39 @@ class Settings:
 		try:
 			settings = loads(self.path.read_text())
 		except:
-			settings = self._config.default_settings
-		for key in self._config.default_settings:
+			settings = self._default_settings
+		for key in self._default_settings:
 			try:
 				self.__setattr__(key, settings[key])
 			except KeyError:
 				self.__setattr__(key, self._config.default_settings[key])
 
-	def save(self, path: Path | str | None = None) -> Path:
-		"""Save settings to file"""
-		path = Path(path) if path else self.path
-		path.parent.mkdir(parents=True, exist_ok=True)
-		text = self._config.settings.head
-		for key in self._config.default_settings:
+	def generate_text(self) -> str:
+		"""Generate text for settings file"""
+		text = self._head
+		for key in self._default_settings:
 			text += f"{key} = "
 			text += f'"{self.__dict__[key]}"' if isinstance(self.__dict__[key], str) else f"{repr(self.__dict__[key]).lower()}"
 			text += "\n"
-		path.write_text(text)
-		return path
+		return text
+
+	def save(self) -> None:
+		"""Save settings to file"""
+		self.path.parent.mkdir(parents=True, exist_ok=True)
+		self.path.write_text(self.generate_text())
 
 	def __repr__(self) -> str:
 		"""String representation"""
 		string = ""
-		for key in self._config.default_settings:
+		for key in self._default_settings:
 			string += f"{key}: {self.__dict__[key]}\n"
 		return string
+
+class FallbackupSettings(Settings):
+	"""Settings for FALLBACKUP"""
+
+	def __init__(self, config: Config | None = None):
+		self.path = Path.home().joinpath(config.fallbackup.settings_path.strip("/"))
+		self._default_settings = config.fallbackup_settings
+		self._head = config.fallbackup.settings_head
+		self.load()

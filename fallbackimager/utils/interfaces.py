@@ -4,10 +4,13 @@
 from pathlib import Path
 from time import sleep
 from subprocess import Popen
+from getpass import getuser
 from collections.abc import Generator
 from . import CoreUtils, LoopDevice
 from .size import Size
-from .config import Config, Settings
+from .config import Config, FallbackupSettings
+
+__user__ = getuser()
 
 class BlckD:
 	"""Interface for the software writeblocker blckd"""
@@ -275,6 +278,7 @@ class Installer:
 			self.debian_release = release
 		if url:
 			self.debian_url = url
+		self._cu.rmrf(self.debian_path)
 		proc = self._cu.popen(["debootstrap",
 			"--arch", self.debian_arch,
 			f"--include={','.join(self.debian_include)}",
@@ -285,12 +289,10 @@ class Installer:
 		for line in proc.stdout:
 			yield line.strip()
 
-	def cp_root(self, debian_path: Path | str | None = None, root_mnt: Path | str | None = None) -> Path:
+	def cp_root(self, path: Path | str | None = None) -> Path:
 		"""Copy files from src_root to root directory (/) in installation"""
-		if debian_path:
-			self.debian_path = Path(debian_path).resolve()
-		if root_mnt:
-			self.root_mnt = Path(root_mnt).resolve()
+		if path:
+			self.debian_path = Path(path).resolve()
 		if not self.debian_path.is_dir():
 			raise NotADirectoryError(f"Source {self.debian_path} is not a directory")
 		if not self.root_mnt.is_dir():
@@ -327,6 +329,7 @@ class Installer:
 		self._f.write(f"""# FALLBACKUP grub.cfg
 set default=0
 set timeout=2
+set timeout_style=menu
 search --no-floppy --fs-uuid --set=root {boot_uuid}
 
 menuentry "{self.name}" {{
@@ -334,7 +337,7 @@ menuentry "{self.name}" {{
 	insmod part_gpt
 	insmod ext2
 	search --no-floppy --fs-uuid --set=root {boot_uuid}
-	linux /vmlinuz root=UUID={root_uuid} rw acpi=off
+	linux /vmlinuz root=UUID={root_uuid} rw acpi=off loglevel=7 systemd.show_status=yes systemd.log_target=console systemd.log_level=info
 	initrd /initrd.img
 }}
 """,
@@ -345,54 +348,81 @@ menuentry "{self.name}" {{
 		return self.efi_mnt
 
 	def gen_autostart(self) -> None:
-		"""Generate autologin and autostart services"""
+		"""Boot into FALLBACKUP only: custom default.target, no getty / multi-user."""
 		etc = self.root_mnt / "etc"
+		sd = etc / "systemd" / "system"
 		self._f.write("LANG=en_US.UTF-8\n", etc / "locale.conf")
 		self._f.write(f"{self.name}\n", etc / "hostname")
+		self._f.write("""# Appliance-style boot: default.target -> this, so multi-user/getty never runs.
+# Sysinit, udev, journald, and fstab mounts still run; only the script is meant for operators.
+[Unit]
+Description=FALLBACKUP appliance
+DefaultDependencies=no
+Documentation=man:systemd.special(7)
+Requires=sysinit.target local-fs.target
+After=sysinit.target local-fs.target
+Wants=blockdevsro.service
+Wants=fallbackup.service
+Conflicts=shutdown.target
+Before=shutdown.target
+AllowIsolate=yes
+""", sd / "fallbackup.target")
+		self._f.write("""# Prepare block devices once before running FALLBACKUP UI
+[Unit]
+Description=Set non-system block devices read-only
+DefaultDependencies=no
+After=local-fs.target sysinit.target
+Before=fallbackup.service
+Wants=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/fallbackimager/bin/blockdevsro
+RemainAfterExit=yes
+
+[Install]
+WantedBy=fallbackup.target
+""", sd / "blockdevsro.service")
 		self._f.write("""# FALLBACKUP service
 [Unit]
 Description=Run FALLBACKUP script
-Conflicts=getty@tty1.service
-After=systemd-user-sessions.service
-Wants=systemd-user-sessions.service
+DefaultDependencies=no
+After=local-fs.target sysinit.target blockdevsro.service
+Requires=blockdevsro.service
 
 [Service]
-# Run as root and take over TTY1
 Type=simple
-ExecStart=/usr/bin/bash /opt/fallbackimager/fallbackup.sh
+ExecStart=/usr/bin/python3 /opt/fallbackimager/fallbackup.py
 User=root
 WorkingDirectory=/root
 StandardInput=tty-force
 StandardOutput=tty
 StandardError=tty
 TTYPath=/dev/tty1
-# Restarts the script if it crashes/exits
 Restart=always
 RestartSec=1
 
 [Install]
-WantedBy=multi-user.target
-""", etc / "systemd" / "system" / "fallbackup.service")
-		self._cu.ln("/dev/null", self.root_mnt / "etc" / "systemd" / "system" / "getty@tty1.service")
-		self._cu.ln(
-			etc / "systemd" / "system" / "fallbackup.service",
-			etc / "systemd" / "system" / "multi-user.target.wants" / "fallbackup.service"
-		)
+WantedBy=fallbackup.target
+""", sd / "fallbackup.service")
+		self._cu.ln("/etc/systemd/system/fallbackup.target", sd / "default.target")
 		return etc
 
 	def cp_fallbackimager(self, keymap: str | None = None, examiner: str | None = None) -> tuple[Path, Path]:
 		"""Copy fallbackimager to /opt/fallbackimager/ in installation"""
 		opt_path = self.root_mnt / "opt"
-		etc_path = self.root_mnt / self._config.settings.etc_path
+		settings_path = self.root_mnt / self._config.fallbackup.settings_path.strip("/")
 		self._cu.cp(Path(__file__).parent.parent, opt_path)
-		settings = Settings(self._config)
-		settings.keymap = keymap if keymap else self._config.fallbackup.default_keymap
-		settings.examiner_name = examiner if examiner else self._config.fallbackup.default_examiner_name
-		settings.segment_size = self._config.fallbackup.default_segment_size
-		settings.notes = self._config.default_settings.notes
-		settings.fallbackup_verify = self._config.fallbackup.verify
-		settings.save(self.root_mnt / self._config.settings.etc_path)
-		return opt_path, etc_path
+		settings = FallbackupSettings(self._config)
+		if keymap:
+			settings.keymap = keymap
+		if examiner:
+			settings.examiner_name = examiner
+		if not settings.examiner_name:
+			settings.examiner_name = __user__.upper()
+		self._cu.mkdir(settings_path.parent, parents=True)
+		self._f.write(settings.generate_text(), settings_path)
+		return opt_path, settings_path
 
 	def umount(self) -> None:
 		"""Umount partitions and detach loop image"""

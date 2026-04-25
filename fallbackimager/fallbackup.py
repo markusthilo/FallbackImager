@@ -9,7 +9,7 @@ from json import dump
 from traceback import format_exc
 from __version__ import __version__
 from utils import CoreUtils, Size, DetectBlockDevs, Mount
-from utils.config import Config, Settings
+from utils.config import Config, FallbackupSettings
 from utils.ewf import EWFImager
 
 while __name__ == "__main__":
@@ -17,7 +17,7 @@ while __name__ == "__main__":
 		try:	# catch all errors to restart or shutdown system if script fails
 			coreutils = CoreUtils()
 			config = Config()
-			settings = Settings(config)
+			settings = FallbackupSettings(config)
 			print(colored(Figlet(font="cyberlarge").renderText("FALLBACKUP"), "yellow"))
 			print(colored(f"Forenic Backup Software, Version {__version__}, GPL-3.0", "yellow"))
 			print(colored("This is part of the FallbackImager project: https://codeberg.org/markusthilo/FallbackImager", "yellow"))
@@ -28,7 +28,7 @@ while __name__ == "__main__":
 			print(f"Suggestions: {', '.join(config.fallbackup.suggested_keymaps)}")
 			try:
 				selected = settings.keymap
-##### DEBUG #####				coreutils.loadkeys(settings.keymap)
+				coreutils.loadkeys(settings.keymap)
 				print(f"Current	keymap: {selected}, hit enter to keep.")
 			except:
 				selected = None
@@ -107,14 +107,14 @@ while __name__ == "__main__":
 					else:
 						segment_size = settings.segment_size
 						break
-				default = "yes" if settings.fallbackup_verify else "no"
+				default = "yes" if settings.verify else "no"
 				inp = input(f"Run ewfverify after acquisition? (yes/no, just hit Enter for {default}): ").strip().lower()
 				if inp in ("y", "yes"):
 					verify = True
 				elif inp in ("n", "no"):
 					verify = False
 				else:
-					verify = settings.fallbackup_verify
+					verify = settings.verify
 				descriptions = dict()
 				notes = dict()
 				for source in sources:
@@ -142,7 +142,7 @@ while __name__ == "__main__":
 					break
 			settings.examiner_name = examiner_name
 			settings.segment_size = segment_size
-			settings.fallbackup_verify = verify
+			settings.verify = verify
 			settings.save()
 			coreutils.cls()	########## Target device ##########
 			print(colored(Figlet(font="rectangles").renderText("Target"), "yellow"))

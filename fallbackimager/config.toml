@@ -5,9 +5,6 @@
 	# settings file path relative to home of user
 	path = ".config/fallbackimager/settings.toml"
 
-	# settings file path for FALLBACKUP
-	etc_path = "/etc/fallbackimager/settings.toml"
-
 	# head of settings TOML file
 	head = "# Settings for FallbackImager\n\n"
 
@@ -20,7 +17,6 @@
 	notes = "Backuped with ewfacquire / FallbackImager"
 	segment_size = "/40:1GiB"
 	verify = true
-	keymap = "de"
 
 [tui] # user interface 
 
@@ -137,9 +133,6 @@
 	]
 	local_debootstrap = "/var/cache/debootsrap"
 
-	# default keymap for fallbackimager
-	default_keymap = "de"
-
 	# common keymaps to suggest
 	suggested_keymaps = ["us-intl", "us", "uk", "de", "fr", "es", "it", "ru", "dk", "ara"]
 
@@ -152,8 +145,16 @@
 	# file path to the machine info file in JSON format
 	info_json = "%C_BU/%E_info.json"
 
-	# segment size for ewfimager
-	segment_size = "/40:1GiB"
+	# settings file path
+	settings_path = "etc/fallbackimager/settings.toml"
 
-	# run ewfverify after acquisition
+	# head of settings TOML file
+	settings_head = "# Settings for FALLBACKUP\n\n"
+
+[fallbackup_settings]	# default settings for FALLBACKUP
+
+	keymap = "de"
+	examiner_name = ""
+	notes = "Backuped with ewfacquire / FALLBACKUP"
+	segment_size = "/40:1GiB"
 	verify = false
