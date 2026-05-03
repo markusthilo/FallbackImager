@@ -337,7 +337,7 @@ menuentry "{self.name}" {{
 	insmod part_gpt
 	insmod ext2
 	search --no-floppy --fs-uuid --set=root {boot_uuid}
-	linux /vmlinuz root=UUID={root_uuid} rw acpi=off loglevel=7 systemd.show_status=yes systemd.log_target=console systemd.log_level=info
+	linux /vmlinuz root=UUID={root_uuid} rw acpi=off
 	initrd /initrd.img
 }}
 """,
@@ -348,25 +348,11 @@ menuentry "{self.name}" {{
 		return self.efi_mnt
 
 	def gen_autostart(self) -> None:
-		"""Boot into FALLBACKUP only: custom default.target, no getty / multi-user."""
+		"""Locale, hostname, root autologin on tty1, blockdevsro before FALLBACKUP."""
 		etc = self.root_mnt / "etc"
 		sd = etc / "systemd" / "system"
 		self._f.write("LANG=en_US.UTF-8\n", etc / "locale.conf")
 		self._f.write(f"{self.name}\n", etc / "hostname")
-		self._f.write("""# Appliance-style boot: default.target -> this, so multi-user/getty never runs.
-# Sysinit, udev, journald, and fstab mounts still run; only the script is meant for operators.
-[Unit]
-Description=FALLBACKUP appliance
-DefaultDependencies=no
-Documentation=man:systemd.special(7)
-Requires=sysinit.target local-fs.target
-After=sysinit.target local-fs.target
-Wants=blockdevsro.service
-Wants=fallbackup.service
-Conflicts=shutdown.target
-Before=shutdown.target
-AllowIsolate=yes
-""", sd / "fallbackup.target")
 		self._f.write("""# Prepare block devices once before running FALLBACKUP UI
 [Unit]
 Description=Set non-system block devices read-only
@@ -381,32 +367,20 @@ ExecStart=/opt/fallbackimager/bin/blockdevsro
 RemainAfterExit=yes
 
 [Install]
-WantedBy=fallbackup.target
+WantedBy=getty@tty1.service
 """, sd / "blockdevsro.service")
-		self._f.write("""# FALLBACKUP service
-[Unit]
-Description=Run FALLBACKUP script
-DefaultDependencies=no
-After=local-fs.target sysinit.target blockdevsro.service
-Requires=blockdevsro.service
-
-[Service]
-Type=simple
-ExecStart=/usr/bin/python3 /opt/fallbackimager/fallbackup.py
-User=root
-WorkingDirectory=/root
-StandardInput=tty-force
-StandardOutput=tty
-StandardError=tty
-TTYPath=/dev/tty1
-Restart=always
-RestartSec=1
-
-[Install]
-WantedBy=fallbackup.target
-""", sd / "fallbackup.service")
-		self._cu.ln("/etc/systemd/system/fallbackup.target", sd / "default.target")
-		return etc
+		getty_dropin = sd / "getty@tty1.service.d"
+		self._cu.mkdir(getty_dropin, parents=True, chown=False)
+		self._f.write("""[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin root --noclear - $TERM
+""", getty_dropin / "autologin.conf")
+		self._f.write("""# Run FALLBACKUP only on tty1
+if [[ "$(tty)" == "/dev/tty1" ]]; then
+    sleep 4
+    python3.14 /opt/fallbackimager/fallbackup.py
+fi
+""", self.root_mnt / "root" / ".bash_profile")
 
 	def cp_fallbackimager(self, keymap: str | None = None, examiner: str | None = None) -> tuple[Path, Path]:
 		"""Copy fallbackimager to /opt/fallbackimager/ in installation"""

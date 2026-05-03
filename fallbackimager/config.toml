@@ -105,13 +105,13 @@
 [fallbackup]	# configuration for fallbackup / boot image
 
 	#default image parameters
-	root_name = "FALLBACK"
+	root_name = "FALLBACKUP"
 	efi_size = "1GiB"
 	root_size = "100%"
 	bu_name = "BU"
 	bu_fs = "NTFS"
 	url = "http://deb.debian.org/debian"
-	release = "stable"
+	release = "unstable"
 	arch = "amd64"
 	debootstrap_include = [
 		"linux-image-amd64",
@@ -121,10 +121,11 @@
 		"coreutils",
 		"bash",
 		"util-linux",
+		"util-linux-extra",
 		"kmod",
-		"python3",
-		"python3-termcolor",
-		"python3-pyfiglet",
+		"kbd",
+		"console-data",
+		"python3.14",
 		"ewf-tools",
 		"e2fsprogs",
 		"ntfs-3g",
@@ -134,7 +135,7 @@
 	local_debootstrap = "/var/cache/debootsrap"
 
 	# common keymaps to suggest
-	suggested_keymaps = ["us-intl", "us", "uk", "de", "fr", "es", "it", "ru", "dk", "ara"]
+	suggested_keymaps = ["us", "uk", "de", "fr", "es", "it", "ru", "dk"]
 
 	# file path for the machine info file (timestamps, hardware details etc.)
 	# %C = case number

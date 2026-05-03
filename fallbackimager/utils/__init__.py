@@ -49,11 +49,6 @@ class CoreUtils:
 	### static methods where no root privileges are required ###
 
 	@staticmethod
-	def cls() -> None:
-		"""Clear screen"""
-		run(["clear"])
-
-	@staticmethod
 	def get_host() -> str:
 		return f"{node()} ({system()} {release()} {machine()})"
 
@@ -332,17 +327,9 @@ class CoreUtils:
 		return not any(path.iterdir())
 
 	@staticmethod
-	def get_keymaps() -> list[str, ...]:
-		"""Get available keymaps"""
-		return run(["localectl", "list-keymaps"], capture_output=True, text=True).stdout.strip().split("\n")
-
-	@staticmethod
 	def loadkeys(keymap: str) -> None:
 		"""Load keymap"""
-		stdout, stderr = run(["loadkeys", f"{keymap}"], capture_output=True, text=True)
-		if stderr:
-			raise ChildProcessError(stderr)
-		return stdout
+		return run(["loadkeys", f"{keymap}"], capture_output=True, text=True).stderr.strip()
 
 	### root / sudo required ###
 
