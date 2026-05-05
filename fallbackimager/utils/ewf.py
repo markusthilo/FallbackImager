@@ -104,7 +104,7 @@ class EWFImager:
 
 	def log(self, msg: str) -> None:
 		'''Log message'''
-		if self._logfh:
+		if self._logfh and msg:
 			print(msg, file=self._logfh)
 		return msg
 
@@ -112,6 +112,18 @@ class EWFImager:
 		'''Close log file'''
 		if self._logfh:
 			self._logfh.close()
+
+	def _log_stdout(self, stdout: str) -> str | None:
+		'''Log stdout from ewfacquire or ewfverify'''
+		line = stdout.strip()
+		if line and not ( stdout.startswith("acquired ")
+			or stdout.startswith("verified ")
+			or stdout.startswith("completion in ")
+			or stdout.startswith("Status: ")
+			or stdout.startswith("This could take a while.")
+		):
+			self.log(line)
+		return line
 
 	def _gen_path(self, raw: str) -> Path:
 		string = raw.replace("%C", self.case_number).replace("%D", self.description)
@@ -130,20 +142,6 @@ class EWFImager:
 		if self._config.ewf.use_chunk_data:
 			opts.append("-x")
 		return opts
-
-	def _check_stdout(self, stdout: str) -> str | None:
-		'''Echo stdout from ewfacquir or ewfverify'''
-		stdout = stdout.strip()
-		if not stdout:
-			return
-		if ( stdout.startswith("acquired ")
-			or stdout.startswith("verified ")
-			or stdout.startswith("completion in ")
-			or stdout.startswith("Status: ")
-			or stdout.startswith("This could take a while.")
-		):
-			return stdout
-		return self.log(stdout)
 
 	def ewfacquire(self) -> PipedPopen:
 		'''Run ewfacquire'''
@@ -223,18 +221,18 @@ class EWFImager:
 		self.log(f"\nRunning: {self.proc}\n")
 		self.infos['ewfacquire_success'] = False
 		for stdout in self.proc.stdout:
-			if line := self._check_stdout(stdout):
-				if line.startswith('ewfacquire 20'):
-					self.infos["imager"] = f"EWFImager {__version__} / {line.strip()}"
-				elif line.startswith('MD5 hash calculated '):
-					self.infos['ewfacquire_calculated_md5'] = line.split(':')[1].strip()
-				elif line.startswith('SHA1 hash calculated '):
-					self.infos['ewfacquire_calculated_sha1'] = line.split(':')[1].strip()
-				elif line.startswith('SHA256 hash calculated '):
-					self.infos['ewfacquire_calculated_sha256'] = line.split(':')[1].strip()
-				elif line.startswith('ewfacquire: SUCCESS'):
-					self.infos['ewfacquire_success'] = True
-				yield line
+			line = self._log_stdout(stdout)
+			if line.startswith('ewfacquire 20'):
+				self.infos["imager"] = f"EWFImager {__version__} / {line.strip()}"
+			elif line.startswith('MD5 hash calculated '):
+				self.infos['ewfacquire_calculated_md5'] = line.split(':')[1].strip()
+			elif line.startswith('SHA1 hash calculated '):
+				self.infos['ewfacquire_calculated_sha1'] = line.split(':')[1].strip()
+			elif line.startswith('SHA256 hash calculated '):
+				self.infos['ewfacquire_calculated_sha256'] = line.split(':')[1].strip()
+			elif line.startswith('ewfacquire: SUCCESS'):
+				self.infos['ewfacquire_success'] = True
+			yield line
 		self.stderr = self.proc.stderr.read()
 
 	def chown_target(self) -> None:
@@ -263,22 +261,24 @@ class EWFImager:
 		self.log(f"\nRunning: {self.proc}\n")
 		self.infos['ewfverify_success'] = False
 		for stdout in self.proc.stdout:
-			if line := self._check_stdout(stdout):
-				if line.startswith('MD5 hash stored '):
-					self.infos['ewfverify_stored_md5'] = line.split(':')[1].strip()
-				elif line.startswith('SHA1 hash stored '):
-					self.infos['ewfverify_stored_sha1'] = line.split(':')[1].strip()
-				elif line.startswith('SHA256 hash stored '):
-					self.infos['ewfverify_stored_sha256'] = line.split(':')[1].strip()
-				elif line.startswith('MD5 hash calculated '):
-					self.infos['ewfverify_calculated_md5'] = line.split(':')[1].strip()
-				elif line.startswith('SHA1 hash calculated '):
-					self.infos['ewfverify_calculated_sha1'] = line.split(':')[1].strip()
-				elif line.startswith('SHA256 hash calculated '):
-					self.infos['ewfverify_calculated_sha256'] = line.split(':')[1].strip()
-				elif line.startswith('ewfverify: SUCCESS'):
-					self.infos['ewfverify_success'] = True
-				yield line
+			line = self._log_stdout(stdout)
+			if line.startswith('ewfacquire 20'):
+				self.infos["verification"] = f"EWFInspector {__version__} / {line.strip()}"
+			if line.startswith('MD5 hash stored '):
+				self.infos['ewfverify_stored_md5'] = line.split(':')[1].strip()
+			elif line.startswith('SHA1 hash stored '):
+				self.infos['ewfverify_stored_sha1'] = line.split(':')[1].strip()
+			elif line.startswith('SHA256 hash stored '):
+				self.infos['ewfverify_stored_sha256'] = line.split(':')[1].strip()
+			elif line.startswith('MD5 hash calculated '):
+				self.infos['ewfverify_calculated_md5'] = line.split(':')[1].strip()
+			elif line.startswith('SHA1 hash calculated '):
+				self.infos['ewfverify_calculated_sha1'] = line.split(':')[1].strip()
+			elif line.startswith('SHA256 hash calculated '):
+				self.infos['ewfverify_calculated_sha256'] = line.split(':')[1].strip()
+			elif line.startswith('ewfverify: SUCCESS'):
+				self.infos['ewfverify_success'] = True
+			yield line
 		self.stderr = self.proc.stderr.read()
 
 class EWFInspector(EWFImager):
@@ -287,13 +287,16 @@ class EWFInspector(EWFImager):
 	def __init__(self,
 		target_file: Path | str,
 		log: Path | str | None = None,
+		json: Path | str | None = None,
 		config: Config | None = None
 	):
 		self.target_file = Path(target_file)	# ewf/e01 file
 		self._config = config if config else Config()
 		self.log_file = Path(log) if log else None
 		self._logfh = None
-		self.infos = dict()
+		self.infos = Json(json) if json else dict()
+		self.infos["host"] = self._cu.get_host()
+		self.stderr = ""
 
 	def start_log(self) -> None:
 		'''Open new log file'''
@@ -301,7 +304,7 @@ class EWFInspector(EWFImager):
 			self._logfh = self.log_file.open("w")
 			print(f"{self.target_file}", file=self._logfh)
 			print("=" * len(f"{self.target_file}"), file=self._logfh)
-			print('', file=self._logfh)
+			print(file=self._logfh)
 
 	def ewfinfo(self) -> PipedPopen:
 		'''Run ewfinfo'''

@@ -55,7 +55,7 @@
 	# functions, default = false
 	use_chunk_data = false
 
-	[ewfacquire]  # configuration for ewfacquire
+[ewfacquire]  # configuration for ewfacquire
 
 	# directory path for the parent of the EWF/E01 and log/info files
 	# %C = case number

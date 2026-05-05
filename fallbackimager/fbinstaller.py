@@ -5,6 +5,7 @@ from argparse import ArgumentParser
 from pathlib import Path
 from sys import exit
 from getpass import getpass, getuser
+from __version__ import __version__
 from utils import CoreUtils, Size
 from utils.interfaces import Installer
 from utils.config import Config, Settings
@@ -14,7 +15,7 @@ __user__ = getuser()
 if __name__ == "__main__":
 	config = Config()
 	settings = Settings(config)
-	arg_parser = ArgumentParser(description="FALLBACKUP Installer GUI")
+	arg_parser = ArgumentParser(description=f"FALLBACKUP Installer GUI v{__version__}")
 	arg_parser.add_argument("-b", "--buname", type=str, help=f"Name of the backup partition (default: {config.fallbackup.bu_name})", metavar="SIZE|PERCENTAGE")
 	arg_parser.add_argument("-c", "--config", type=Path, help="Path to config file", metavar="FILE")
 	arg_parser.add_argument("-d", "--drive", type=Path, help=f"Target block device of installation", metavar="DEVICE")

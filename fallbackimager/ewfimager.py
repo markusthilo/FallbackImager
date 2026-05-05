@@ -8,20 +8,23 @@ from pyfiglet import Figlet
 from time import sleep
 from sys import exit
 from getpass import getpass, getuser
+from __version__ import __version__
 from utils import CoreUtils, Size, DetectBlockDevs, Mount
 from utils.interfaces import BlckD
-from utils.config import Config
+from utils.config import Config, Settings
 from utils.ewf import EWFImager
 
 __user__ = getuser()
 
 if __name__ == "__main__":
-	arg_parser = ArgumentParser(description="CLI for EWFImager")
+	config = Config()
+	settings = Settings(config)
+	arg_parser = ArgumentParser(description=f"CLI for EWFImager v{__version__}")
 	arg_parser.add_argument("-B", "--bytes_to_acquire", type=Size,
 		help="specify the number of bytes to acquire (default is all bytes)", metavar="BYTES"
 	)
 	arg_parser.add_argument("-c", "--config", type=Path, help="Path to config file", metavar="FILE")
-	arg_parser.add_argument("-C", "--case_number", type=str, required=True, help="Case number (reqired)", metavar="STRING")
+	arg_parser.add_argument("-C", "--case_number", type=str, required=True, help="Case number (required)", metavar="STRING")
 	arg_parser.add_argument("-d", "--destination", type=Path,
 		help="Set the destination directory or mountable block device (e.g. partition /dev/sdb1).",
 		metavar="DIRECTORY|BLOCKDEVICE"
@@ -30,8 +33,8 @@ if __name__ == "__main__":
 		help="Description (required, example: PC01 HD01)", metavar="STRING"
 	)
 	default_name = settings.examiner_name if settings.examiner_name else config.default_settings.examiner_name if config.default_settings.examiner_name else __user__.upper()
-	arg_parser.add_argument("-e", "--examiner_name", type=str, default=default_name, help=f"Examiner name (default: {default_name})", metavar="STRING")
-	arg_parser.add_argument("-E", "--evidence_number", type=str, required=True, help="Evidence number", metavar="STRING")
+	arg_parser.add_argument("-e", "--examiner_name", type=str, help=f"Examiner name (default: {default_name})", metavar="STRING")
+	arg_parser.add_argument("-E", "--evidence_number", type=str, required=True, help="Evidence number (required)", metavar="STRING")
 	arg_parser.add_argument("--force_rw_mount", action="store_true",
 		help="Force mount -rw if destination is a block device - CAUTION: sets target device and parent to rw!"
 	)
@@ -42,19 +45,34 @@ if __name__ == "__main__":
 		help="Specify the media flags, options: logical, physical (try to detect if not set)",
 		metavar="STRING"
 	)
-	arg_parser.add_argument("-N", "--notes", type=str, default=EWFImager.DEFAULT_NOTES,
-		help=f"Notes, e.g. used write blocker, default: {EWFImager.DEFAULT_NOTES}", metavar="STRING"
+	arg_parser.add_argument("-N", "--notes", type=str,
+		help=f"Notes, e.g. used write blocker, default: {settings.notes}", metavar="STRING"
 	)
 	arg_parser.add_argument("-o", "--offset", type=Size,
 		help="Specify the offset to start to acquire (default is 0)", metavar="BYTES"
 	)
+	arg_parser.add_argument("-q", "--quick", action="store_true",
+		help="Do not run ewfverify after ewfacquire" + (" (default)" if  not settings.verify else "")
+	)
 	arg_parser.add_argument("-R", "--resume", action="store_true",
 		help="Resume acquiry at a safe point (if something went wrong before)"
 	)
-	arg_parser.add_argument("-S", "--segment_size", type=str, default=EWFImager.DEFAULT_SEGMENT_SIZE,
-			help=f"Segment file size in MiB, GiB, TiB or /n*b (default is {EWFImager.DEFAULT_SEGMENT_SIZE})",
-			metavar="BYTES|STRING"
-		)
+	arg_parser.add_argument("-S", "--segment_size", type=str,
+		help=f"Segment file size in MiB, GiB, TiB or /n:s (n = max. quantity, s = min. size, default is {settings.segment_size})",
+		metavar="BYTES|STRING"
+	)
+	arg_parser.add_argument("-T", "--toc", type=Path, help="TOC file (table of contents of optical disc) in CUE format",
+		metavar="FILE"
+	)
+	arg_parser.add_argument("-v", "--verify", action="store_true",
+		help="Run ewfverify after ewfacquire" + (" (default)" if settings.verify else "")
+	)
+	arg_parser.add_argument("-2", "--second_target", type=Path,
+		help="Specify a secondary target file (without extension) to write to", metavar="FILE"
+	)
+	arg_parser.add_argument("sources", nargs="*", type=Path,
+			help="The source file(s) or device", metavar="FILE|DEVICE"
+	)
 	args = arg_parser.parse_args()
 	add_options = list()
 	if args.bytes_to_acquire:
@@ -65,8 +83,8 @@ if __name__ == "__main__":
 		add_options.append("-R")
 	if args.toc:
 		add_options.extend(("-T", args.toc))
-	if args.secondary_target:
-		add_options.extend(("-2", args.secondary_target))
+	if args.second_target:
+		add_options.extend(("-2", args.second_target))
 	try:
 		coreutils = CoreUtils()
 	except:
@@ -81,10 +99,13 @@ if __name__ == "__main__":
 				break
 		if not coreutils:
 			raise OSError("No valid password given")
+	if args.config:
+		config = Config(args.config)
+		settings = Settings(config)
 	if args.sources:
 		sources = args.sources
 	else:
-		coreutils.cls()
+		print()
 		warning = Figlet(font="big").renderText("Warning")
 		blckd = BlckD(coreutils)
 		if blckd.is_available():
@@ -172,13 +193,13 @@ if __name__ == "__main__":
 	imager.start_log()
 	for line in imager.ewfacquire():
 		print(line)
-	if imager.sterr:
-		raise ChildProcessError(imager.sterr)
-	if args.verify:
+	if imager.stderr:
+		raise ChildProcessError(imager.stderr)
+	if args.verify or (settings.verify and not args.quick):
 		for line in imager.ewfverify():
 			print(line)
-		if imager.sterr:
-			raise ChildProcessError(imager.sterr)
+		if imager.stderr:
+			raise ChildProcessError(imager.stderr)
 	imager.infos.write()
 	imager.close_log()
 	imager.chown_target()
