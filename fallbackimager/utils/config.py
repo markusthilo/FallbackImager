@@ -51,7 +51,7 @@ class Config:
 class Settings:
 	"""Settings representing user selections"""
 
-	def __init__(self, config: Config | None = None):
+	def __init__(self, config: Config):
 		self.path = Path.home().joinpath(config.settings.path)
 		self._default_settings = config.default_settings
 		self._head = config.settings.head
@@ -93,8 +93,8 @@ class Settings:
 class FallbackupSettings(Settings):
 	"""Settings for FALLBACKUP"""
 
-	def __init__(self, config: Config | None = None):
-		self.path = Path.home().joinpath(config.fallbackup.settings_path.strip("/"))
+	def __init__(self, config: Config, path: Path | str | None = None):
+		self.path = Path(path) if path else Path(config.fallbackup.settings_path.rstrip("/"))
 		self._default_settings = config.fallbackup_settings
 		self._head = config.fallbackup.settings_head
 		self.load()

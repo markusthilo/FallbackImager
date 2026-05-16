@@ -353,22 +353,6 @@ menuentry "{self.name}" {{
 		sd = etc / "systemd" / "system"
 		self._f.write("LANG=en_US.UTF-8\n", etc / "locale.conf")
 		self._f.write(f"{self.name}\n", etc / "hostname")
-		self._f.write("""# Prepare block devices once before running FALLBACKUP UI
-[Unit]
-Description=Set non-system block devices read-only
-DefaultDependencies=no
-After=local-fs.target sysinit.target
-Before=fallbackup.service
-Wants=local-fs.target
-
-[Service]
-Type=oneshot
-ExecStart=/opt/fallbackimager/bin/blockdevsro
-RemainAfterExit=yes
-
-[Install]
-WantedBy=getty@tty1.service
-""", sd / "blockdevsro.service")
 		getty_dropin = sd / "getty@tty1.service.d"
 		self._cu.mkdir(getty_dropin, parents=True, chown=False)
 		self._f.write("""[Service]
@@ -377,26 +361,31 @@ ExecStart=-/sbin/agetty --autologin root --noclear - $TERM
 """, getty_dropin / "autologin.conf")
 		self._f.write("""# Run FALLBACKUP only on tty1
 if [[ "$(tty)" == "/dev/tty1" ]]; then
+    /opt/fallbackimager/bin/blockdevsro
     sleep 4
-    python3.14 /opt/fallbackimager/fallbackup.py
+	while true; do
+		python3.14 /opt/fallbackimager/fallbackup.py
+	done
 fi
 """, self.root_mnt / "root" / ".bash_profile")
 
-	def cp_fallbackimager(self, keymap: str | None = None, examiner: str | None = None) -> tuple[Path, Path]:
+	def cp_fallbackimager(self) -> tuple[Path, Path]:
 		"""Copy fallbackimager to /opt/fallbackimager/ in installation"""
 		opt_path = self.root_mnt / "opt"
-		settings_path = self.root_mnt / self._config.fallbackup.settings_path.strip("/")
 		self._cu.cp(Path(__file__).parent.parent, opt_path)
-		settings = FallbackupSettings(self._config)
+		return opt_path
+
+	def gen_settings(self, keymap: str | None = None, examiner: str | None = None) -> Path:
+		"""Generate settings file"""
+		settings_path = self.root_mnt / self._config.fallbackup.settings_path.strip("/")
+		settings = FallbackupSettings(self._config, path=settings_path)
 		if keymap:
 			settings.keymap = keymap
 		if examiner:
 			settings.examiner_name = examiner
-		if not settings.examiner_name:
-			settings.examiner_name = __user__.upper()
 		self._cu.mkdir(settings_path.parent, parents=True)
 		self._f.write(settings.generate_text(), settings_path)
-		return opt_path, settings_path
+		return settings_path
 
 	def umount(self) -> None:
 		"""Umount partitions and detach loop image"""

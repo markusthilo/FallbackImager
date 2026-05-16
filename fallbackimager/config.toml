@@ -135,7 +135,7 @@
 	local_debootstrap = "/var/cache/debootsrap"
 
 	# common keymaps to suggest
-	suggested_keymaps = ["us", "uk", "de", "fr", "es", "it", "ru", "dk"]
+	suggested_keymaps = ["us", "uk", "de-latin1", "fr", "es", "it", "ru", "dk"]
 
 	# file path for the machine info file (timestamps, hardware details etc.)
 	# %C = case number
@@ -147,14 +147,14 @@
 	info_json = "%C_BU/%E_info.json"
 
 	# settings file path
-	settings_path = "etc/fallbackimager/settings.toml"
+	settings_path = "/etc/fallbackimager/settings.toml"
 
 	# head of settings TOML file
 	settings_head = "# Settings for FALLBACKUP\n\n"
 
 [fallbackup_settings]	# default settings for FALLBACKUP
 
-	keymap = "de"
+	keymap = "de-latin1"
 	examiner_name = ""
 	notes = "Backuped with ewfacquire / FALLBACKUP"
 	segment_size = "/40:1GiB"

@@ -15,6 +15,8 @@ while __name__ == "__main__":
 		coreutils = CoreUtils()
 		config = Config()
 		settings = FallbackupSettings(config)
+		print()
+		print()
 		print(" _____ _    _     _     ____    _    ____ _  ___   _ ____")
 		print("|  ___/ \\  | |   | |   | __ )  / \\  / ___| |/ / | | |  _ \\")
 		print("| |_ / _ \\ | |   | |   |  _ \\ / _ \\| |   | ' /| | | | |_) |")
@@ -24,7 +26,7 @@ while __name__ == "__main__":
 		print(f"Forenic Backup Software, Version {__version__}, GPL-3.0")
 		print("This is part of the FallbackImager project: https://codeberg.org/markusthilo/FallbackImager")
 		print()
-		print("Hint: Ctr+C will interrupt and return here to start over.", "blue")
+		print("Hint: Ctr+C will interrupt and return here to start over.")
 		print()
 		selected = settings.keymap
 		keymaps = ", ".join(config.fallbackup.suggested_keymaps)
@@ -38,14 +40,17 @@ while __name__ == "__main__":
 			if inp := input("> ").strip().lower():
 				if stderr := coreutils.loadkeys(inp):
 					print(f"Invalid keymap: {inp}")
+					selected = None
+				else:
+					selected = inp
 			elif selected:
 				break
 		print()
 		rootdevs = tuple(coreutils.get_not_mounted_rootdevs(no_zram=True, no_loop=True))
 		if not rootdevs:
-			raise SystemExit("Did not find block devices to backup")
+			raise RuntimeWarning("Did not find block devices to backup")
 		print(f"Enter actual date and time including time zone, e.g. {strftime('%Y-%m-%d %H:%M %Z')}")
-		print("The entry is stored in the info file without being checked for validity You might add other briefinfos.")
+		print("The entry is stored in the info file without being checked for validity. You might add other brief infos.")
 		print("The moment you hit Enter the hardware time is read and will also be stored in the info file.")
 		while True:	########## Date & Time ##########
 			try:
@@ -166,6 +171,9 @@ while __name__ == "__main__":
 				while not any(blockdevs.get_new()):
 					sleep(1)
 				new_partitions = [dev for dev in blockdevs.get_new() if coreutils.is_partition(dev)]
+				if not new_partitions:
+					print("Attached device has no partitions")
+					continue
 				if len(new_partitions) == 1:
 					dst_partition = new_partitions[0]
 				else:
@@ -261,13 +269,13 @@ while __name__ == "__main__":
 		print("Finished")
 		if error_text:
 			print(error_text)
-	except Exception as e:
-		if not isinstance(e, KeyboardInterrupt):
+	except BaseException as e:
+		if not isinstance(e, KeyboardInterrupt) and not isinstance(e, Warning):
 			print(format_exc())
 	print()
 	while True:
 		inp = input("Exit and shutdown or restart acquisition? (exit/restart): ").strip().lower()
 		if inp == "exit":
-			coreutils.shutdown()
+			coreutils.poweroff()
 		elif inp == "restart":
 			break
