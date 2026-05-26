@@ -143,38 +143,44 @@ class EWFImager:
 			opts.append("-x")
 		return opts
 
-	def ewfacquire(self) -> PipedPopen:
+	def _acquire_options(self) -> list[str, ...]:
+		'''Generate options for ewfacquire and ewfacquirestream'''
+		opts = list()
+		opts.extend(self._basic_options())
+		if self._config.ewfacquire.sectors_per_chunk:
+			opts.extend(["-b", f"{self._config.ewfacquire.sectors_per_chunk}"])
+		if self._config.ewfacquire.compression_values:
+			opts.extend(["-c", self._config.ewfacquire.compression_values])
+		if self._config.ewfacquire.error_granularity:
+			opts.extend(["-g", f"{self._config.ewfacquire.error_granularity}"])
+		if self._config.ewfacquire.read_error_retries:
+			opts.extend(["-r", f"{self._config.ewfacquire.read_error_retries}"])
+		if self._config.ewfacquire.swap_byte_pairs:
+			opts.append("-s")
+		if self._config.ewfacquire.zero_sectors:
+			opts.append("-w")
+		if self.case_number:
+			opts.extend(["-C", self.case_number])
+		if self.examiner_name:
+			opts.extend(["-e", self.examiner_name])
+		if self.evidence_number:
+			opts.extend(["-E", self.evidence_number])
+		if self.description:
+			opts.extend(["-D", self.description])
+		if self.notes:
+			opts.extend(["-N", self.notes])
+		if self.media_type and self.media_type != "fixed":
+			opts.extend(["-m", self.media_type])
+		if self._config.ewfacquire.bytes_per_sector:
+			opts.extend(["-P", f"{self._config.ewfacquire.bytes_per_sector}"])
+		if self._add_options:
+			opts.extend(self._add_options)
+		return opts
+
+	def ewfacquire(self) -> Generator[str, ...]:
 		'''Run ewfacquire'''
 		cmd = ["ewfacquire", "-u"]	# ewfacquire command line to run with Popen
-		cmd.extend(self._basic_options())
-		if self._config.ewfacquire.sectors_per_chunk:
-			cmd.extend(["-b", f"{self._config.ewfacquire.sectors_per_chunk}"])
-		if self._config.ewfacquire.compression_values:
-			cmd.extend(["-c", self._config.ewfacquire.compression_values])
-		if self._config.ewfacquire.error_granularity:
-			cmd.extend(["-g", f"{self._config.ewfacquire.error_granularity}"])
-		if self._config.ewfacquire.read_error_retries:
-			cmd.extend(["-r", f"{self._config.ewfacquire.read_error_retries}"])
-		if self._config.ewfacquire.swap_byte_pairs:
-			cmd.append("-s")
-		if self._config.ewfacquire.zero_sectors:
-			cmd.append("-w")
-		if self.case_number:
-			cmd.extend(["-C", self.case_number])
-		if self.examiner_name:
-			cmd.extend(["-e", self.examiner_name])
-		if self.evidence_number:
-			cmd.extend(["-E", self.evidence_number])
-		if self.description:
-			cmd.extend(["-D", self.description])
-		if self.notes:
-			cmd.extend(["-N", self.notes])
-		if self.media_type and self.media_type != "fixed":
-			cmd.extend(["-m", self.media_type])
-		if self._config.ewfacquire.bytes_per_sector:
-			cmd.extend(["-P", f"{self._config.ewfacquire.bytes_per_sector}"])
-		if self._add_options:
-			cmd.extend(self._add_options)
+		cmd.extend(self._acquire_options())
 		self.infos['source'] = dict()
 		for src in self.sources:
 			src_path = Path(src)
@@ -235,6 +241,16 @@ class EWFImager:
 			yield line
 		self.stderr = self.proc.stderr.read()
 
+	def ewfacquirestream(self) -> Generator[str, ...]:
+		'''Run dc3dd | ewfacquirestream'''
+		eas_cmd = ["ewfacquirestream"]
+		eas_cmd.extend(self._acquire_options())
+		dd_proc = self._cu.popen(["dc3dd", f"if={self.sources[0]}"], text=False)
+		self.proc = Popen(eas_cmd, stdin=dd_proc.stdout, stdout=PIPE, stderr=PIPE, text=True)
+		for stdout in self.proc.stdout:
+			yield self._log_stdout(stdout)
+		self.stderr = self.proc.stderr.read()
+
 	def chown_target(self) -> None:
 		'''Set ownership of all target files to current user'''
 		ignore_suffix = (
@@ -248,7 +264,7 @@ class EWFImager:
 				except:
 					pass
 
-	def ewfverify(self) -> PipedPopen:
+	def ewfverify(self) -> Generator[str, ...]:
 		'''Run ewfverify'''
 		cmd = ["ewfverify"]
 		cmd.extend(self._basic_options())
@@ -257,7 +273,7 @@ class EWFImager:
 		elif self.target_file.with_suffix(".e01").is_file():
 			self.target_file = self.target_file.with_suffix(".e01")
 		cmd.append(f"{self.target_file}")
-		self.proc = PipedPopen(cmd)
+		self.proc = Popen(cmd, stdout=PIPE, stderr=PIPE, text=True)
 		self.log(f"\nRunning: {self.proc}\n")
 		self.infos['ewfverify_success'] = False
 		for stdout in self.proc.stdout:

@@ -217,7 +217,7 @@ class CoreUtils:
 		if no_mounted:
 			exclude.extend(CoreUtils.get_mounted())
 		string = ""
-		proc = PipedPopen(["lsblk", "-o", "PATH,NAME,SIZE,TYPE", "-T=NAME", "-n"])
+		proc = Popen(["lsblk", "-o", "PATH,NAME,SIZE,TYPE", "-T=NAME", "-n"], stdout=PIPE, text=True)
 		for raw in proc.stdout:
 			if line := raw.strip():
 				if CoreUtils.starts_with(line, exclude):
@@ -368,13 +368,17 @@ class CoreUtils:
 		return join_cmd(repr)
 
 	def popen(self, cmd: list[str, ...],
-			merge_stderr: bool = False,
+			stdout: PIPE | None = PIPE,
+			stderr: PIPE | None = PIPE,
+			text: bool = True,
 			start_new_session: bool | False = False
-		) -> PipedPopen:
+		) -> Popen:
 		"""Launch process"""
-		proc = PipedPopen(self._gen_cmd(cmd),
-			repr = self.gen_repr(cmd),
-			merge_stderr = merge_stderr,
+		proc = Popen(self._gen_cmd(cmd),
+			stdin = PIPE if self._password else None,
+			stdout = stdout,
+			stderr = stderr
+			text = text,
 			start_new_session = start_new_session
 		)
 		if self._password:
