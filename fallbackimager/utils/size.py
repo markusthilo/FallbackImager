@@ -63,7 +63,7 @@ class Size(int):
 		for unit, value in self.UNITS['iec' if iec else 'metric'].items():
 			if i >= value:
 				string = f"{i/value:.{precision}f}"
-				return f"{string}{unit}"
+				return f"{string} {unit}"
 		return f"{i}B"
 
 	def integer(self):

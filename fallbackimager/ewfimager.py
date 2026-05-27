@@ -54,13 +54,11 @@ if __name__ == "__main__":
 	arg_parser.add_argument("-q", "--quick", action="store_true",
 		help="Do not run ewfverify after ewfacquire" + (" (default)" if  not settings.verify else "")
 	)
-	arg_parser.add_argument("-R", "--resume", action="store_true",
-		help="Resume acquiry at a safe point (if something went wrong before)"
-	)
 	arg_parser.add_argument("-S", "--segment_size", type=str,
 		help=f"Segment file size in MiB, GiB, TiB or /n:s (n = max. quantity, s = min. size, default is {settings.segment_size})",
 		metavar="BYTES|STRING"
 	)
+	arg_parser.add_argument("-t", "--target", type=Path, help="Target file (without extension)", metavar="FILE")
 	arg_parser.add_argument("-T", "--toc", type=Path, help="TOC file (table of contents of optical disc) in CUE format",
 		metavar="FILE"
 	)
@@ -70,8 +68,8 @@ if __name__ == "__main__":
 	arg_parser.add_argument("-2", "--second_target", type=Path,
 		help="Specify a secondary target file (without extension) to write to", metavar="FILE"
 	)
-	arg_parser.add_argument("sources", nargs="*", type=Path,
-			help="The source file(s) or device", metavar="FILE|DEVICE"
+	arg_parser.add_argument("source", nargs="?", type=Path,
+			help="The source device", metavar="BLOCKDEVICE"
 	)
 	args = arg_parser.parse_args()
 	add_options = list()
@@ -79,10 +77,10 @@ if __name__ == "__main__":
 		add_options.extend(("-B", args.bytes_to_acquire))
 	if args.offset:
 		add_options.extend(("-o", args.offset))
-	if args.resume:
-		add_options.append("-R")
 	if args.toc:
 		add_options.extend(("-T", args.toc))
+	if args.target:
+		add_options.extend(("-t", args.target))
 	if args.second_target:
 		add_options.extend(("-2", args.second_target))
 	try:
@@ -102,8 +100,8 @@ if __name__ == "__main__":
 	if args.config:
 		config = Config(args.config)
 		settings = Settings(config)
-	if args.sources:
-		sources = args.sources
+	if args.source:
+		source = args.source
 	else:
 		print()
 		warning = Figlet(font="big").renderText("Warning")
@@ -130,7 +128,6 @@ if __name__ == "__main__":
 				print(colored("Try again or press Ctrl+C to abort", "red"))
 		except KeyboardInterrupt:
 			raise SystemExit("\rAborted by user, no source was given or selected\n")
-		sources = [source]
 		if blckd.is_alive():
 			blckd.stop()
 			print()
@@ -175,9 +172,9 @@ if __name__ == "__main__":
 			else:
 				mount = Mount(destination, coreutils, rw=True)
 			destination = mount.mnt
-	elif not destination.is_dir():
-		raise ValueError(f"Destination '{args.destination}' is neither a directory nor a block device")
-	imager = EWFImager(sources, destination,
+	else:
+		destination.mkdir(parents=True, exist_ok=True)
+	imager = EWFImager(source, destination,
 		case_number = args.case_number,
 		evidence_number = args.evidence_number,
 		description = args.description,
@@ -186,13 +183,17 @@ if __name__ == "__main__":
 		media_type = args.media_type,
 		media_flags = args.media_flags,
 		segment_size = args.segment_size,
+		target = args.target,
 		add_options = add_options,
 		config = Config(args.config),
 		coreutils = coreutils
 	)
 	imager.start_log()
-	for line in imager.ewfacquire():
-		print(line)
+	for line in imager.dc3acquire():
+		if line.startswith("... "):
+			print(colored(line, "yellow"), end="\r")
+		else:
+			print(line)
 	if imager.stderr:
 		raise ChildProcessError(imager.stderr)
 	if args.verify or (settings.verify and not args.quick):
@@ -202,7 +203,6 @@ if __name__ == "__main__":
 			raise ChildProcessError(imager.stderr)
 	imager.infos.write()
 	imager.close_log()
-	imager.chown_target()
 	if mount:
 		print(colored(f"Finished writing to {args.destination}", "green"))
 		if input(f"Do you want to Unmount?  (yes/no): ").strip().lower() in ("y", "yes"):

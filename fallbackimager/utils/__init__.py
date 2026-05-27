@@ -6,8 +6,9 @@ __license__ = "GPL-3"
 __email__ = "markus.thilo@proton.me"
 __description__ = "Basic utilities for FallbackImager"
 
-from subprocess import Popen, PIPE, STDOUT, run
+from subprocess import Popen, PIPE, run
 from platform import node, system, release, machine
+from threading import Thread
 from os import getuid, getlogin, getpid
 from time import time
 from hashlib import md5
@@ -16,32 +17,8 @@ from pathlib import Path
 from os import access, R_OK
 from json import loads
 from shlex import join as join_cmd
-from getpass import getpass
 from typing import Generator
 from .size import Size
-
-class PipedPopen(Popen):
-	"""Popen using PIPE for stdin, stdout and stderr"""
-
-	def __init__(self,
-			cmd: list[str, ...],
-			repr: str | None = None,
-			merge_stderr: bool = False,
-			start_new_session: bool = False
-		):
-		"""Generate string from list"""
-		self._repr = repr
-		super().__init__(cmd,
-			stdin = PIPE,
-			stdout = PIPE,
-			stderr = STDOUT if merge_stderr else PIPE,
-			text = True,
-			start_new_session = start_new_session
-		)
-
-	def __repr__(self) -> str:
-		"""String representation"""
-		return self._repr if self._repr else join_cmd(f"{arg}" for arg in self.args)
 
 class CoreUtils:
 	"""Wrapper for core utilities"""
@@ -377,12 +354,12 @@ class CoreUtils:
 		proc = Popen(self._gen_cmd(cmd),
 			stdin = PIPE if self._password else None,
 			stdout = stdout,
-			stderr = stderr
+			stderr = stderr,
 			text = text,
 			start_new_session = start_new_session
 		)
 		if self._password:
-			proc.stdin.write(self._password)
+			proc.stdin.communicate(input=self._password)
 		return proc
 
 	def run(self, cmd: list[str, ...]) -> tuple[str, str]:
@@ -701,3 +678,24 @@ class DetectBlockDevs:
 				string += dev + ( " " * (max_dev_len - len(dev)) + f" : {infos}\n" ) if infos else "\n"
 			return string
 		return ""
+
+class ProcThread(Thread):
+	"""Thread to read stderr of a process"""
+
+	def __init__(self, proc: Popen):
+		super().__init__()
+		self.proc = proc
+		self.stderr = ""
+		self.returncode = None
+	
+	def run(self):
+		"""Read stderr of process"""
+		for stderr in self.proc.stderr:
+			self.stderr += stderr.decode('utf-8')
+		self.returncode = self.proc.wait()
+
+	def get_stderr(self) -> str:
+		"""Get stderr of process"""
+		if stderr := self.stderr.strip():
+			self.stderr = ""
+			return stderr

@@ -14,7 +14,7 @@
 	writeblock = false
 	destination = ""
 	examiner_name = ""
-	notes = "Backuped with ewfacquire / FallbackImager"
+	notes = "Backuped with libewf / FallbackImager"
 	segment_size = "/40:1GiB"
 	verify = true
 
@@ -156,6 +156,6 @@
 
 	keymap = "de-latin1"
 	examiner_name = ""
-	notes = "Backuped with ewfacquire / FALLBACKUP"
+	notes = "Backuped with libewf / FALLBACKUP"
 	segment_size = "/40:1GiB"
 	verify = false
