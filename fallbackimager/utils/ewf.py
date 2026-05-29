@@ -98,13 +98,18 @@ class EWFImager:
 		self._logfh = None
 		self.source_size = Size(0)	# size of source
 		self.infos = Json(self.directory / self._gen_path(self._config.ewfacquire.json_file))
+		self.infos["application"] = f"EWFImager {__version__}"
 		self.infos["host"] = self._cu.get_host()
+		self.infos["source"] = f"{self.source}"
 		self.stderr = ""
 
 	def start_log(self) -> None:
 		"""Make destination directory and open new log file"""
 		self.directory.mkdir(parents=True, exist_ok=True)
 		self._logfh = self.log_file.open("w")
+		self.log(self.infos["application"])
+		self.log(f"Host: {self.infos['host']}")
+		self.log(f"Source: {self.source}")
 
 	def log(self, msg: str) -> None:
 		"""Log message"""
@@ -116,18 +121,6 @@ class EWFImager:
 		"""Close log file"""
 		if self._logfh:
 			self._logfh.close()
-
-	def _log_stdout(self, stdout: str) -> str | None:
-		"""Log stdout from ewfacquire or ewfverify"""
-		if line := stdout.strip():
-			if (	line.startswith("acquired ")
-				or	line.startswith("verified ")
-				or	line.startswith("in ")
-				or	line.startswith("Status: ")
-				or	line.startswith("This could take a while.")
-			):
-				return line
-		return self.log(line)
 
 	def _gen_path(self, raw: str) -> Path:
 		string = raw.replace("%C", self.case_number).replace("%D", self.description)
@@ -201,55 +194,89 @@ class EWFImager:
 
 	def dc3acquire(self) -> Generator[str, ...]:
 		"""Run dc3dd | ewfacquirestream"""
-		self.infos["source"] = dict()
 		if self.source.is_block_device():
 			self.source_size = self._cu.get_blockdev_size(self.source)
-			line = f"Source: block device {self.source}, {self.source_size}"
-			self.log(f"{line}\n{"="*len(str(line))}\n")
 			lsblk = self._cu.lsblk(self.source)
 			self.log("\n".join(f"{label}: {lsblk[self.source][key]}" for label, key in self.BLCKDEV_INFO.items()))
-			if self._cu.is_disk(self.source):
-				self.log(self._cu.fdisk_l(self.source))
-				self.infos["source"][self.source] = lsblk[self.source]
+			self.log(self._cu.fdisk_l(self.source))
 		elif self.source.is_file():
 			self.source_size = self._cu.get_file_size(self.source)
-			line = f"Source: file {self.source}, {self.source_size}"
-			self.log(f"{line}\n{"="*len(str(line))}\n")
 			file_type = self._cu.file(self.source)
-			self.log(file_type)
-			self.log("\n")
-			self.infos["source"][f"{self.source}"] = {"size": f"{self.source_size}", "type": file_type}
+			self.log(f"Type: {file_type}")
+			self.infos["type"] = file_type
+			self.log(f"Size: {self.source_size}")
 		else:
 			raise ValueError(f"Not a block device or a file: {self.source}")
+		self.infos["source_size"] = f"{self.source_size}"
 		self.ewf_cmd = ["ewfacquirestream"]
 		self.ewf_cmd.extend(self._acquire_options())
 		self.ewf_cmd.append(f"{self.source}")
-		self.dd_cmd = ["dc3dd", f"if={self.source}"]
+		self.dd_cmd = ["dc3dd", f"if={self.source}", "nwspc=on"]
 		self.dd_proc = self._cu.popen(self.dd_cmd, text=False)
 		self.ewf_proc = Popen(self.ewf_cmd, stdin=self.dd_proc.stdout, stdout=PIPE, stderr=PIPE, text=True)
 		dc3dd = ProcThread(self.dd_proc)
 		dc3dd.start()
 		status_line = ""
+		ewfacquirestream_success = False
 		for stdout in self.ewf_proc.stdout:
-			if stderr := dc3dd.get_stderr():
-				yield self.log(stderr)
-			if line := self._log_stdout(stdout):
-				if line.startswith("ewfacquirestream 20"):
-					self.infos["acquisition"] = f"EWFImager {__version__} / {line.strip()}"
-				elif line.startswith("MD5 hash calculated "):
-					self.infos["ewfacquirestream_calculated_md5"] = line.split(":")[1].strip()
-				elif line.startswith("SHA1 hash calculated "):
-					self.infos["ewfacquirestream_calculated_sha1"] = line.split(":")[1].strip()
-				elif line.startswith("SHA256 hash calculated "):
-					self.infos["ewfacquirestream_calculated_sha256"] = line.split(":")[1].strip()
-				elif line.startswith("ewfacquirestream: SUCCESS"):
-					self.infos["ewfacquirestream_success"] = True
-				elif line.startswith("Status: "):
+			if line := stdout.strip():
+				if line.startswith("Status: "):
 					status_line = line.split(" ", 1)[1].strip()
 					continue
 				if line.startswith("in "):
-					line = f"... {status_line} of {self.source_size.string(precision=0)} {line.rstrip(".")}"
-				yield line
+					yield f"... {status_line} of {self.source_size.string(precision=0)} {line.rstrip(".")}"
+					continue
+				if line.startswith("Acquiry completed "):
+					yield f"\n{self.log(line)}"
+					continue
+				if line.startswith("ewfacquirestream 20"):
+					self.infos["acquisition"] = f"EWFImager {__version__} / {line}"
+					yield self.log(line)
+					continue
+				if line.startswith("MD5 hash calculated "):
+					self.infos["ewfacquirestream_calculated_md5"] = line.split(":")[1].strip()
+					yield self.log(line)
+					continue
+				if line.startswith("SHA1 hash calculated "):
+					self.infos["ewfacquirestream_calculated_sha1"] = line.split(":")[1].strip()
+					yield self.log(line)
+					continue
+				if line.startswith("SHA256 hash calculated "):
+					self.infos["ewfacquirestream_calculated_sha256"] = line.split(":")[1].strip()
+					yield self.log(line)
+					continue
+				if line.startswith("ewfacquirestream: SUCCESS"):
+					ewfacquirestream_success = True
+					yield self.log("ewfacquirestream: SUCCESS")
+					continue
+				if line.startswith("This could take a while."):
+					yield line
+					continue
+				yield self.log(line)
+		dc3dd_success = False
+		self.infos["dc3dd_read_bytes"] = "undetected"
+		if dd_stderr := dc3dd.get_stderr():
+			dd_info = None
+			for line in dd_stderr.splitlines()[-10:]:
+				if line.endswith(" M/s "):
+					dd_info = line.strip()
+			if dd_info:
+				try:	
+					read_bytes = Size(dd_info.split(" ", 1)[0])
+				except ValueError:
+					pass
+				else:
+					self.infos["dc3dd_read_bytes"] = f"{read_bytes}"
+					yield self.log(f"dc3dd read {read_bytes} of {self.source_size} ({int(100 * int(read_bytes) / int(self.source_size))} %)")
+					if read_bytes == self.source_size:
+						dc3dd_success = True
+						self.log("dc3dd: SUCCESS")
+					else:
+						self.log("dc3dd: FAILED")
+		if ewfacquirestream_success and dc3dd_success:
+			self.infos["acquisition"] = "SUCCESS"
+		else:
+			self.infos["acquisition"] = "FAILED"
 		self.stderr = self.ewf_proc.stderr.read().strip()
 		if self.stderr:
 			yield self.log(self.stderr)
@@ -264,28 +291,61 @@ class EWFImager:
 			self.target_file = self.target_file.with_suffix(".e01")
 		cmd.append(f"{self.target_file}")
 		self.proc = Popen(cmd, stdout=PIPE, stderr=PIPE, text=True)
-		self.log(f"\nRunning: {self.proc}\n")
-		self.infos["ewfverify_success"] = False
+		self.infos["verification"] = "FAILED"
+		verified_line = ""
 		for stdout in self.proc.stdout:
-			if line := self._log_stdout(stdout):
+			if line := stdout.strip():
+				if line.startswith("Status: "):
+					percent = line.split(" ", 2)[2].rstrip(".")
+					continue
+				if line.startswith("verified "):
+					verified_line = line.rstrip(".")
+					continue
+				if line.startswith("completion in "):
+					yield f"... {verified_line}, {percent} %, {line.rstrip('.')}"
+					continue
+				if line.startswith("Verify completed "):
+					yield f"\n{self.log(line)}"
+					continue
 				if line.startswith("ewfacquire 20"):
 					self.infos["verification"] = f"EWFInspector {__version__} / {line.strip()}"
-				elif line.startswith("MD5 hash stored "):
+					yield self.log(line)
+					continue
+				if line.startswith("MD5 hash stored "):
 					self.infos["ewfverify_stored_md5"] = line.split(":")[1].strip()
-				elif line.startswith("SHA1 hash stored "):
+					yield self.log(line)
+					continue
+				if line.startswith("SHA1 hash stored "):
 					self.infos["ewfverify_stored_sha1"] = line.split(":")[1].strip()
-				elif line.startswith("SHA256 hash stored "):
+					yield self.log(line)
+					continue
+				if line.startswith("SHA256 hash stored "):
 					self.infos["ewfverify_stored_sha256"] = line.split(":")[1].strip()
-				elif line.startswith("MD5 hash calculated "):
+					yield self.log(line)
+					continue
+				if line.startswith("MD5 hash calculated "):
 					self.infos["ewfverify_calculated_md5"] = line.split(":")[1].strip()
-				elif line.startswith("SHA1 hash calculated "):
+					yield self.log(line)
+					continue
+				if line.startswith("SHA1 hash calculated "):
 					self.infos["ewfverify_calculated_sha1"] = line.split(":")[1].strip()
-				elif line.startswith("SHA256 hash calculated "):
+					yield self.log(line)
+					continue
+				if line.startswith("SHA256 hash calculated "):
 					self.infos["ewfverify_calculated_sha256"] = line.split(":")[1].strip()
-				elif line.startswith("ewfverify: SUCCESS"):
-					self.infos["ewfverify_success"] = True
-				yield line
+					yield self.log(line)
+					continue
+				if line.startswith("ewfverify: SUCCESS"):
+					self.infos["verification"] = "SUCCESS"
+					yield self.log(line)
+					continue
+				if line.startswith("This could take a while."):
+					yield line
+					continue
+				yield self.log(line)
 		self.stderr = self.proc.stderr.read()
+		if self.stderr:
+			yield self.log(self.stderr)
 
 class EWFInspector(EWFImager):
 	"""Investigate an EWF/E01 image"""
@@ -301,16 +361,18 @@ class EWFInspector(EWFImager):
 		self.log_file = Path(log) if log else None
 		self._logfh = None
 		self.infos = Json(json) if json else dict()
-		self.infos["host"] = self._cu.get_host()
+		self.infos["application"] = f"EWFInspector {__version__}"
+		self.infos["host"] = CoreUtils.get_host()
+		self.infos["target"] = f"{self.target_file}"
 		self.stderr = ""
 
 	def start_log(self) -> None:
 		"""Open new log file"""
 		if self.log_file:
 			self._logfh = self.log_file.open("w")
-			print(f"{self.target_file}", file=self._logfh)
-			print("=" * len(f"{self.target_file}"), file=self._logfh)
-			print(file=self._logfh)
+			self.log(self.infos["application"])
+			self.log(f"Host: {self.infos['host']}")
+			self.log(f"Target: {self.target_file}")
 
 	def ewfinfo(self) -> Generator[str, ...]:
 		"""Run ewfinfo"""
@@ -319,8 +381,5 @@ class EWFInspector(EWFImager):
 			cmd.extend(["-A", self._config.ewf.codepage])
 		cmd.append(f"{self.target_file}")
 		self.proc = Popen(cmd, stdout=PIPE, stderr=PIPE, text=True)
-		for stdout in self.proc.stdout:
-			yield self._check_stdout(stdout)
-		self.stderr = self.proc.stderr.read()
-		if self.stderr:
-			yield self.log(self.stderr)
+		self.proc.wait()
+		return self.log(self.proc.stdout.read() + self.proc.stderr.read())

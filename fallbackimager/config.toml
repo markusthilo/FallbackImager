@@ -62,7 +62,7 @@
 	# %D = description
 	# %e = examiner name 
 	# %E = evidence number
-	directory = "%C_BU/%E_%D"
+	directory = "%C/%E_%D/evidences/"
 
 	# EWF target file name without extension
 	target_file = "%E_%D"

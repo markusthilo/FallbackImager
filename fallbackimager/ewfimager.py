@@ -198,7 +198,10 @@ if __name__ == "__main__":
 		raise ChildProcessError(imager.stderr)
 	if args.verify or (settings.verify and not args.quick):
 		for line in imager.ewfverify():
-			print(line)
+			if line.startswith("... "):
+				print(colored(line, "yellow"), end="\r")
+			else:
+				print(line)
 		if imager.stderr:
 			raise ChildProcessError(imager.stderr)
 	imager.infos.write()
