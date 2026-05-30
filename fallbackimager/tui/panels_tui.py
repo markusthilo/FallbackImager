@@ -40,6 +40,16 @@ class PasswordDialog(ModalScreen):
 
 class SelectableDirectoryTree(DirectoryTree):
 	"""DirectoryTree with file selection capability"""
+
+	@staticmethod
+	def is_selectable_source(path: Path) -> bool:
+		"""Block devices and regular files can be imaging sources."""
+		if path.is_block_device() or path.is_file():
+			return True
+		if path.is_symlink():
+			target = path.resolve()
+			return target.is_block_device() or target.is_file()
+		return False
 	
 	def __init__(self, *args, **kwargs):
 		super().__init__(*args, **kwargs)
@@ -61,7 +71,7 @@ class SelectableDirectoryTree(DirectoryTree):
 		if event.key == "space":
 			if self.cursor_node and self.cursor_node.data:
 				path = self.cursor_node.data.path
-				if not path.is_dir():
+				if self.is_selectable_source(path):
 					file_path = str(path)
 					if file_path in self.selected_files:
 						self.selected_files.remove(file_path)
@@ -182,6 +192,24 @@ class PanelsScreen(App):
 			return None
 		return node.data.path
 
+	def _left_tree_cursor_path(self) -> Path | None:
+		"""Path of the current cursor in the Source tree, or None if missing."""
+		tree = self.query_one("#left_tree", SelectableDirectoryTree)
+		node = tree.cursor_node
+		if node is None or node.data is None:
+			return None
+		return node.data.path
+
+	def _left_tree_source(self) -> str:
+		"""Source path(s) from Space selection or cursor on a block device/file."""
+		tree = self.query_one("#left_tree", SelectableDirectoryTree)
+		if tree.selected_files:
+			return " ".join(sorted(tree.selected_files))
+		if path := self._left_tree_cursor_path():
+			if SelectableDirectoryTree.is_selectable_source(path):
+				return f"{path}"
+		return ""
+
 	def launch_ewfimager(self) -> None:
 		"""Launches EWFImagerDialog"""
 		if (cursor_path := self._right_tree_cursor_path()) is None:
@@ -192,8 +220,7 @@ class PanelsScreen(App):
 			)
 			return
 		destination = EWFImager.check_destination(cursor_path)
-		selected = self.query_one("#left_tree", SelectableDirectoryTree).selected_files
-		source = Path(sorted(selected)[0]) if selected else None
+		source = self._left_tree_source()
 		self.push_screen(
 			EWFImagerDialog(source, destination, self._config, self._settings, self._params, self._cu),
 			self.run_ewfimager

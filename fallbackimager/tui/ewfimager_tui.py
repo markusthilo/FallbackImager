@@ -87,15 +87,19 @@ class EWFImagerDialog(ModalScreen):
 		self._settings = settings
 		self._params = params
 		self._cu = coreutils
-		self._source = f"{source}" if source else ""
+		self._source = f"{source}".strip() if source else ""
 		self._destination = f"{destination}" if destination else self._settings.destination if self._settings.destination else f"{Path.home()}"
+
+	def on_mount(self) -> None:
+		if self._source:
+			self.query_one("#source", Input).value = self._source
 
 	def compose(self) -> ComposeResult:
 		with Container(id="ewfimager_dialog"):
 			yield Label("EWF Imager Parameters", classes="dialog_title")
 			with Horizontal(classes="input_row"):
 				yield Label("Source:")
-				yield Input(placeholder="Leave empty to plug in source drive", value=self._source, id="source")
+				yield Input(placeholder="Leave empty to plug in source drive", id="source")
 			with Horizontal(classes="input_row"):
 				yield Label("Destination:")
 				yield Input(placeholder="Leave empty to plug in destination drive", value=self._destination, id="destination")
