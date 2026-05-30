@@ -59,6 +59,23 @@ class EWFImagerOutputScreen(Screen):
 		)
 
 	@classmethod
+	def for_steps(
+		cls,
+		header: str,
+		steps: Callable[[], Iterator[str | None]],
+		*,
+		subject: Any = None,
+		proc_description: str = "process",
+	) -> "EWFImagerOutputScreen":
+		return cls(
+			subject,
+			header=header,
+			primary=steps,
+			proc_description=proc_description,
+			log_secondary_errors_to_subject=False,
+		)
+
+	@classmethod
 	def for_ewf_inspector(cls, inspector: Any) -> "EWFImagerOutputScreen":
 		def ewfinfo_lines() -> Iterator[str | None]:
 			if text := inspector.ewfinfo():

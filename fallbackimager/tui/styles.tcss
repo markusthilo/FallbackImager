@@ -70,13 +70,25 @@ PasswordDialog {
 	margin: 1 0 0 0;
 }
 
-EWFImagerDialog {
+EWFImagerDialog, FBInstallerDialog {
 	align: center middle;
 }
 
 #ewfimager_dialog {
 	width: 100;
 	height: auto;
+	border: thick $primary;
+	background: $surface;
+	padding: 1 2;
+}
+
+FBInstallerDialog {
+	align: center middle;
+}
+
+#fbinstaller_dialog {
+	width: 100;
+	max-height: 90%;
 	border: thick $primary;
 	background: $surface;
 	padding: 1 2;

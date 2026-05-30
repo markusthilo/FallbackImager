@@ -23,7 +23,8 @@
 	available_themes = [
 		"textual-dark",
 		"textual-light",
-		"textual-ansi",
+		"ansi-dark",
+		"ansi-light",
 		"nord",
 		"gruvbox",
 		"catppuccin-mocha",
