@@ -192,9 +192,10 @@ class PanelsScreen(App):
 			)
 			return
 		destination = EWFImager.check_destination(cursor_path)
-		sources = self.query_one("#left_tree", SelectableDirectoryTree).selected_files
+		selected = self.query_one("#left_tree", SelectableDirectoryTree).selected_files
+		source = Path(sorted(selected)[0]) if selected else None
 		self.push_screen(
-			EWFImagerDialog(sources, destination, self._config, self._settings, self._params, self._cu),
+			EWFImagerDialog(source, destination, self._config, self._settings, self._params, self._cu),
 			self.run_ewfimager
 		)
 
@@ -209,8 +210,11 @@ class PanelsScreen(App):
 				self.notify(f"{type(e).__name__}: {e}", severity="error", timeout=12)
 				return
 			self._params["destination"] = self._mount.mnt
+		media_flags = self._params["media_flags"]
+		if media_flags == "auto":
+			media_flags = None
 		self._ewf_imager = EWFImager(
-			self._params["sources"],
+			self._params["source"],
 			self._params["destination"],
 			case_number = self._params["case_number"],
 			evidence_number = self._params["evidence_number"],
@@ -218,7 +222,7 @@ class PanelsScreen(App):
 			examiner_name = self._settings.examiner_name,
 			notes = self._settings.notes,
 			media_type = self._params["media_type"],
-			media_flags = self._params["media_flags"],
+			media_flags = media_flags,
 			segment_size = self._settings.segment_size,
 			add_options = self._params["add_parameters"],
 			config = self._config,

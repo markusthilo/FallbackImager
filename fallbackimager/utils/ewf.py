@@ -100,6 +100,13 @@ class EWFImager:
 		self.infos = Json(self.directory / self._gen_path(self._config.ewfacquire.json_file))
 		self.infos["application"] = f"EWFImager {__version__}"
 		self.infos["host"] = self._cu.get_host()
+		self.infos["examiner_user"] = __user__
+		self.infos["case_number"] = self.case_number
+		self.infos["evidence_number"] = self.evidence_number
+		self.infos["description"] = self.description
+		self.infos["examiner_name"] = self.examiner_name
+		self.infos["notes"] = self.notes
+		self.infos["target"] = self.target_file
 		self.infos["source"] = f"{self.source}"
 		self.stderr = ""
 

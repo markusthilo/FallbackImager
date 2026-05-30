@@ -12,7 +12,7 @@ from textual.widgets import Log, Static
 
 
 class EWFImagerOutputScreen(Screen):
-	"""Full-screen live subprocess stdout (ewfacquire/ewfverify, ewfinfo/ewfverify, …)."""
+	"""Full-screen live subprocess stdout (dc3dd/ewfacquirestream, ewfverify, ewfinfo, …)."""
 
 	CSS_PATH = "styles.tcss"
 
@@ -50,20 +50,24 @@ class EWFImagerOutputScreen(Screen):
 	def for_ewf_imager(cls, imager: Any, verify: bool) -> "EWFImagerOutputScreen":
 		return cls(
 			imager,
-			header="ewfacquire / ewfverify — Ctrl+C interrupts while running; Esc closes when done",
-			primary=imager.ewfacquire,
+			header="dc3dd / ewfacquirestream / ewfverify — Ctrl+C interrupts while running; Esc closes when done",
+			primary=imager.dc3acquire,
 			run_secondary=verify,
 			secondary=imager.ewfverify,
-			proc_description="ewfacquire/ewfverify",
+			proc_description="dc3dd/ewfacquirestream/ewfverify",
 			log_secondary_errors_to_subject=False,
 		)
 
 	@classmethod
 	def for_ewf_inspector(cls, inspector: Any) -> "EWFImagerOutputScreen":
+		def ewfinfo_lines() -> Iterator[str | None]:
+			if text := inspector.ewfinfo():
+				yield from text.splitlines()
+
 		return cls(
 			inspector,
 			header="ewfinfo / ewfverify — Ctrl+C interrupts while running; Esc closes when done",
-			primary=inspector.ewfinfo,
+			primary=ewfinfo_lines,
 			run_secondary=True,
 			secondary=inspector.ewfverify,
 			proc_description="ewfinfo/ewfverify",
@@ -86,12 +90,14 @@ class EWFImagerOutputScreen(Screen):
 		self.query_one("#ewf_output_footer", Static).update(text)
 
 	def _drain_stderr(self) -> None:
-		st = getattr(self._subject, "sterr", None) or ""
+		st = getattr(self._subject, "stderr", None) or ""
 		if not st.strip():
 			return
 		self._append_line("--- stderr ---")
 		for ln in st.strip().splitlines():
 			self._append_line(ln)
+		if self._fatal is None:
+			self._fatal = ChildProcessError(st.strip())
 
 	def _consume_generator(
 		self,
@@ -161,13 +167,18 @@ class EWFImagerOutputScreen(Screen):
 	def action_interrupt(self) -> None:
 		if self._finished:
 			return
-		proc = getattr(self._subject, "proc", None)
-		if proc is not None and proc.poll() is None:
+		procs = list()
+		for attr in ("ewf_proc", "dd_proc", "proc"):
+			proc = getattr(self._subject, attr, None)
+			if proc is not None and proc.poll() is None:
+				procs.append(proc)
+		if procs:
 			self._interrupt_requested = True
-			try:
-				proc.terminate()
-			except ProcessLookupError:
-				pass
+			for proc in procs:
+				try:
+					proc.terminate()
+				except ProcessLookupError:
+					pass
 			self._append_line("Ctrl+C — terminating subprocess…")
 		else:
 			self.notify(

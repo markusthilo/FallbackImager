@@ -8,9 +8,9 @@ from textual.screen import ModalScreen
 from pathlib import Path
 from getpass import getuser
 from time import sleep
-from shlex import join as sh_join, split as sh_split
+from shlex import split as sh_split
 from utils import CoreUtils, DetectBlockDevs
-from utils.config import Settings
+from utils.config import Config, Settings
 
 __user__ = getuser()
 
@@ -81,13 +81,13 @@ class EWFImagerDialog(ModalScreen):
 
 	CSS_PATH = "styles.tcss"
 
-	def __init__(self, sources: list[Path | str, ...], destination: Path | None, config: Config, settings: Settings, params: dict, coreutils: CoreUtils):
+	def __init__(self, source: Path | str | None, destination: Path | None, config: Config, settings: Settings, params: dict, coreutils: CoreUtils):
 		super().__init__()
 		self._config = config
 		self._settings = settings
 		self._params = params
 		self._cu = coreutils
-		self._sources = sh_join(sources)
+		self._source = f"{source}" if source else ""
 		self._destination = f"{destination}" if destination else self._settings.destination if self._settings.destination else f"{Path.home()}"
 
 	def compose(self) -> ComposeResult:
@@ -95,7 +95,7 @@ class EWFImagerDialog(ModalScreen):
 			yield Label("EWF Imager Parameters", classes="dialog_title")
 			with Horizontal(classes="input_row"):
 				yield Label("Source:")
-				yield Input(placeholder="Leave empty to plug in source drive", value=self._sources, id="source")
+				yield Input(placeholder="Leave empty to plug in source drive", value=self._source, id="source")
 			with Horizontal(classes="input_row"):
 				yield Label("Destination:")
 				yield Input(placeholder="Leave empty to plug in destination drive", value=self._destination, id="destination")
@@ -133,7 +133,7 @@ class EWFImagerDialog(ModalScreen):
 				yield Input(placeholder="Run 'python ewfimager -h' to learn about", id="add_parameters")
 			with Horizontal(classes="input_row"):
 				yield Label("")
-				yield Checkbox("Verify after acquisition", self._settings.ewfimager_verify, id="verify")
+				yield Checkbox("Verify after acquisition", self._settings.verify, id="verify")
 			with Horizontal(id="button_container"):
 				yield Button("Start", variant="primary", id="start_btn")
 				yield Button("Cancel", variant="default", id="cancel_btn")
@@ -141,8 +141,8 @@ class EWFImagerDialog(ModalScreen):
 	def on_button_pressed(self, event: Button.Pressed) -> None:
 		if event.button.id == "start_btn":
 			self._params["destination"] = None
-			if sources := self.query_one("#source", Input).value:
-				self._params["sources"] = [Path(path) for path in sh_split(sources)]
+			if source := self.query_one("#source", Input).value.strip():
+				self._params["source"] = Path(sh_split(source)[0])
 			else:
 				self.wait_plugged_source()
 				return
@@ -165,7 +165,7 @@ class EWFImagerDialog(ModalScreen):
 
 	def handle_plugged_source(self, selected_blockdev: Path | str | None) -> None:
 		if selected_blockdev:
-			self._params["sources"] = [Path(selected_blockdev)]
+			self._params["source"] = Path(selected_blockdev)
 			if not self._params["destination"]:
 				self.wait_plugged_destination()
 				return
@@ -193,7 +193,7 @@ class EWFImagerDialog(ModalScreen):
 			self._params["add_parameters"] = sh_split(self.query_one("#add_parameters", Input).value)
 		else:
 			self._params["add_parameters"] = None
-		self._settings.ewfimager_verify = self._params["verify"] = self.query_one("#verify", Checkbox).value
+		self._settings.verify = self._params["verify"] = self.query_one("#verify", Checkbox).value
 		self._settings.examiner_name = self.query_one("#examiner_name", Input).value
 		self._settings.notes = self.query_one("#notes", Input).value
 		self._settings.segment_size = self.query_one("#segment_size", Input).value
