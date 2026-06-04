@@ -174,6 +174,10 @@ class Disk:
 		if root_size != "100%":
 			root_size = root_size if isinstance(root_size, Size) else Size(root_size)
 		self.run_parted(["mklabel", "gpt"])
+
+		print("mkpart", "EFI", "fat32", "1MiB", efi_size.string(precision=0))
+
+
 		self.run_parted(["mkpart", "EFI", "fat32", "1MiB", efi_size.string(precision=0)])
 		self.run_parted(["set", "1", "esp", "on"])
 		efi_part = self.wait_new_partition()

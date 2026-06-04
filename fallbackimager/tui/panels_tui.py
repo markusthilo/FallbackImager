@@ -144,6 +144,14 @@ class PanelsScreen(App):
 		yield Footer()
 
 	async def on_mount(self) -> None:
+		left = self.query_one("#left_tree", SelectableDirectoryTree)
+		left.selected_files.clear()
+		for node in left.root.children:
+			if node.data and node.data.path == Path("/dev"):
+				node.expand()
+				left.move_cursor(node, animate=False)
+				left.focus()
+				break
 		for node in self.query_one("#right_tree", DirectoryTree).root.children:
 			if node.data and str(node.data.path) == "/home":
 				node.expand()

@@ -378,7 +378,7 @@ class CoreUtils:
 
 	def poweroff(self) -> None:
 		"""Poweroff machine"""
-		ret = self.run("shutdown", "--poweroff")
+		ret = self.run(["shutdown", "--poweroff"])
 		return ret.stdout, ret.stderr
 
 	def cp(self, src: Path | str, dst: Path | str) -> str:

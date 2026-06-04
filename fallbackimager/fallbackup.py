@@ -270,12 +270,17 @@ while __name__ == "__main__":
 		if error_text:
 			print(error_text)
 	except BaseException as e:
-		if not isinstance(e, KeyboardInterrupt) and not isinstance(e, Warning):
+		if isinstance(e, Warning):
+			print(e)
+		elif isinstance(e, KeyboardInterrupt):
+			pass
+		else:
 			print(format_exc())
 	print()
 	while True:
 		inp = input("Exit and shutdown or restart acquisition? (exit/restart): ").strip().lower()
 		if inp == "exit":
 			coreutils.poweroff()
+			sleep(10)
 		elif inp == "restart":
 			break

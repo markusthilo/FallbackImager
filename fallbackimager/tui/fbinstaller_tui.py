@@ -4,19 +4,16 @@
 from collections.abc import Iterator
 from getpass import getuser
 from pathlib import Path
-
 from textual.app import ComposeResult
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, Input, Label, Select
-
+from utils.interfaces import Installer
 from utils import CoreUtils, Size
 from utils.config import Config, Settings
-from utils.interfaces import Installer
 from tui.ewfimager_tui import PlugInDialog, SelectSourceDialog
 
 __user__ = getuser()
-
 
 def install_steps(installer: Installer, params: dict) -> Iterator[str]:
 	"""Run fbinstaller steps, yielding status lines for the output screen."""
@@ -75,7 +72,6 @@ def install_steps(installer: Installer, params: dict) -> Iterator[str]:
 			yield f"Umount after error: {umount_err}"
 		raise
 
-
 class FBInstallerDialog(ModalScreen):
 	"""Modal dialog for FALLBACKUP / FBInstaller parameters."""
 
@@ -98,7 +94,7 @@ class FBInstallerDialog(ModalScreen):
 		fb = config.fallbackup
 		fbs = config.fallbackup_settings
 		self._target = target.strip()
-		self._image = image.strip() if image else f"{Installer.DEFAULT_IMAGE_PATH}"
+		self._image = image.strip() if image else ""
 		self._defaults = {
 			"name": fb.root_name,
 			"rootsize": fb.root_size,
