@@ -274,15 +274,25 @@ class Installer:
 		self.efi_mnt = self._cu.mount(self.efi_partition, mnt=self.root_mnt / "boot", ro=False)
 		return self.efi_mnt, self.root_mnt
 
-	def debootstrap(self, path: Path | str | None = None, release: str | None = None, url: str | None = None) -> Generator[str, ...]:
+	def debootstrap(self,
+		path: Path | str | None = None,
+		arch: str | None = None,
+		release: str | None = None,
+		url: str | None = None
+	) -> Generator[str, ...]:
 		"""Run debootstrap"""
 		if path:
 			self.debian_path = Path(path).resolve()
+		if arch:
+			self.debian_arch = arch
 		if release:
 			self.debian_release = release
 		if url:
 			self.debian_url = url
-		self._cu.rmrf(self.debian_path)
+		if self.debian_path.exists():
+			self._cu.rmrf(self.debian_path)
+		else:
+			self._cu.mkdir(self.debian_path, parents=True)
 		proc = self._cu.popen(["debootstrap",
 			"--arch", self.debian_arch,
 			f"--include={','.join(self.debian_include)}",
@@ -292,6 +302,8 @@ class Installer:
 		])
 		for line in proc.stdout:
 			yield line.strip()
+		if stderr := proc.stderr.read().strip():
+			raise ChildProcessError(stderr)
 
 	def cp_root(self, path: Path | str | None = None) -> Path:
 		"""Copy files from src_root to root directory (/) in installation"""

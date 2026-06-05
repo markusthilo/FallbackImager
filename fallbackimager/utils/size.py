@@ -17,6 +17,8 @@ class Size(int):
 			return super().__new__(cls, arg.stat().st_size)
 		elif isinstance(arg, str):
 			arg = arg.strip()
+			if arg[-1] in "EPTGMk":
+				arg += "iB"
 			for unit, value in (Size.UNITS["iec"] | Size.UNITS["metric"]).items():
 				if arg.lower().endswith(unit.lower()):
 					return super().__new__(cls, int(float(arg[:-len(unit)].strip()) * value))
