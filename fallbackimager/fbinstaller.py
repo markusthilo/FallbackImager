@@ -8,14 +8,13 @@ from getpass import getpass, getuser
 from __version__ import __version__
 from utils import CoreUtils, Size
 from utils.interfaces import Installer
-from utils.config import Config, Settings
+from utils.config import Config
 
 __user__ = getuser()
 
 if __name__ == "__main__":
 	config = Config()
-	arg_parser = ArgumentParser(description=f"FALLBACKUP Installer GUI v{__version__}")
-	arg_parser.add_argument("-a", "--arch", type=str, help=f"Architecture for debootstrap (default: {config.fallbackup.arch})", metavar="STRING")
+	arg_parser = ArgumentParser(description=f"FALLBACKUP Installer v{__version__}")
 	arg_parser.add_argument("-b", "--buname", type=str, help=f"Name of the backup partition (default: {config.fallbackup.bu_name})", metavar="SIZE|PERCENTAGE")
 	arg_parser.add_argument("-c", "--config", type=Path, help="Path to config file", metavar="FILE")
 	arg_parser.add_argument("-d", "--download", action="store_true", help="Download Debian (set path with -l/--local)")
@@ -62,18 +61,14 @@ if __name__ == "__main__":
 		coreutils = coreutils
 	)
 	if args.download:
-		for line in installer.debootstrap(path=args.local, arch=args.arch, release=args.release, url=args.url):
+		for line in installer.debootstrap(path=args.local, release=args.release, url=args.url):
 			print(line)
-
-
-	exit(0)
-
 	if args.image:
 		print(f"Installing {installer.name} to {installer.init_image(args.image, image_size=args.size, disk=args.target)}")
 	elif args.target:
 		print(f"Installing {installer.name} to {installer.init_disk(args.target)}")
 	else:
-		exit(0)
+		raise SystemExit("No target device or image file given")
 	efi, root = installer.mount()
 	if args.local:
 		installer.debian_path = args.local

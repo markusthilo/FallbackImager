@@ -87,8 +87,18 @@ class EWFImagerDialog(ModalScreen):
 		self._settings = settings
 		self._params = params
 		self._cu = coreutils
+		ds = config.default_settings
 		self._source = f"{source}".strip() if source else ""
-		self._destination = f"{destination}" if destination else self._settings.destination if self._settings.destination else f"{Path.home()}"
+		self._destination = (
+			f"{destination}" if destination
+			else getattr(settings, "destination", None) or getattr(ds, "destination", "") or f"{Path.home()}"
+		)
+		self._defaults = {
+			"examiner_name": getattr(settings, "examiner_name", None) or getattr(ds, "examiner_name", "") or __user__.upper(),
+			"notes": getattr(settings, "notes", None) or getattr(ds, "notes", ""),
+			"segment_size": getattr(settings, "segment_size", None) or getattr(ds, "segment_size", ""),
+			"verify": getattr(settings, "verify", getattr(ds, "verify", True)),
+		}
 
 	def on_mount(self) -> None:
 		if self._source:
@@ -116,15 +126,15 @@ class EWFImagerDialog(ModalScreen):
 				yield Label("Examiner Name:")
 				yield Input(placeholder="Put your name or ID here"
 					+ (f"e.g.: {self._config.default_settings.examiner_name}" if self._config.default_settings.examiner_name else ""),
-					value=self._settings.examiner_name if self._settings.examiner_name else __user__.upper(), id="examiner_name")
+					value=self._defaults["examiner_name"], id="examiner_name")
 			with Horizontal(classes="input_row"):
 				yield Label("Notes:")
 				yield Input(placeholder=f"E.g.: {self._config.default_settings.notes}",
-					value=self._settings.notes if self._settings.notes else self._config.default_settings.notes, id="notes")
+					value=self._defaults["notes"], id="notes")
 			with Horizontal(classes="input_row"):
 				yield Label("Segment Size:")
 				yield Input(placeholder=f"E.g.: {self._config.default_settings.segment_size}",
-					value=self._settings.segment_size if self._settings.segment_size else self._config.default_settings.segment_size, id="segment_size")
+					value=self._defaults["segment_size"], id="segment_size")
 			with Horizontal(classes="input_row"):
 				yield Label("Media Type:")
 				yield Select([("fixed", "fixed"), ("removable", "removable"), ("optical", "optical"), ("memory", "memory")],
@@ -137,21 +147,24 @@ class EWFImagerDialog(ModalScreen):
 				yield Input(placeholder="Run 'python ewfimager -h' to learn about", id="add_parameters")
 			with Horizontal(classes="input_row"):
 				yield Label("")
-				yield Checkbox("Verify after acquisition", self._settings.verify, id="verify")
+				yield Checkbox("Verify after acquisition", self._defaults["verify"], id="verify")
 			with Horizontal(id="button_container"):
 				yield Button("Start", variant="primary", id="start_btn")
 				yield Button("Cancel", variant="default", id="cancel_btn")
 
 	def on_button_pressed(self, event: Button.Pressed) -> None:
 		if event.button.id == "start_btn":
-			self._params["destination"] = None
+			if destination := self.query_one("#destination", Input).value:
+				self._params["destination"] = Path(destination)
+			else:
+				self._params["destination"] = None
 			if source := self.query_one("#source", Input).value.strip():
 				self._params["source"] = Path(sh_split(source)[0])
 			else:
 				self.wait_plugged_source()
 				return
-			if destination := self.query_one("#destination", Input).value:
-				self._settings.destination = self._params["destination"] = Path(destination)
+			if self._params.get("destination"):
+				self._settings.destination = f"{self._params['destination']}"
 			else:
 				self._settings.destination = ""
 				self.wait_plugged_destination()
@@ -197,6 +210,8 @@ class EWFImagerDialog(ModalScreen):
 			self._params["add_parameters"] = sh_split(self.query_one("#add_parameters", Input).value)
 		else:
 			self._params["add_parameters"] = None
+		if dest := self._params.get("destination"):
+			self._settings.destination = f"{dest}"
 		self._settings.verify = self._params["verify"] = self.query_one("#verify", Checkbox).value
 		self._settings.examiner_name = self.query_one("#examiner_name", Input).value
 		self._settings.notes = self.query_one("#notes", Input).value

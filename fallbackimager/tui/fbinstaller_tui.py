@@ -126,7 +126,7 @@ class FBInstallerDialog(ModalScreen):
 				yield Input(placeholder="e.g. /dev/sdb (optional)", id="target")
 			with Horizontal(classes="input_row"):
 				yield Label("Image file:")
-				yield Input(placeholder="Path to disk image file", value=self._image, id="image")
+				yield Input(placeholder="Path to target disk image file (optional)", value=self._image, id="image")
 			with Horizontal(classes="input_row"):
 				yield Label("Image size:")
 				yield Input(placeholder="Empty = size of target device", id="size")

@@ -220,7 +220,6 @@ class Installer:
 		self.bu_fs = bu_fs if bu_fs else self._config.fallbackup.bu_fs
 		self.debian_path = Path(self._config.fallbackup.local_debootstrap)
 		self.debian_release = self._config.fallbackup.release
-		self.debian_arch = self._config.fallbackup.arch
 		self.debian_url = self._config.fallbackup.url
 		self.debian_include = self._config.fallbackup.debootstrap_include
 		self.disk = None
@@ -274,17 +273,10 @@ class Installer:
 		self.efi_mnt = self._cu.mount(self.efi_partition, mnt=self.root_mnt / "boot", ro=False)
 		return self.efi_mnt, self.root_mnt
 
-	def debootstrap(self,
-		path: Path | str | None = None,
-		arch: str | None = None,
-		release: str | None = None,
-		url: str | None = None
-	) -> Generator[str, ...]:
+	def debootstrap(self, path: Path | str | None = None, release: str | None = None, url: str | None = None) -> Generator[str, ...]:
 		"""Run debootstrap"""
 		if path:
 			self.debian_path = Path(path).resolve()
-		if arch:
-			self.debian_arch = arch
 		if release:
 			self.debian_release = release
 		if url:

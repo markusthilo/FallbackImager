@@ -6,6 +6,9 @@ from textual.containers import Horizontal, Vertical, Container
 from textual.widgets import DirectoryTree, Button, Footer, Input, Label, Static, Select, Checkbox
 from textual.binding import Binding
 from textual.screen import ModalScreen
+from textual.content import Content
+from textual.style import Style
+from textual.reactive import reactive
 from collections.abc import Iterator
 from pathlib import Path
 from tui.ewfimager_tui import EWFImagerDialog, UmountDialog, UnmountingInfoDialog
@@ -40,6 +43,32 @@ class PasswordDialog(ModalScreen):
 	
 	def on_input_submitted(self, event: Input.Submitted) -> None:
 		self.dismiss(event.value)
+
+class WriteBlockCheckbox(Checkbox):
+	"""Checkbox that shows X in the toggle only while write block is running."""
+
+	active: reactive[bool] = reactive(False)
+
+	@property
+	def _button(self) -> Content:
+		button_style = self.get_visual_style("toggle--button")
+		side_style = Style(
+			foreground=button_style.background,
+			background=self.background_colors[1],
+		)
+		inner = "X" if self.active else " "
+		return Content.assemble(
+			(self.BUTTON_LEFT, side_style),
+			(inner, button_style),
+			(self.BUTTON_RIGHT, side_style),
+		)
+
+	def watch_active(self) -> None:
+		self.set_class(self.active, "-on")
+		self.refresh()
+
+	def watch_value(self) -> None:
+		self.post_message(self.Changed(self, self.value))
 
 class SelectableDirectoryTree(DirectoryTree):
 	"""DirectoryTree with file selection capability"""
@@ -123,6 +152,52 @@ class PanelsScreen(App):
 		self._settings.theme = active
 		self.theme = active
 
+	def _image_tree_destination_path(self) -> Path | None:
+		"""Directory to reveal in the Image tree from settings destination."""
+		raw = getattr(self._settings, "destination", "") or ""
+		if not raw:
+			return None
+		path = Path(raw).expanduser()
+		if path.is_block_device():
+			return None
+		if path.is_file():
+			path = path.parent
+		elif not path.is_dir():
+			path = path.parent if path.parent.is_dir() else None
+		return path
+
+	async def _reveal_directory_tree_path(self, tree: DirectoryTree, target: Path) -> None:
+		"""Keep tree rooted at / and expand the path to target."""
+		root_path = tree.path.expanduser().resolve()
+		try:
+			target = target.expanduser().resolve()
+		except OSError:
+			return
+		try:
+			relative = target.relative_to(root_path)
+		except ValueError:
+			return
+
+		async def ensure_open(node) -> None:
+			if node.data is None or not node.allow_expand:
+				return
+			node.expand()
+			if not node.data.loaded:
+				await tree._add_to_load_queue(node)
+
+		node = tree.root
+		for part in relative.parts:
+			await ensure_open(node)
+			next_node = next(
+				(child for child in node.children if child.data and child.data.path.name == part),
+				None,
+			)
+			if next_node is None:
+				return
+			node = next_node
+		await ensure_open(node)
+		tree.move_cursor(node, animate=False)
+
 	def compose(self) -> ComposeResult:
 		if self._app_title:
 			yield Label(self._app_title, classes="app_title")
@@ -135,7 +210,7 @@ class PanelsScreen(App):
 				yield DirectoryTree("/", id="right_tree")
 		with Horizontal(id="button_panel"):
 			yield Select([(theme, theme) for theme in self._available_themes], value=self._settings.theme, id="theme_select")
-			yield Checkbox("Write Block", value=self._settings.writeblock, id="writeblock_checkbox")
+			yield WriteBlockCheckbox("Write Block", value=self._settings.writeblock, id="writeblock_checkbox")
 			yield Button("EWFImager", id="btn_ewfimager")
 			yield Button("EWFInspector", id="btn_ewfinspector")
 			yield Button("FBInstaller", id="btn_fbinstaller")
@@ -152,10 +227,11 @@ class PanelsScreen(App):
 				left.move_cursor(node, animate=False)
 				left.focus()
 				break
-		for node in self.query_one("#right_tree", DirectoryTree).root.children:
-			if node.data and str(node.data.path) == "/home":
-				node.expand()
-				break
+		right = self.query_one("#right_tree", DirectoryTree)
+		if destination := self._image_tree_destination_path():
+			await self._reveal_directory_tree_path(right, destination)
+		else:
+			await self._reveal_directory_tree_path(right, right.path)
 		if not self._cu:
 			if CoreUtils.i_am_root() or CoreUtils.no_pw_sudo():
 				self._cu = CoreUtils()
@@ -184,11 +260,14 @@ class PanelsScreen(App):
 		if self._blckd.is_available():
 			if self._settings.writeblock:
 				self._blckd.start()
+			checkbox = self.query_one("#writeblock_checkbox", WriteBlockCheckbox)
+			checkbox.active = self._blckd.is_alive()
 			self.set_timer(0.1, self.update_writeblock_state)
 
 	async def update_writeblock_state(self) -> None:
 		self._settings.writeblock = self._blckd.is_alive()
-		checkbox = self.query_one("#writeblock_checkbox", Checkbox)
+		checkbox = self.query_one("#writeblock_checkbox", WriteBlockCheckbox)
+		checkbox.active = self._blckd.is_alive()
 		if self._settings.writeblock and not checkbox.value:
 			self._blckd.stop()
 			self._settings.writeblock = False
@@ -397,8 +476,16 @@ class PanelsScreen(App):
 		if fatal:
 			self.notify(f"{type(fatal).__name__}: {fatal}", severity="error", timeout=12)
 
+	def _sync_settings(self) -> None:
+		"""Persist current UI state into settings before writing settings.toml."""
+		self._settings.theme = str(self.query_one("#theme_select", Select).value)
+		self._settings.writeblock = self.query_one("#writeblock_checkbox", WriteBlockCheckbox).value
+		if destination := self._settings.destination:
+			if not isinstance(destination, str):
+				self._settings.destination = f"{destination}"
+
 	def exit_app(self) -> None:
-		self._settings.writeblock = self._blckd and self._blckd.is_alive()
+		self._sync_settings()
 		if self._blckd:
 			self._blckd.stop()
 		self._settings.save()

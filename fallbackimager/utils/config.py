@@ -67,14 +67,17 @@ class Settings:
 			try:
 				self.__setattr__(key, settings[key])
 			except KeyError:
-				self.__setattr__(key, self._config.default_settings[key])
+				self.__setattr__(key, self._default_settings[key])
 
 	def generate_text(self) -> str:
 		"""Generate text for settings file"""
 		text = self._head
 		for key in self._default_settings:
+			value = self.__dict__[key]
+			if isinstance(value, Path):
+				value = f"{value}"
 			text += f"{key} = "
-			text += f'"{self.__dict__[key]}"' if isinstance(self.__dict__[key], str) else f"{repr(self.__dict__[key]).lower()}"
+			text += f'"{value}"' if isinstance(value, str) else f"{repr(value).lower()}"
 			text += "\n"
 		return text
 

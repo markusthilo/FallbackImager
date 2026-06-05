@@ -4,7 +4,9 @@
 from collections.abc import Callable, Iterator
 from typing import Any
 
+from rich.cells import cell_len
 from textual.app import ComposeResult
+from textual.geometry import Size
 from textual.binding import Binding
 from textual.containers import Vertical
 from textual.screen import Screen
@@ -101,7 +103,21 @@ class EWFImagerOutputScreen(Screen):
 		self.run_worker(self._worker_imaging, thread=True, exclusive=True)
 
 	def _append_line(self, line: str) -> None:
-		self.query_one("#ewf_stdout_log", Log).write_line(line)
+		log = self.query_one("#ewf_stdout_log", Log)
+		if line.startswith("... "):
+			for i in range(len(log._lines) - 1, -1, -1):
+				if log._lines[i]:
+					if log._lines[i].startswith("... "):
+						log._lines[i] = line
+						log._width = max(log._width, cell_len(Log._process_line(line)))
+						log.virtual_size = Size(log._width, log.line_count)
+						log.refresh_lines(i, 1)
+						if log.auto_scroll and not log.is_vertical_scrollbar_grabbed:
+							log.scroll_end(animate=False, immediate=True, x_axis=False)
+					else:
+						log.write_line(line)
+					return
+		log.write_line(line)
 
 	def _set_footer(self, text: str) -> None:
 		self.query_one("#ewf_output_footer", Static).update(text)
