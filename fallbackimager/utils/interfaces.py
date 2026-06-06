@@ -286,7 +286,7 @@ class Installer:
 		else:
 			self._cu.mkdir(self.debian_path, parents=True)
 		proc = self._cu.popen(["debootstrap",
-			"--arch", self.debian_arch,
+			"--arch", self._config.fallbackup.arch,
 			f"--include={','.join(self.debian_include)}",
 			self.debian_release,
 			f"{self.debian_path}",
@@ -310,8 +310,8 @@ class Installer:
 
 	def gen_fstab(self) -> str:
 		"""Generate fstab file"""
-		fstab = f"UUID={self._cu.get_uuid(self.efi_partition)} /boot/efi vfat umask=0077 0 2\n"
-		fstab += f"UUID={self._cu.get_uuid(self.root_partition)} / ext4 errors=remount-ro 0 1\n"
+		fstab = f"UUID={self._cu.get_uuid(self.efi_partition)} /boot/efi vfat umask=0077 0 0\n"
+		fstab += f"UUID={self._cu.get_uuid(self.root_partition)} / ext4 errors=remount-ro 0 0\n"
 		if self.bu_partition:
 			fstab += f"UUID={self._cu.get_uuid(self.bu_partition)} /mnt/data ntfs-3g rw,uid=1000,gid=1000,umask=000,nofail 0 0\n"
 		self._f.write(fstab, self.root_mnt / "etc" / "fstab")
