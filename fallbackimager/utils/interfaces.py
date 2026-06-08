@@ -101,6 +101,7 @@ class Disk:
 
 	def bad_label(self, label, fs):
 		'''Check if string would be a valid file system label'''
+		fs = fs.lower()
 		if fs == 'ntfs':
 			max_len = 32
 			valid_chars = self.NTFS_LABEL_CHARS
@@ -174,10 +175,6 @@ class Disk:
 		if root_size != "100%":
 			root_size = root_size if isinstance(root_size, Size) else Size(root_size)
 		self.run_parted(["mklabel", "gpt"])
-
-		print("mkpart", "EFI", "fat32", "1MiB", efi_size.string(precision=0))
-
-
 		self.run_parted(["mkpart", "EFI", "fat32", "1MiB", efi_size.string(precision=0)])
 		self.run_parted(["set", "1", "esp", "on"])
 		efi_part = self.wait_new_partition()
@@ -217,7 +214,7 @@ class Installer:
 		self.efi_size = efi_size if efi_size else self._config.fallbackup.efi_size
 		self.root_size = root_size if root_size else self._config.fallbackup.root_size
 		self.bu_name = bu_name if bu_name else self._config.fallbackup.bu_name
-		self.bu_fs = bu_fs if bu_fs else self._config.fallbackup.bu_fs
+		self.bu_fs = bu_fs.lower() if bu_fs else self._config.fallbackup.bu_fs
 		self.debian_path = Path(self._config.fallbackup.local_debootstrap)
 		self.debian_release = self._config.fallbackup.release
 		self.debian_url = self._config.fallbackup.url
@@ -313,7 +310,13 @@ class Installer:
 		fstab = f"UUID={self._cu.get_uuid(self.efi_partition)} /boot/efi vfat umask=0077 0 0\n"
 		fstab += f"UUID={self._cu.get_uuid(self.root_partition)} / ext4 errors=remount-ro 0 0\n"
 		if self.bu_partition:
-			fstab += f"UUID={self._cu.get_uuid(self.bu_partition)} /mnt/data ntfs-3g rw,uid=1000,gid=1000,umask=000,nofail 0 0\n"
+			if self.bu_fs == "ntfs":
+				fs = "ntfs-3g"
+			elif self.bu_fs == "fat32":
+				fs = "vfat"
+			else:
+				fs = self.bu_fs
+			fstab += f"UUID={self._cu.get_uuid(self.bu_partition)} /mnt/data {fs} rw,uid=1000,gid=1000,umask=000,nofail 0 0\n"
 		self._f.write(fstab, self.root_mnt / "etc" / "fstab")
 		return fstab
 

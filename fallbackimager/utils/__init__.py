@@ -96,10 +96,10 @@ class CoreUtils:
 				"label": dev["label"] if dev["label"] else None,
 				"type": dev["type"],
 				"size": Size(dev["size"]),
-				"vendor": dev["vendor"] if dev["vendor"] else None,
-				"model": dev["model"] if dev["model"] else None,
-				"rev": dev["rev"] if dev["rev"] else None,
-				"serial": dev["serial"] if dev["serial"] else None,
+				"vendor": dev["vendor"].strip() if dev["vendor"] else None,
+				"model": dev["model"].strip() if dev["model"] else None,
+				"rev": dev["rev"].strip() if dev["rev"] else None,
+				"serial": dev["serial"].strip() if dev["serial"] else None,
 				"fstype": dev["fstype"],
 				"ro": dev["ro"] == 1,
 				"mountpoints": tuple(Path(mp) for mp in dev["mountpoints"])
@@ -664,19 +664,20 @@ class DetectBlockDevs:
 			except:
 				pass
 
-	def list_new(self) -> Generator[(str, str), ...]:
-		"""Get new devices in printable form"""
-		for dev, infos in self.get_new_items():
-			yield f"{dev}", ", ".join(f"{value}" for value in infos.values() if value)
-
 	def __repr__(self) -> str:
 		"""Nice list as string"""
-		if new_devs := dict(self.list_new()):
+		if new_devs := tuple(self.get_new_items()):
 			max_dev_len = len(max(new_devs, key=len))
-			string = ""
-			for dev, infos in new_devs.items():
-				string += dev + ( " " * (max_dev_len - len(dev)) + f" : {infos}\n" ) if infos else "\n"
-			return string
+			line = ""
+			for dev, infos in new_devs:
+				line += f"{dev}"
+				line += " " * (max_dev_len - len(f"{dev}"))
+				line += f" : {infos['type']}, {infos['size']}"
+				for key in ("fstype", "label", "vendor", "model"):
+					if infos[key]:
+						line += f", {infos[key]}"
+				line += "\n"
+			return line
 		return ""
 
 class ProcThread(Thread):

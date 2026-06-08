@@ -5,14 +5,14 @@
 /* License: GPL-3 */
 
 /* Version */
-const char *VERSION = "1.0.0_2026-03-30";
+const char *VERSION = "1.0.0_2026-06-08";
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
-const int STRLEN = 256;		// device names cannot be larger (e.g. nvme0n1p1  
+const int STRLEN = 256;		// device name length, names cannot be larger (e.g. nvme0n1p1)
 const int LISTLEN = 256;	// if you have more blockdevices, there will be a problem
 const char *DISKSTATS = "/proc/diskstats";	// here are the blockdevices listed
 const int SKIP = 13;	// number of chars to skip to get device name 

@@ -104,14 +104,15 @@ if __name__ == "__main__":
 		source = args.source
 	else:
 		print()
+		print(Figlet(font="cybermedium").renderText("SOURCE"))
 		warning = Figlet(font="big").renderText("Warning")
 		blckd = BlckD(coreutils)
 		if blckd.is_available():
 			blckd.start()
 		if blckd.is_alive():
 			print()
-			print(colored(warning, "cyan"))
-			print(colored("All new block devices will be set to read only!", "cyan"))
+			print(colored(warning, "red"))
+			print(colored("All new block devices will be set to read only!", "red"))
 			print()
 		blockdevs = DetectBlockDevs()
 		print("Attach source drive or press Ctrl+C to abort")
@@ -139,13 +140,15 @@ if __name__ == "__main__":
 	if args.destination:
 		destination = args.destination
 	else:
+		print()
+		print(Figlet(font="cybermedium").renderText("DESTINATION"))
 		blockdevs = DetectBlockDevs()
 		print("Attach destination drive or press Ctrl+C to abort")
 		try:
 			while not any(blockdevs.get_new()):
 				sleep(1)
 			print()
-			print(colored(blockdevs), "yellow")
+			print(colored(blockdevs, "yellow"))
 			while True:
 				destination = Path("/dev", input("Destination block device (e.g. sdc1), Enter to abort: /dev/").strip())
 				if destination in blockdevs.get_new():
@@ -155,7 +158,7 @@ if __name__ == "__main__":
 		except KeyboardInterrupt:
 			raise SystemExit("\rAborted by user, no target was given or selected\n")
 	if destination.is_block_device():
-		if mountpoints := coreutils.get_mountpoints_of(destination):
+		if mountpoints := tuple(coreutils.get_mountpoints_of(destination)):
 			destination = mountpoints[0]
 			mount = None
 		else:
@@ -189,6 +192,7 @@ if __name__ == "__main__":
 		coreutils = coreutils
 	)
 	imager.start_log()
+	print()
 	for line in imager.dc3acquire():
 		if line.startswith("... "):
 			print(colored(line, "yellow"), end="\r")

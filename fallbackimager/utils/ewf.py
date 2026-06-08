@@ -228,10 +228,10 @@ class EWFImager:
 		for stdout in self.ewf_proc.stdout:
 			if line := stdout.strip():
 				if line.startswith("Status: "):
-					status_line = line.split(" ", 1)[1].strip()
+					status_line = line.lstrip("Status:").split(" (", 1)[0].strip()
 					continue
 				if line.startswith("in "):
-					yield f"... {status_line} of {self.source_size.string(precision=0)} {line.rstrip(".")}"
+					yield f"... {status_line} of {self.source_size.string(precision=0)} {line.split(' (', 1)[0]} "
 					continue
 				if line.startswith("Acquiry completed "):
 					yield f"\n{self.log(line)}"
@@ -299,17 +299,22 @@ class EWFImager:
 		cmd.append(f"{self.target_file}")
 		self.proc = Popen(cmd, stdout=PIPE, stderr=PIPE, text=True)
 		self.infos["verification"] = "FAILED"
-		verified_line = ""
+		verified = ""
+		total = ""
 		for stdout in self.proc.stdout:
 			if line := stdout.strip():
 				if line.startswith("Status: "):
 					percent = line.split(" ", 2)[2].rstrip(".")
 					continue
 				if line.startswith("verified "):
-					verified_line = line.rstrip(".")
+					verified, left = line.split(" (", 1)
+					try:
+						total = left.split(") ", 2)[1].split(" (", 1)[0]
+					except IndexError:
+						total = left
 					continue
 				if line.startswith("completion in "):
-					yield f"... {verified_line}, {percent} %, {line.rstrip('.')}"
+					yield f"... {verified} {total}, {percent}, {line.split(" (", 1)[0]} "
 					continue
 				if line.startswith("Verify completed "):
 					yield f"\n{self.log(line)}"

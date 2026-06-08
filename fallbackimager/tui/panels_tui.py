@@ -9,16 +9,14 @@ from textual.screen import ModalScreen
 from textual.content import Content
 from textual.style import Style
 from textual.reactive import reactive
-from collections.abc import Iterator
 from pathlib import Path
 from tui.ewfimager_tui import EWFImagerDialog, UmountDialog, UnmountingInfoDialog
-from tui.fbinstaller_tui import FBInstallerDialog, install_steps
 from tui.output_tui import EWFImagerOutputScreen
 from tui.ewfinspector_tui import EWFInspectorDialog
 from tui.themes import setup_themes
 from utils import CoreUtils, Mount
 from utils.config import Config, Settings
-from utils.interfaces import BlckD, Installer
+from utils.interfaces import BlckD
 from utils.ewf import EWFImager, EWFInspector
 
 class PasswordDialog(ModalScreen):
@@ -123,7 +121,6 @@ class PanelsScreen(App):
 		Binding("t", "toggle_theme", "Theme"),
 		Binding("e", "ewfimager", "EWFImager"),
 		Binding("i", "ewfinspector", "EWFInspector"),
-		Binding("f", "fbinstaller", "FBInstaller"),
 		Binding("r", "refresh_trees", "Refresh"),
 		Binding("q", "quit", "Quit"),
 	]
@@ -139,7 +136,6 @@ class PanelsScreen(App):
 		self._password_attempts = 0
 		self._ewf_imager = None
 		self._ewf_inspector = None
-		self._fb_installer = None
 		try:
 			_ = self._config.tui.available_themes
 		except:
@@ -213,7 +209,6 @@ class PanelsScreen(App):
 			yield WriteBlockCheckbox("Write Block", value=self._settings.writeblock, id="writeblock_checkbox")
 			yield Button("EWFImager", id="btn_ewfimager")
 			yield Button("EWFInspector", id="btn_ewfinspector")
-			yield Button("FBInstaller", id="btn_fbinstaller")
 			yield Button("Refresh", id="btn_refresh")
 			yield Button("Quit", id="btn_quit")
 		yield Footer()
@@ -301,57 +296,6 @@ class PanelsScreen(App):
 			if SelectableDirectoryTree.is_selectable_source(path):
 				return f"{path}"
 		return ""
-
-	def _right_tree_image_path(self) -> str:
-		"""Default or selected image file path from the Image panel."""
-		if path := self._right_tree_cursor_path():
-			if path.is_file():
-				return f"{path}"
-			if path.is_dir():
-				return f"{path / Installer.DEFAULT_IMAGE_PATH.name}"
-		return f"{Installer.DEFAULT_IMAGE_PATH}"
-
-	def launch_fbinstaller(self) -> None:
-		"""Launch FBInstaller dialog."""
-		target = self._left_tree_source()
-		image = self._right_tree_image_path()
-		self.push_screen(
-			FBInstallerDialog(target, image, self._config, self._settings, self._params, self._cu),
-			self.run_fbinstaller,
-		)
-
-	def run_fbinstaller(self, execute: bool) -> None:
-		if not execute:
-			return
-		self._fb_installer = Installer(
-			name=self._params.get("name"),
-			efi_size=self._params.get("efisize"),
-			root_size=self._params.get("rootsize"),
-			bu_name=self._params.get("buname"),
-			bu_fs=self._params.get("fs"),
-			config=self._config,
-			coreutils=self._cu,
-		)
-		installer = self._fb_installer
-		params = self._params
-
-		def steps() -> Iterator[str]:
-			yield from install_steps(installer, params)
-
-		self.push_screen(
-			EWFImagerOutputScreen.for_steps(
-				"FBInstaller — Esc when finished; Ctrl+C may interrupt debootstrap/dd",
-				steps,
-				subject=installer,
-				proc_description="debootstrap/dd",
-			),
-			self._after_fbinstaller_output,
-		)
-
-	def _after_fbinstaller_output(self, fatal: BaseException | None) -> None:
-		self._fb_installer = None
-		if fatal:
-			self.notify(f"{type(fatal).__name__}: {fatal}", severity="error", timeout=12)
 
 	def launch_ewfimager(self) -> None:
 		"""Launches EWFImagerDialog"""
@@ -498,8 +442,6 @@ class PanelsScreen(App):
 			self.launch_ewfimager()
 		elif event.button.id == "btn_ewfinspector":	### Launch EWFInspector
 			self.launch_ewfinspetor()
-		elif event.button.id == "btn_fbinstaller":
-			self.launch_fbinstaller()
 	
 	async def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
 		if event.checkbox.id == "writeblock_checkbox":
@@ -540,9 +482,6 @@ class PanelsScreen(App):
 
 	def action_ewfinspector(self) -> None:
 		self.launch_ewfinspetor()
-
-	def action_fbinstaller(self) -> None:
-		self.launch_fbinstaller()
 
 	def action_quit(self) -> None:
 		self.exit_app()
