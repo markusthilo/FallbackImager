@@ -19,9 +19,10 @@ class PlugInDialog(ModalScreen):
 
 	CSS_PATH = "styles.tcss"
 
-	def __init__(self, title):
+	def __init__(self, title: str, *, warning: bool = False):
 		super().__init__()
 		self._title = title
+		self._warning = warning
 		self._blockdevs = DetectBlockDevs()
 
 	def compose(self) -> ComposeResult:
@@ -64,7 +65,8 @@ class SelectSourceDialog(ModalScreen):
 
 	def on_button_pressed(self, event: Button.Pressed) -> None:
 		try:
-			self.dismiss(self._paths[int(event.button.id.split('_')[1])])
+			devs = list(self._devs.keys())
+			self.dismiss(devs[int(event.button.id.split('_')[1])])
 		except:
 			self.dismiss(None)
 
@@ -77,7 +79,7 @@ class SelectDestinationDialog(SelectSourceDialog):
 		with Container(id="destination_dialog"):
 			yield Label("Select destination partition/volume to write EWF image", classes="dialog_title")
 			yield Label("WARNING: Selected partition will be mounted!", classes="warning_label")
-			for n, path in enumerate(self._paths):
+			for n, path in enumerate(self._devs.keys()):
 				yield Button(f"{path}", variant="warning", id=f"path_{n}_btn", classes="full_row")
 			yield Button("Cancel", variant="default", id="cancel_btn")
 
@@ -159,19 +161,44 @@ class EWFImagerDialog(ModalScreen):
 
 	def on_button_pressed(self, event: Button.Pressed) -> None:
 		if event.button.id == "start_btn":
-			if destination := self.query_one("#destination", Input).value:
+			if source := self.query_one("#source", Input).value.strip():
+				self._params["source"] = Path(source)
+				self._params["source"] = Path(source)
+			else:
+				self._params["source"] = None
+			if destination := self.query_one("#destination", Input).value.strip():
 				self._params["destination"] = Path(destination)
 			else:
 				self._params["destination"] = None
-			if source := self.query_one("#source", Input).value.strip():
-				self._params["source"] = Path(sh_split(source)[0])
+
+			if case_number := self.query_one("#case_number", Input).value.strip():
+				self._params["case_number"] = case_number
 			else:
+				return
+			if evidence_number := self.query_one("#evidence_number", Input).value.strip():
+				self._params["evidence_number"] = evidence_number
+			else:
+				return
+			if description := self.query_one("#description", Input).value.strip():
+				self._params["description"] = description
+			else:
+				return
+			if media_type := self.query_one("#media_type", Select).value.strip():
+				self._params["media_type"] = media_type
+			else:
+				return
+			if media_flags := self.query_one("#media_flags", Select).value.strip():
+				self._params["media_flags"] = media_flags
+			else:
+				return
+			if add_parameters := self.query_one("#add_parameters", Input).value.strip():
+				self._params["add_parameters"] = sh_split(add_parameters)
+			else:
+				self._params["add_parameters"] = None
+			if not self._params["source"]:
 				self.wait_plugged_source()
 				return
-			if self._params.get("destination"):
-				self._settings.destination = f"{self._params['destination']}"
-			else:
-				self._settings.destination = ""
+			if not self._params["destination"]:
 				self.wait_plugged_destination()
 				return
 			self.finish()
@@ -186,12 +213,15 @@ class EWFImagerDialog(ModalScreen):
 			self.app.push_screen(SelectSourceDialog(new_blockdevs), self.handle_plugged_source)
 
 	def handle_plugged_source(self, selected_blockdev: Path | str | None) -> None:
-		if selected_blockdev:
-			self._params["source"] = Path(selected_blockdev)
-			if not self._params["destination"]:
-				self.wait_plugged_destination()
-				return
-			self.finish()
+		if not selected_blockdev:
+			return
+		self._params["source"] = Path(selected_blockdev)
+		if dest := self.query_one("#destination", Input).value.strip():
+			self._params["destination"] = Path(dest)
+		if not self._params.get("destination"):
+			self.wait_plugged_destination()
+			return
+		self.finish()
 
 	def wait_plugged_destination(self) -> None:
 		self.app.push_screen(PlugInDialog("Please plug in the destination device!"), self.select_plugged_destination)
@@ -206,22 +236,35 @@ class EWFImagerDialog(ModalScreen):
 			self.finish()
 
 	def finish(self) -> None:
-		self._params["case_number"] = self.query_one("#case_number", Input).value
-		self._params["evidence_number"] = self.query_one("#evidence_number", Input).value
-		self._params["description"] = self.query_one("#description", Input).value
-		self._params["media_type"] = self.query_one("#media_type", Select).value
-		self._params["media_flags"] = self.query_one("#media_flags", Select).value
-		if add_options := self.query_one("#add_parameters", Input).value:
-			self._params["add_parameters"] = sh_split(self.query_one("#add_parameters", Input).value)
-		else:
-			self._params["add_parameters"] = None
-		if dest := self._params.get("destination"):
-			self._settings.destination = f"{dest}"
+		self._settings.destination = self._params["destination"]
 		self._settings.verify = self._params["verify"] = self.query_one("#verify", Checkbox).value
 		self._settings.examiner_name = self.query_one("#examiner_name", Input).value
 		self._settings.notes = self.query_one("#notes", Input).value
 		self._settings.segment_size = self.query_one("#segment_size", Input).value
 		self.dismiss(True)
+
+class ReadOnlyMountDialog(ModalScreen):
+	"""Modal dialog asking to mount a read-only block device read-write."""
+
+	CSS_PATH = "styles.tcss"
+
+	def __init__(self, dev: Path | str):
+		super().__init__()
+		self._dev = dev
+
+	def compose(self) -> ComposeResult:
+		with Container(id="ro_mount_dialog"):
+			yield Label(f"Device {self._dev} is currently read-only", classes="dialog_title")
+			yield Label(
+				"CAUTION: Continuing will mount with read-write access and may set the target device and parent to rw!",
+				classes="warning_label",
+			)
+			with Horizontal(id="button_container"):
+				yield Button("Continue", variant="warning", id="continue_btn")
+				yield Button("Cancel", variant="default", id="cancel_btn")
+
+	def on_button_pressed(self, event: Button.Pressed) -> None:
+		self.dismiss(event.button.id == "continue_btn")
 
 class UmountDialog(ModalScreen):
 	"""Modal dialog that asks to un-mount target device"""

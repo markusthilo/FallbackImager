@@ -10,7 +10,7 @@ from textual.content import Content
 from textual.style import Style
 from textual.reactive import reactive
 from pathlib import Path
-from tui.ewfimager_tui import EWFImagerDialog, UmountDialog, UnmountingInfoDialog
+from tui.ewfimager_tui import EWFImagerDialog, ReadOnlyMountDialog, UmountDialog, UnmountingInfoDialog
 from tui.output_tui import EWFImagerOutputScreen
 from tui.ewfinspector_tui import EWFInspectorDialog
 from tui.themes import setup_themes
@@ -316,20 +316,50 @@ class PanelsScreen(App):
 	def run_ewfimager(self, execute: bool) -> None:
 		if not execute:
 			return
+		self._prepare_ewf_destination(self._params["destination"])
+
+	def _prepare_ewf_destination(self, destination: Path) -> None:
+		"""Resolve destination path (mount or mkdir) like ewfimager.py CLI."""
 		self._mount = None
-		if self._params["destination"].is_block_device():
-			try:
-				self._mount = Mount(self._params["destination"], self._cu, rw="force")
-			except Exception as e:
-				self.notify(f"{type(e).__name__}: {e}", severity="error", timeout=12)
+		self._pending_destination_blockdev = None
+		if destination.is_block_device():
+			self._pending_destination_blockdev = destination
+			if mountpoints := tuple(self._cu.get_mountpoints_of(destination)):
+				self._start_ewf_imager(destination=mountpoints[0])
 				return
-			self._params["destination"] = self._mount.mnt
+			if self._cu.is_ro(destination):
+				self.push_screen(ReadOnlyMountDialog(destination), self._handle_ro_mount_choice)
+				return
+			self._try_mount_destination(destination, rw=True)
+			return
+		try:
+			destination.mkdir(parents=True, exist_ok=True)
+		except Exception as e:
+			self.notify(f"{type(e).__name__}: {e}", severity="error", timeout=12)
+			return
+		self._start_ewf_imager(destination=destination)
+
+	def _handle_ro_mount_choice(self, force: bool) -> None:
+		if not force or self._pending_destination_blockdev is None:
+			return
+		self._try_mount_destination(self._pending_destination_blockdev, rw="force")
+
+	def _try_mount_destination(self, destination: Path, rw: bool | str) -> None:
+		try:
+			self._mount = Mount(destination, self._cu, rw=rw)
+		except Exception as e:
+			self.notify(f"{type(e).__name__}: {e}", severity="error", timeout=12)
+			return
+		self._start_ewf_imager(destination=self._mount.mnt)
+
+	def _start_ewf_imager(self, destination: Path) -> None:
+		self._params["destination"] = destination
 		media_flags = self._params["media_flags"]
 		if media_flags == "auto":
 			media_flags = None
 		self._ewf_imager = EWFImager(
 			self._params["source"],
-			self._params["destination"],
+			destination,
 			case_number = self._params["case_number"],
 			evidence_number = self._params["evidence_number"],
 			description = self._params["description"],
@@ -351,12 +381,12 @@ class PanelsScreen(App):
 	def _after_ewf_output_screen(self, fatal: BaseException | None) -> None:
 		imager = self._ewf_imager
 		self._ewf_imager = None
+		if imager is None:
+			return
 		try:
 			imager.infos.write()
 		finally:
 			imager.close_log()
-		if fatal:
-			self.notify(f"{type(fatal).__name__}: {fatal}", severity="error", timeout=12)
 		if self._mount:
 			self.push_screen(UmountDialog(self._mount.dev), self.run_umount)
 	

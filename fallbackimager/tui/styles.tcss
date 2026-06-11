@@ -218,11 +218,28 @@ EWFImagerOutputScreen {
 	background: $boost;
 }
 
+#ewf_stdout_log > .log--status {
+	color: $warning;
+}
+
 #ewf_output_footer {
 	width: 100%;
 	height: 1;
 	background: $panel;
 	padding: 0 1;
+}
+
+ReadOnlyMountDialog {
+	align: center middle;
+}
+
+#ro_mount_dialog {
+	align: center middle;
+	width: auto;
+	height: auto;
+	border: thick $warning;
+	background: $surface;
+	padding: 1 2;
 }
 
 UmountDialog {
