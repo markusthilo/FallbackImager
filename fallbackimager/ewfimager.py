@@ -117,10 +117,23 @@ if __name__ == "__main__":
 		blockdevs = DetectBlockDevs()
 		print("Attach source drive or press Ctrl+C to abort")
 		try:
-			while not any(blockdevs.get_new()):
+			while True:
+				if blockdevs.get_new():
+					sleep(2)
+					if new_devs := blockdevs.get_new():
+						break
 				sleep(1)
+			max_dev_len = len(max((f"{dev}" for dev in new_devs), key=len))
 			print()
-			print(blockdevs)
+			for dev, infos in new_devs.items():
+				line = f"{dev}"
+				line += " " * (max_dev_len - len(f"{dev}"))
+				line += f" : {infos['type']}, {infos['size']}"
+				for key in ("fstype", "label", "vendor", "model"):
+					if infos[key]:
+						line += f", {infos[key]}"
+				print(line)
+			print()
 			while True:
 				source = Path("/dev", input("Source block device (e.g. sdb): /dev/"))
 				if source in blockdevs.get_new():

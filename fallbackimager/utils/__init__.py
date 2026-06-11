@@ -639,46 +639,22 @@ class DetectBlockDevs:
 	"""Detect plug in of block devices"""
 
 	def __init__(self):
-		self._old_devs = list(CoreUtils.get_blockdevs())
+		self._old_devs = tuple(dev for dev, infos in CoreUtils.lsblk(no_loop=True, no_zram=True).items() if infos["size"] > 0)
 
-	def get_new(self) -> Generator[Path, ...]:
-		"""Get block devices attached after object was generated"""
-		devices = list(CoreUtils.get_blockdevs())
-		for dev in devices:
-			if dev not in self._old_devs:
-				yield dev
+	def get_new(self) -> dict[Path, dict]:
+		"""Check if new block devices are attached"""
+		return {
+			dev: infos for dev, infos in CoreUtils.lsblk(no_loop=True, no_zram=True).items()
+			if dev not in self._old_devs if infos["size"] > 0
+		}
 
-	def get_missing(self) -> Generator[Path, ...]:
+	#	lsblk = CoreUtils.lsblk(no_loop=True, no_zram=True)
+	#	return {dev: lsblk[dev] for dev in CoreUtils.get_blockdevs() if dev not in self._old_devs}
+
+	def get_missing(self) -> dict[Path, dict]:
 		"""Get block devices detached after object was generated"""
-		devices = list(CoreUtils.get_blockdevs())
-		for dev in self._old_devs:
-			if dev not in devices:
-				yield dev
-
-	def get_new_items(self) -> Generator[(Path, dict), ...]:
-		"""Get new devices with infos from lsblk"""
 		lsblk = CoreUtils.lsblk(no_loop=True, no_zram=True)
-		for dev in self.get_new():
-			try:
-				yield dev, lsblk[dev]
-			except:
-				pass
-
-	def __repr__(self) -> str:
-		"""Nice list as string"""
-		if new_devs := tuple(self.get_new_items()):
-			max_dev_len = len(max(new_devs, key=len))
-			line = ""
-			for dev, infos in new_devs:
-				line += f"{dev}"
-				line += " " * (max_dev_len - len(f"{dev}"))
-				line += f" : {infos['type']}, {infos['size']}"
-				for key in ("fstype", "label", "vendor", "model"):
-					if infos[key]:
-						line += f", {infos[key]}"
-				line += "\n"
-			return line
-		return ""
+		return {dev: lsblk[dev] for dev in self._old_devs if dev not in CoreUtils.get_blockdevs()}
 
 class ProcThread(Thread):
 	"""Thread to read stderr of a process"""

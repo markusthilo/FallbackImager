@@ -34,9 +34,10 @@ class PlugInDialog(ModalScreen):
 		self.set_interval(1, self._poll)
 
 	def _poll(self) -> None:
-		if any(self._blockdevs.get_new()):
-			sleep(1)
-			self.dismiss(list(self._blockdevs.get_new()))
+		if self._blockdevs.get_new():
+			sleep(2)
+			if new_devs := self._blockdevs.get_new():
+				self.dismiss(new_devs)
 
 	def on_button_pressed(self, event: Button.Pressed) -> None:
 		self.dismiss(None)
@@ -46,15 +47,19 @@ class SelectSourceDialog(ModalScreen):
 
 	CSS_PATH = "styles.tcss"
 
-	def __init__(self, paths: list[Path | str]):
+	def __init__(self, devs: dict[Path, dict]):
 		super().__init__()
-		self._paths = paths
+		self._devs = devs
 
 	def compose(self) -> ComposeResult:
 		with Container(id="source_dialog"):
 			yield Label("Select source to create EWF image from", classes="dialog_title")
-			for n, path in enumerate(self._paths):
-				yield Button(f"{path}", variant="primary", id=f"path_{n}_btn", classes="full_row")
+			for n, (dev, infos) in enumerate(self._devs.items()):
+				label = f"{dev} ({infos['type']})\n{infos['size']}"
+				for key in ("fstype", "label", "vendor", "model"):
+					if infos[key]:
+						label += f", {infos[key]}"
+				yield Button(label, variant="primary", id=f"path_{n}_btn", classes="full_row")
 			yield Button("Cancel", variant="default", id="cancel_btn", classes="full_row")
 
 	def on_button_pressed(self, event: Button.Pressed) -> None:
