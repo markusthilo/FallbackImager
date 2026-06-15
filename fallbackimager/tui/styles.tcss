@@ -54,10 +54,16 @@ PasswordDialog {
 
 #password_dialog {
 	width: 50;
-	height: 11;
+	height: 13;
 	border: thick $primary;
 	background: $surface;
 	padding: 1 2;
+}
+
+#password_error {
+	color: $error;
+	height: 1;
+	margin: 0 0 1 0;
 }
 
 #password_input {

@@ -22,25 +22,50 @@ from utils.ewf import EWFImager, EWFInspector
 class PasswordDialog(ModalScreen):
 	"""Modal dialog for password input"""
 
-	CSS_PATH = "styles.tcss" 
+	CSS_PATH = "styles.tcss"
+	MAX_ATTEMPTS = 3
+
+	def __init__(self) -> None:
+		super().__init__()
+		self._attempts = 0
 
 	def compose(self) -> ComposeResult:
 		with Container(id="password_dialog"):
 			yield Label("Enter sudo password:")
+			yield Label("", id="password_error")
 			yield Input(placeholder="Password", password=True, id="password_input")
 			with Horizontal(id="button_container"):
 				yield Button("OK", variant="primary", id="ok_btn")
 				yield Button("Cancel", variant="default", id="cancel_btn")
-	
+
+	def on_mount(self) -> None:
+		self.query_one("#password_input", Input).focus()
+
+	def _submit_password(self, password: str) -> None:
+		try:
+			self.dismiss(CoreUtils(password))
+		except OSError as e:
+			self._attempts += 1
+			self.query_one("#password_error", Label).update(str(e))
+			input_widget = self.query_one("#password_input", Input)
+			input_widget.value = ""
+			input_widget.focus()
+			if self._attempts >= self.MAX_ATTEMPTS:
+				self.app.notify(
+					"Failed to authenticate after 3 attempts",
+					severity="error",
+					timeout=10,
+				)
+				self.dismiss(None)
+
 	def on_button_pressed(self, event: Button.Pressed) -> None:
 		if event.button.id == "ok_btn":
-			password = self.query_one("#password_input", Input).value
-			self.dismiss(password)
+			self._submit_password(self.query_one("#password_input", Input).value)
 		else:
 			self.dismiss(None)
-	
+
 	def on_input_submitted(self, event: Input.Submitted) -> None:
-		self.dismiss(event.value)
+		self._submit_password(event.value)
 
 class WriteBlockCheckbox(Checkbox):
 	"""Checkbox that shows X in the toggle only while write block is running."""
@@ -133,7 +158,6 @@ class PanelsScreen(App):
 		self._mount = None
 		self._cu = None
 		self._blckd = None
-		self._password_attempts = 0
 		self._ewf_imager = None
 		self._ewf_inspector = None
 		try:
@@ -235,20 +259,12 @@ class PanelsScreen(App):
 				return
 		self.init_blckd()
 
-	def handle_password(self, password: str | None) -> None:
-		if password:
-			try:
-				self._cu = CoreUtils(password)
-				self.init_blckd()
-				return
-			except Exception as e:
-				self._password_attempts += 1
-		else:
-			self._password_attempts += 1
-		if self._password_attempts < 3:
-			self.push_screen(PasswordDialog(), self.handle_password)
+	def handle_password(self, cu: CoreUtils | None) -> None:
+		if cu is None:
+			self.exit_app()
 			return
-		raise PermissionError("Failed to initialize CoreUtils after 3 attempts")
+		self._cu = cu
+		self.init_blckd()
 
 	def init_blckd(self) -> None:
 		self._blckd = BlckD(self._cu)
