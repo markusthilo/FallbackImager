@@ -331,9 +331,11 @@ class CoreUtils:
 		"""Build a command to run as subprocess from args"""
 		popen_cmd = list()
 		if self._sudo:
-			popen_cmd.extend(["sudo", "-n"])
+			popen_cmd.append("sudo")
 			if self._password:
 				popen_cmd.extend(["-S", "-k"])
+			else:
+				popen_cmd.append("-n")
 		for arg in cmd:
 			popen_cmd.append(f"{arg}")
 		return popen_cmd
@@ -359,22 +361,22 @@ class CoreUtils:
 			start_new_session = start_new_session
 		)
 		if self._password:
-			proc.stdin.communicate(input=self._password)
+			proc.stdin.communicate(input=f"{self._password}\n")
 		return proc
 
 	def run(self, cmd: list[str, ...]) -> tuple[str, str]:
 		"""Run command using sudo if password was given"""
 		cmd = self._gen_cmd(cmd)
 		if self._password:
-			ret = run(cmd, input=self._password, capture_output=True, text=True)
+			ret = run(cmd, input=f"{self._password}\n", capture_output=True, text=True)
 		else:
 			ret = run(cmd, capture_output=True, text=True)
 		return ret.stdout, ret.stderr
 
 	def _sudo_works(self) -> bool:
 		"""Return True if given sudo password is correct"""
-		stdout, stderr = self.run(["whoami"])
-		return not stderr
+		stdout, _ = self.run(["whoami"])
+		return stdout.strip() == "root"
 
 	def poweroff(self) -> None:
 		"""Poweroff machine"""
