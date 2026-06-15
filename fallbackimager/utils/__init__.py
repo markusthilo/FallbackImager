@@ -587,8 +587,8 @@ class CoreUtils:
 class Mount:
 	"""Mount and keep while objet exists, set rw to 'force' to mount ro as rw"""
 
-	def __init__(self, dev: Path | str, coreutils: CoreUtils = CoreUtils(), rw: bool | str = True):
-		self._cu = coreutils
+	def __init__(self, dev: Path | str, coreutils: CoreUtils = None, rw: bool | str = True):
+		self._cu = coreutils if coreutils else CoreUtils()
 		if self._cu.is_mounted(dev):
 			if mnt := next(self._cu.get_mountpoints_of(dev)):
 				if rw and self._cu.is_ro(mnt):
@@ -626,9 +626,9 @@ class Mount:
 class LoopDevice:
 	"""Loop device"""
 
-	def __init__(self, image: Path | str, coreutils: CoreUtils = CoreUtils()):
+	def __init__(self, image: Path | str, coreutils: CoreUtils | None = None):
 		self.image = Path(image).resolve()
-		self._cu = coreutils
+		self._cu = coreutils if coreutils else CoreUtils()
 		self.dev = self._cu.losetup(self.image)
 	
 	def detach(self) -> None:

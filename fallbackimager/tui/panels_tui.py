@@ -252,7 +252,7 @@ class PanelsScreen(App):
 		else:
 			await self._reveal_directory_tree_path(right, right.path)
 		if not self._cu:
-			if CoreUtils.i_am_root() or CoreUtils.no_pw_sudo():
+			if CoreUtils.i_am_root():# or CoreUtils.no_pw_sudo():
 				self._cu = CoreUtils()
 			else:
 				self.push_screen(PasswordDialog(), self.handle_password)
