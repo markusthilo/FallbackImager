@@ -79,8 +79,6 @@ if __name__ == "__main__":
 		add_options.extend(("-o", args.offset))
 	if args.toc:
 		add_options.extend(("-T", args.toc))
-	if args.target:
-		add_options.extend(("-t", args.target))
 	if args.second_target:
 		add_options.extend(("-2", args.second_target))
 	try:
