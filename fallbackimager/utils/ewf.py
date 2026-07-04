@@ -199,8 +199,8 @@ class EWFImager:
 			opts.extend(self._add_options)
 		return opts
 
-	def dc3acquire(self) -> Generator[str, ...]:
-		"""Run dc3dd | ewfacquirestream"""
+	def _get_source_info(self) -> None:
+		"""Get source information"""
 		if self.source.is_block_device():
 			self.source_size = self._cu.get_blockdev_size(self.source)
 			lsblk = self._cu.lsblk(self.source)
@@ -215,12 +215,64 @@ class EWFImager:
 		else:
 			raise ValueError(f"Not a block device or a file: {self.source}")
 		self.infos["source_size"] = f"{self.source_size}"
-		self.ewf_cmd = ["ewfacquirestream"]
+
+	def ewfacquire(self) -> Generator[str, ...]:
+		"""Run ewfacquire"""
+		self._get_source_info()
+		self.ewf_cmd = [self._config.ewfacquire.executable]
 		self.ewf_cmd.extend(self._acquire_options())
 		self.ewf_cmd.append(f"{self.source}")
-		self.dd_cmd = ["dc3dd", f"if={self.source}", "nwspc=on"]
+		self.ewf_proc = self._cu.popen(self.ewf_cmd, text=False)
+		for stdout in self.ewf_proc.stdout:
+			if line := stdout.strip():
+				if line.startswith("Status: "):
+					status_line = line.lstrip("Status:").split(" (", 1)[0].strip()
+					continue
+				if line.startswith("in "):
+					yield f"... {status_line} of {self.source_size.string(precision=0)} {line.split(' (', 1)[0]} "
+					continue
+				if line.startswith("Acquiry completed "):
+					yield f"\n{self.log(line)}"
+					continue
+				if line.startswith("ewfacquirestream 20"):
+					self.infos["acquisition"] = f"EWFImager {__version__} / {line}"
+					yield self.log(line)
+					continue
+				if line.startswith("MD5 hash calculated "):
+					self.infos["ewfacquirestream_calculated_md5"] = line.split(":")[1].strip()
+					yield self.log(line)
+					continue
+				if line.startswith("SHA1 hash calculated "):
+					self.infos["ewfacquirestream_calculated_sha1"] = line.split(":")[1].strip()
+					yield self.log(line)
+					continue
+				if line.startswith("SHA256 hash calculated "):
+					self.infos["ewfacquirestream_calculated_sha256"] = line.split(":")[1].strip()
+					yield self.log(line)
+					continue
+				if line.startswith("ewfacquires: SUCCESS"):
+					ewfacquire_success = True
+					yield self.log("ewfacquirestream: SUCCESS")
+					continue
+				if line.startswith("This could take a while."):
+					yield line
+					continue
+				yield self.log(line)
+
+	def dc3acquire(self) -> Generator[str, ...]:
+		"""Run dc3dd | ewfacquirestream"""
+		self._get_source_info()
+		self.ewf_cmd = [self._config.ewfacquire.ewfacquirestream_exec]
+		self.ewf_cmd.extend(self._acquire_options())
+		self.ewf_cmd.append(f"{self.source}")
+		self.dd_cmd = [self._config.ewfacquire.dc3dd_executable, f"if={self.source}", "nwspc=on"]
 		self.dd_proc = self._cu.popen(self.dd_cmd, text=False)
-		self.ewf_proc = Popen(self.ewf_cmd, stdin=self.dd_proc.stdout, stdout=PIPE, stderr=PIPE, text=True)
+		self.ewf_proc = Popen(self.ewf_cmd,
+			stdin = self.dd_proc.stdout,
+			stdout = PIPE,
+			stderr = PIPE,
+			text = True
+		)
 		dc3dd = ProcThread(self.dd_proc)
 		dc3dd.start()
 		status_line = ""

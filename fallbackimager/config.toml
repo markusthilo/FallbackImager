@@ -56,7 +56,8 @@
 	# functions, default = false
 	use_chunk_data = false
 
-[ewfacquire]  # configuration for ewfacquire
+	# number of processing jobs (threads), 0 = default (4 threads or single thread depending on libewf version)
+	jobs = 0
 
 	# directory path for the parent of the EWF/E01 and log/info files
 	# %C = case number
@@ -80,6 +81,11 @@
 	# fast or best
 	compression_values = "best"
 
+[ewfacquire]  # configuration for ewfacquire
+
+	# path to the ewfacquire executable
+	executable = "ewfacquire"
+
 	# specify the number of sectors to read at once (per chunk),
 	# options: 16, 32, 64 (default = 0), 128, 256, 512, 1024, 2048, 4096,
 	# 8192, 16384 or 32768
@@ -102,6 +108,14 @@
 
 	# zero sectors on read error (mimic EnCase like behavior, default = false)
 	zero_sectors = false
+
+[ewfacquirestream]
+
+	# path to the ewfacquirestream executable
+	executable = "ewfacquirestream"
+
+	# path to the ewfacquire executable
+	dc3dd_executable = "ewfacquire"
 
 [fallbackup]	# configuration for fallbackup / boot image
 
