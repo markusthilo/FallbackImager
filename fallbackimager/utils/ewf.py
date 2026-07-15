@@ -62,9 +62,9 @@ class EWFImager:
 	def __init__(self, source: Path | str,
 		case_number: str = "",
 		evidence_number: str = "",
-		description: str | None = "",
-		examiner_name: str | None = None,
-		notes: str | None = None,
+		description: str = "",
+		examiner_name: str = "",
+		notes: str = "",
 		media_type: str | None = None,
 		media_flags: str | None = None,
 		segment_size: str | int | Size | None = None,
@@ -82,23 +82,29 @@ class EWFImager:
 		self.evidence_number = evidence_number if evidence_number else self._settings.evidence_number
 		self.description = description if description else self._settings.description
 		self.examiner_name = examiner_name if examiner_name else self._settings.examiner_name if self._settings.examiner_name else __user__.upper()
-		self.notes = notes if notes else self._settings.notes if self._settings.notes else self._config.default_settings.notes # to store in ewf file
-		self.media_type = media_type	# media type to store in ewf file: fixed (default), removable, optical, memory
-		self.media_flags = media_flags	# media flags to store in ewf file: logical, physical (default)
-		self._segment_size = segment_size if segment_size else self._settings.segment_size if self._settings.segment_size else self._config.default_settings.segment_size
-		self._add_options = add_options	# additional options to pass to ewfacquire
+		self.notes = notes if notes else self._settings.notes
+		self.media_type = media_type
+		self.media_flags = media_flags
+		self._segment_size = segment_size if segment_size else self._settings.segment_size
+		self._add_options = add_options
 		if target_file:
 			self.target_file = Path(target_file)
 			self.target_dir = self.target_file.parent
+			self.log_file = self.target_file.with_suffix(".log")
+			self.json_file = self.target_file.with_suffix(".json")
 		elif target_dir:
 			self.target_dir = Path(target_dir, self._gen_path(self._config.ewf.directory))
-			self.target_file = self.target_dir / self._gen_path(self._config.ewf.target_file)
+			self.target_file = self.target_dir / self._gen_path(self._config.ewf.filename)
+			self.log_file = self.target_dir / self._gen_path(self._config.ewf.log_file)
+			self.json_file = self.target_dir / self._gen_path(self._config.ewf.json_file)
 		else:
-			raise ValueError("No target file or directory specified")
-		self.log_file = self.target_dir / self._gen_path(self._config.ewf.log_file)
+			self.target_file = Path(self._config.ewf.backup_file)
+			self.target_dir = self.target_file.parent
+			self.log_file = self.target_file.with_suffix(".log")
+			self.json_file = self.target_file.with_suffix(".json")
 		self._logfh = None
 		self.source_size = Size(self.source)	# get size of source
-		self.infos = Json(self.target_dir / self._gen_path(self._config.ewf.json_file))
+		self.infos = Json(self.json_file)
 		self.infos["application"] = f"EWFImager {__version__}"
 		self.infos["host"] = self._cu.get_host()
 		self.infos["examiner_user"] = __user__

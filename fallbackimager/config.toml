@@ -18,8 +18,6 @@
 	examiner_name = ""
 	notes = "Backup created with libewf / FallbackImager"
 	segment_size = "/40:1GiB"
-	target_filename = ""
-	target_dir = "./"
 	verify = true
 
 [tui] # user interface 
@@ -84,6 +82,9 @@
 
 	# JSON file with infos
 	json_file = "%E_%D_info.json"
+
+	# backup filename
+	backup_file = "./image"
 
 	# specify the compression values as: level or method:level
 	# compression method options: deflate (default)
