@@ -6,7 +6,7 @@ from pathlib import Path
 from getpass import getuser
 from subprocess import Popen, PIPE
 from typing import Generator
-from __version__ import __version__
+from ..__version__ import __version__
 from . import CoreUtils, ProcThread
 from .size import Size
 from .config import Config, Settings
@@ -16,10 +16,6 @@ __user__ = getuser()
 
 class EWFImager:
 	"""Acquire E01/EWF image"""
-
-	ARCH_REQUIREMENTS = (
-		"libewf"
-	)
 
 	BLCKDEV_INFO = {
 		"Type": "type",
@@ -63,9 +59,7 @@ class EWFImager:
 			return
 		return destination
 
-	def __init__(self,
-		source: Path | str,
-		destination_dir: Path | str | None,
+	def __init__(self, source: Path | str,
 		case_number: str = "",
 		evidence_number: str = "",
 		description: str | None = "",
@@ -74,7 +68,8 @@ class EWFImager:
 		media_type: str | None = None,
 		media_flags: str | None = None,
 		segment_size: str | int | Size | None = None,
-		target: Path | str | None = None,
+		target_file: Path | str | None = None,
+		target_dir: Path | str | None = None,
 		add_options: list[str | Path] | None = None,
 		config: Config | None = None,
 		coreutils: CoreUtils | None = None
@@ -83,21 +78,27 @@ class EWFImager:
 		self._settings = Settings(self._config)
 		self._cu = coreutils if coreutils else CoreUtils()
 		self.source = Path(source)	# source block devices or files
-		self.case_number = case_number	# case number to store in ewf file
-		self.evidence_number = evidence_number	# evidence number to store in ewf file
-		self.description = description	# description to store in ewf file
+		self.case_number = case_number if case_number else self._settings.case_number
+		self.evidence_number = evidence_number if evidence_number else self._settings.evidence_number
+		self.description = description if description else self._settings.description
 		self.examiner_name = examiner_name if examiner_name else self._settings.examiner_name if self._settings.examiner_name else __user__.upper()
 		self.notes = notes if notes else self._settings.notes if self._settings.notes else self._config.default_settings.notes # to store in ewf file
 		self.media_type = media_type	# media type to store in ewf file: fixed (default), removable, optical, memory
 		self.media_flags = media_flags	# media flags to store in ewf file: logical, physical (default)
 		self._segment_size = segment_size if segment_size else self._settings.segment_size if self._settings.segment_size else self._config.default_settings.segment_size
 		self._add_options = add_options	# additional options to pass to ewfacquire
-		self.directory = Path(destination_dir, self._gen_path(self._config.ewfacquire.directory))
-		self.target_file = Path(target) if target else self.directory / self._gen_path(self._config.ewfacquire.target_file)
-		self.log_file = self.directory / self._gen_path(self._config.ewfacquire.log_file)
+		if target_file:
+			self.target_file = Path(target_file)
+			self.target_dir = self.target_file.parent
+		elif target_dir:
+			self.target_dir = Path(target_dir, self._gen_path(self._config.ewf.directory))
+			self.target_file = self.target_dir / self._gen_path(self._config.ewf.target_file)
+		else:
+			raise ValueError("No target file or directory specified")
+		self.log_file = self.target_dir / self._gen_path(self._config.ewf.log_file)
 		self._logfh = None
-		self.source_size = Size(0)	# size of source
-		self.infos = Json(self.directory / self._gen_path(self._config.ewfacquire.json_file))
+		self.source_size = Size(self.source)	# get size of source
+		self.infos = Json(self.target_dir / self._gen_path(self._config.ewf.json_file))
 		self.infos["application"] = f"EWFImager {__version__}"
 		self.infos["host"] = self._cu.get_host()
 		self.infos["examiner_user"] = __user__
@@ -106,13 +107,14 @@ class EWFImager:
 		self.infos["description"] = self.description
 		self.infos["examiner_name"] = self.examiner_name
 		self.infos["notes"] = self.notes
-		self.infos["target"] = self.target_file
 		self.infos["source"] = f"{self.source}"
+		self.infos["source_size"] = f"{self.source_size}"
+		self.infos["target"] = self.target_file
 		self.stderr = ""
 
 	def start_log(self) -> None:
 		"""Make destination directory and open new log file"""
-		self.directory.mkdir(parents=True, exist_ok=True)
+		self.target_dir.mkdir(parents=True, exist_ok=True)
 		self._logfh = self.log_file.open("w")
 		self.log(self.infos["application"])
 		self.log(f"Host: {self.infos['host']}")
@@ -129,18 +131,20 @@ class EWFImager:
 		if self._logfh:
 			self._logfh.close()
 
-	def _gen_path(self, raw: str) -> Path:
-		string = raw.replace("%C", self.case_number).replace("%D", self.description)
+	def _gen_path(self, arg: str) -> Path:
+		string = arg.replace("%C", self.case_number).replace("%D", self.description)
 		string = string.replace("%e", self.examiner_name).replace("%E", self.evidence_number)
 		return Path(self._cu.pathable(string))
 
 	def _basic_options(self) -> list[str, ...]:
 		"""Generate base options"""
-		opts = list()
+		opts = list[str]()
 		if self._config.ewf.codepage:
 			opts.extend(["-A", self._config.ewf.codepage])
 		if self._config.ewf.digest_type:
 			opts.extend(["-d", self._config.ewf.digest_type])
+		if self._config.ewf.jobs:
+			opts.extend(["-j", f"{self._config.ewf.jobs}"])
 		if self._config.ewf.process_buffer_size:
 			opts.extend(["-p", f"{self._config.ewf.process_buffer_size}"])
 		if self._config.ewf.use_chunk_data:
@@ -149,22 +153,21 @@ class EWFImager:
 
 	def _acquire_options(self) -> list[str, ...]:
 		"""Generate options for ewfacquire and ewfacquirestream"""
-		opts = list()
-		opts.extend(self._basic_options())
-		if self._config.ewfacquire.sectors_per_chunk:
-			opts.extend(["-b", f"{self._config.ewfacquire.sectors_per_chunk}"])
-		if self._config.ewfacquire.compression_values:
-			opts.extend(["-c", self._config.ewfacquire.compression_values])
-		if self._config.ewfacquire.error_granularity:
-			opts.extend(["-g", f"{self._config.ewfacquire.error_granularity}"])
+		opts = self._basic_options()
+		if self._config.ewf.sectors_per_chunk:
+			opts.extend(["-b", f"{self._config.ewf.sectors_per_chunk}"])
+		if self._config.ewf.compression_values:
+			opts.extend(["-c", self._config.ewf.compression_values])
+		if self._config.ewf.error_granularity:
+			opts.extend(["-g", f"{self._config.ewf.error_granularity}"])
 		if self.media_flags:	# logical, physical (default)
 			if self.media_flags == "logical":
 				opts.extend(["-M", self.media_flags])
 		elif not self.source.is_block_device():
 			opts.extend(["-M", "logical"])
-		if self._config.ewfacquire.read_error_retries:
-			opts.extend(["-r", f"{self._config.ewfacquire.read_error_retries}"])
-		if self._config.ewfacquire.swap_byte_pairs:
+		if self._config.ewf.read_error_retries:
+			opts.extend(["-r", f"{self._config.ewf.read_error_retries}"])
+		if self._config.ewf.swap_byte_pairs:
 			opts.append("-s")
 		if isinstance(self._segment_size, int) or isinstance(self._segment_size, Size):
 			segment_size = Size(self._segment_size)
@@ -179,7 +182,7 @@ class EWFImager:
 		if segment_size != Size("1.4GiB"):
 			opts.extend(["-S", f"{segment_size.string()}"])
 		opts.extend(["-t", f"{self.target_file}"])
-		if self._config.ewfacquire.zero_sectors:
+		if self._config.ewf.zero_sectors:
 			opts.append("-w")
 		if self.case_number:
 			opts.extend(["-C", self.case_number])
@@ -193,8 +196,8 @@ class EWFImager:
 			opts.extend(["-N", self.notes])
 		if self.media_type and self.media_type != "fixed":
 			opts.extend(["-m", self.media_type])
-		if self._config.ewfacquire.bytes_per_sector:
-			opts.extend(["-P", f"{self._config.ewfacquire.bytes_per_sector}"])
+		if self._config.ewf.bytes_per_sector:
+			opts.extend(["-P", f"{self._config.ewf.bytes_per_sector}"])
 		if self._add_options:
 			opts.extend(self._add_options)
 		return opts

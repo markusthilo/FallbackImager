@@ -12,10 +12,14 @@
 
 	theme = "textual-dark"
 	writeblock = false
-	destination = ""
+	case_number = ""
+	description = ""
+	evidence_number = ""
 	examiner_name = ""
-	notes = "Backuped with libewf / FallbackImager"
+	notes = "Backup created with libewf / FallbackImager"
 	segment_size = "/40:1GiB"
+	target_filename = ""
+	target_dir = "./"
 	verify = true
 
 [tui] # user interface 
@@ -36,7 +40,13 @@
 		"solarized-dark",
 	]
 
-[ewf] # configuration for all libewf tools
+[ewf] # configuration for libewf tools
+
+	# path to the ewfacquire executable
+	acquire_executable = "ewfacquire"
+
+	# path to the ewfacquirestream executable
+	stream_executable = "ewfacquirestream"
 
 	# codepage of header section, options: ascii (default = ""),
 	# windows-874, windows-932, windows-936, windows-949,
@@ -67,7 +77,7 @@
 	directory = "%C/%E_%D/evidences/"
 
 	# EWF target file name without extension
-	target_file = "%E_%D"
+	filename = "%E_%D"
 
 	# log/info file name with extension
 	log_file = "%E_%D_log.txt"
@@ -80,11 +90,6 @@
 	# compression level options: none (default = ""), empty-block,
 	# fast or best
 	compression_values = "best"
-
-[ewfacquire]  # configuration for ewfacquire
-
-	# path to the ewfacquire executable
-	executable = "ewfacquire"
 
 	# specify the number of sectors to read at once (per chunk),
 	# options: 16, 32, 64 (default = 0), 128, 256, 512, 1024, 2048, 4096,
@@ -109,13 +114,13 @@
 	# zero sectors on read error (mimic EnCase like behavior, default = false)
 	zero_sectors = false
 
-[ewfacquirestream]
+[dc3dd]
 
-	# path to the ewfacquirestream executable
-	executable = "ewfacquirestream"
+	# true enables the use of dc3dd to read device and pipes to ewfacquirestream instead of using ewfacquire
+	enable = true
 
 	# path to the ewfacquire executable
-	dc3dd_executable = "ewfacquire"
+	dc3dd_executable = "dc3dd"
 
 [fallbackup]	# configuration for fallbackup / boot image
 

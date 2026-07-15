@@ -2,6 +2,8 @@
 # -*- coding: utf-8 -*-
 
 from pathlib import Path
+from subprocess import run
+from json import loads
 
 class Size(int):
 	"""Byte size with "human readable representation"""
@@ -14,9 +16,13 @@ class Size(int):
 	def __new__(cls, arg: int | Path | str ) -> int:
 		"""Create Size from int, str, or Path"""
 		if isinstance(arg, Path):
-			return super().__new__(cls, arg.stat().st_size)
-		elif isinstance(arg, str):
-			arg = arg.strip()
+			if arg.is_block_device():
+				arg = loads(run(["lsblk", "--json", "-o", "SIZE", f"{arg}"],
+				capture_output=True, text=True).stdout)["blockdevices"][0]["size"]
+			else:
+				arg =arg.stat().st_size
+		if isinstance(arg, str):
+			arg = arg.strip().replace(",", ".").replace(" ", "")
 			if arg[-1] in "EPTGMk":
 				arg += "iB"
 			for unit, value in (Size.UNITS["iec"] | Size.UNITS["metric"]).items():

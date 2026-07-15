@@ -221,7 +221,7 @@ class CoreUtils:
 
 	@staticmethod
 	def get_label(dev: Path | str) -> str | None:
-		"""Return label of given device = partition"""
+		"""Return label of given device = block device or partition"""
 		try:
 			return loads(run(["lsblk", "--json", "-o", "LABEL", f"{dev}"],
 				capture_output=True, text=True).stdout)["blockdevices"][0]["label"]
