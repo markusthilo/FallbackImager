@@ -38,6 +38,9 @@ if __name__ == "__main__":
 	arg_parser.add_argument("--force_rw_mount", action="store_true",
 		help="Force mount -rw if destination is a block device - CAUTION: sets target device and parent to rw!"
 	)
+	arg_parser.add_argument("-j", "--jobs", type=int, default=settings.jobs,
+		help=f"Number of jobs to run in parallel (default is {settings.jobs})", metavar="INTEGER"
+	)
 	arg_parser.add_argument("-m", "--media_type", type=str, choices=("fixed", "removable", "optical", "memory"),
 		help="Media type (default is fixed)", metavar="STRING"
 	)
@@ -68,6 +71,7 @@ if __name__ == "__main__":
 	arg_parser.add_argument("-2", "--second_target", type=Path,
 		help="Specify a secondary target file (without extension) to write to", metavar="FILE"
 	)
+	arg_parser.add_argument("-3", "--dc3dd", action="store_true", help="Use acquire | ewfacquirestream instead of ewfacquire")
 	arg_parser.add_argument("source", nargs="?", type=Path,
 			help="The source device", metavar="BLOCKDEVICE"
 	)
@@ -146,11 +150,9 @@ if __name__ == "__main__":
 			print(colored(warning, "red"))
 			print(colored("Write block daemon has been disabled, already attached will remain ro!", "red"))
 			print()
-	destination = None
 	mount = None
-	if args.destination:
-		destination = args.destination
-	else:
+	destination = args.destination
+	if not destination:
 		print()
 		print(Figlet(font="cybermedium").renderText("DESTINATION"))
 		blockdevs = DetectBlockDevs()
@@ -189,7 +191,7 @@ if __name__ == "__main__":
 	else:
 		destination.mkdir(parents=True, exist_ok=True)
 	imager = EWFImager(source, destination,
-		case_number = args.case_number,
+		case_number = args.case_number,	mount = None
 		evidence_number = args.evidence_number,
 		description = args.description,
 		examiner_name = args.examiner_name,

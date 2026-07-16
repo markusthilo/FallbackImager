@@ -553,20 +553,6 @@ class CoreUtils:
 			raise ChildProcessError(stderr)
 		return dev
 
-	def get_file_size(self, path: Path | str) -> Size:
-		"""Return file size"""
-		stdout, stderr = self.run(["stat", "-c", "%s", f"{path}"])
-		if stderr:
-			raise ChildProcessError(stderr)
-		return Size(stdout)
-
-	def get_blockdev_size(self, path: Path | str) -> Size:
-		"""Return file size"""
-		stdout, stderr = self.run(["blockdev", "--getsize64", f"{path}"])
-		if stderr:
-			raise ChildProcessError(stderr)
-		return Size(stdout.strip())
-
 	def losetup(self, path: Path | str) -> Path:
 		"""Create loop device and mount it"""
 		stdout, stderr = self.run(["losetup", "--find", "--show", f"{path}"])

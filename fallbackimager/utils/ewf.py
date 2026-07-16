@@ -103,7 +103,7 @@ class EWFImager:
 			self.log_file = self.target_file.with_suffix(".log")
 			self.json_file = self.target_file.with_suffix(".json")
 		self._logfh = None
-		self.source_size = Size(self.source)	# get size of source
+		self.source_size = None
 		self.infos = Json(self.json_file)
 		self.infos["application"] = f"EWFImager {__version__}"
 		self.infos["host"] = self._cu.get_host()
@@ -114,7 +114,6 @@ class EWFImager:
 		self.infos["examiner_name"] = self.examiner_name
 		self.infos["notes"] = self.notes
 		self.infos["source"] = f"{self.source}"
-		self.infos["source_size"] = f"{self.source_size}"
 		self.infos["target"] = self.target_file
 		self.stderr = ""
 
@@ -210,20 +209,20 @@ class EWFImager:
 
 	def _get_source_info(self) -> None:
 		"""Get source information"""
+		self.source_size = Size(self.source)	# get size of source
+		self.log(f"Size: {self.source_size}")
+		self.infos["source_size"] = f"{self.source_size}"
 		if self.source.is_block_device():
-			self.source_size = self._cu.get_blockdev_size(self.source)
 			lsblk = self._cu.lsblk(self.source)
 			self.log("\n".join(f"{label}: {lsblk[self.source][key]}" for label, key in self.BLCKDEV_INFO.items()))
 			self.log(self._cu.fdisk_l(self.source))
+			self.infos["type"] = "block device"
 		elif self.source.is_file():
-			self.source_size = self._cu.get_file_size(self.source)
 			file_type = self._cu.file(self.source)
 			self.log(f"Type: {file_type}")
 			self.infos["type"] = file_type
-			self.log(f"Size: {self.source_size}")
 		else:
 			raise ValueError(f"Not a block device or a file: {self.source}")
-		self.infos["source_size"] = f"{self.source_size}"
 
 	def ewfacquire(self) -> Generator[str, ...]:
 		"""Run ewfacquire"""
@@ -267,6 +266,9 @@ class EWFImager:
 					yield line
 					continue
 				yield self.log(line)
+		for path in self.target_dir.glob(f"{self.target_file}.*"):
+			if path.is_file():
+				self._cu.chown(path)
 
 	def dc3acquire(self) -> Generator[str, ...]:
 		"""Run dc3dd | ewfacquirestream"""
