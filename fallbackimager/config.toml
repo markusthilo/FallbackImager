@@ -18,6 +18,8 @@
 	examiner_name = ""
 	notes = "Backup created with libewf / FallbackImager"
 	segment_size = "/40:1GiB"
+	compression = "fast"
+	jobs = "/1"
 	verify = true
 
 [tui] # user interface 
@@ -64,9 +66,6 @@
 	# functions, default = false
 	use_chunk_data = false
 
-	# number of processing jobs (threads), 0 = default (4 threads or single thread depending on libewf version)
-	jobs = 0
-
 	# directory path for the parent of the EWF/E01 and log/info files
 	# %C = case number
 	# %D = description
@@ -82,15 +81,6 @@
 
 	# JSON file with infos
 	json_file = "%E_%D_info.json"
-
-	# backup filename
-	backup_file = "./image"
-
-	# specify the compression values as: level or method:level
-	# compression method options: deflate (default)
-	# compression level options: none (default = ""), empty-block,
-	# fast or best
-	compression_values = "best"
 
 	# specify the number of sectors to read at once (per chunk),
 	# options: 16, 32, 64 (default = 0), 128, 256, 512, 1024, 2048, 4096,
@@ -116,9 +106,6 @@
 	zero_sectors = false
 
 [dc3dd]
-
-	# true enables the use of dc3dd to read device and pipes to ewfacquirestream instead of using ewfacquire
-	enable = true
 
 	# path to the ewfacquire executable
 	dc3dd_executable = "dc3dd"

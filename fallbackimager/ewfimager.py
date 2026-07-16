@@ -23,7 +23,10 @@ if __name__ == "__main__":
 	arg_parser.add_argument("-B", "--bytes_to_acquire", type=Size,
 		help="specify the number of bytes to acquire (default is all bytes)", metavar="BYTES"
 	)
-	arg_parser.add_argument("-c", "--config", type=Path, help="Path to config file", metavar="FILE")
+	arg_parser.add_argument("-c", "--compression", type=str, choices=("fast", "best", "none", "empty-block"),
+		help=f"Compression method and level (none, empty-block, fast or best, default is {settings.compression})", metavar="STRING"
+	)
+	arg_parser.add_argument("--config", type=Path, help=f"Path to config file (default is {config.path})", metavar="FILE")
 	arg_parser.add_argument("-C", "--case_number", type=str, required=True, help="Case number (required)", metavar="STRING")
 	arg_parser.add_argument("-d", "--destination", type=Path,
 		help="Set the destination directory or mountable block device (e.g. partition /dev/sdb1).",
@@ -38,15 +41,11 @@ if __name__ == "__main__":
 	arg_parser.add_argument("--force_rw_mount", action="store_true",
 		help="Force mount -rw if destination is a block device - CAUTION: sets target device and parent to rw!"
 	)
-	arg_parser.add_argument("-j", "--jobs", type=int, default=settings.jobs,
-		help=f"Number of jobs to run in parallel (default is {settings.jobs})", metavar="INTEGER"
+	arg_parser.add_argument("-j", "--jobs", type=str,
+		help=f"Number of jobs/threads or CPU threads /q (CPU threads = {CoreUtils.nproc()}, default is {settings.jobs})", metavar="INTEGER|STRING"
 	)
 	arg_parser.add_argument("-m", "--media_type", type=str, choices=("fixed", "removable", "optical", "memory"),
 		help="Media type (default is fixed)", metavar="STRING"
-	)
-	arg_parser.add_argument("-M", "--media_flags", type=str, choices=("logical", "physical"),
-		help="Specify the media flags, options: logical, physical (try to detect if not set)",
-		metavar="STRING"
 	)
 	arg_parser.add_argument("-N", "--notes", type=str,
 		help=f"Notes, e.g. used write blocker, default: {settings.notes}", metavar="STRING"
@@ -72,9 +71,7 @@ if __name__ == "__main__":
 		help="Specify a secondary target file (without extension) to write to", metavar="FILE"
 	)
 	arg_parser.add_argument("-3", "--dc3dd", action="store_true", help="Use acquire | ewfacquirestream instead of ewfacquire")
-	arg_parser.add_argument("source", nargs="?", type=Path,
-			help="The source device", metavar="BLOCKDEVICE"
-	)
+	arg_parser.add_argument("source", nargs="?", type=Path, help="The source device", metavar="BLOCKDEVICE")
 	args = arg_parser.parse_args()
 	add_options = list()
 	if args.bytes_to_acquire:
@@ -151,8 +148,7 @@ if __name__ == "__main__":
 			print(colored("Write block daemon has been disabled, already attached will remain ro!", "red"))
 			print()
 	mount = None
-	destination = args.destination
-	if not destination:
+	if not args.destination:
 		print()
 		print(Figlet(font="cybermedium").renderText("DESTINATION"))
 		blockdevs = DetectBlockDevs()
@@ -163,13 +159,16 @@ if __name__ == "__main__":
 			print()
 			print(colored(blockdevs, "yellow"))
 			while True:
-				destination = Path("/dev", input("Destination block device (e.g. sdc1), Enter to abort: /dev/").strip())
+				print("Select destination block device (e.g. sdc1) or press Ctrl+C to abort")
+				destination = Path("/dev", input("/dev/").strip())
 				if destination in blockdevs.get_new():
 					break
 				print(colored("Invalid destination device:", "red"), f"{destination}")
 				print(colored("Try again or press Ctrl+C to abort", "red"))
 		except KeyboardInterrupt:
 			raise SystemExit("\rAborted by user, no target was given or selected\n")
+	else:
+			destination = args.destination.resolve()
 	if destination.is_block_device():
 		if mountpoints := tuple(coreutils.get_mountpoints_of(destination)):
 			destination = mountpoints[0]
@@ -190,20 +189,25 @@ if __name__ == "__main__":
 			destination = mount.mnt
 	else:
 		destination.mkdir(parents=True, exist_ok=True)
-	imager = EWFImager(source, destination,
-		case_number = args.case_number,	mount = None
+	imager = EWFImager(source,
+		case_number = args.case_number,
 		evidence_number = args.evidence_number,
 		description = args.description,
 		examiner_name = args.examiner_name,
 		notes = args.notes,
 		media_type = args.media_type,
-		media_flags = args.media_flags,
 		segment_size = args.segment_size,
-		target = args.target,
+		compression = args.compression,
+		jobs = args.jobs,
+		target_file = args.target,
+		target_dir = destination,
 		add_options = add_options,
 		config = Config(args.config),
 		coreutils = coreutils
 	)
+	print(imager.infos)
+	exit()
+
 	imager.start_log()
 	print()
 	for line in imager.dc3acquire():

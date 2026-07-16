@@ -55,6 +55,11 @@ class CoreUtils:
 		return (int(line.strip()) for line in ret.stdout.split("\n") if line)
 
 	@staticmethod
+	def nproc() -> int:
+		"""Get number of CPU threads"""
+		return int(run(["nproc"], capture_output=True, text=True).stdout.strip())
+
+	@staticmethod
 	def gen_uniq(len: int | None = None) -> str:
 		"""Generate unique string from md5 of time * pid"""
 		string = b32encode(md5(str(time()*getpid()).encode()).digest()).decode().rstrip("=")
@@ -81,7 +86,8 @@ class CoreUtils:
 	def lsblk(
 			dev: Path | str = None,
 			no_zram: bool = False,
-			no_loop: bool = False
+			no_loop: bool = False,
+			no_zero_size: bool = False
 		) -> dict[Path, dict]:
 		"""Use lsblk"""
 		cmd = [
@@ -106,6 +112,7 @@ class CoreUtils:
 			} for dev in loads(run(cmd, capture_output=True, text=True).stdout)["blockdevices"]
 				if ( not no_zram or	not dev["path"].startswith("/dev/zram") )
 				and ( not no_loop or not dev["type"] == "loop" )
+				and ( not no_zero_size or dev["size"] != "0B" )
 		}
 		for outer_path in blkdevs:
 			blkdevs[outer_path]["parent"] = ""
@@ -627,22 +634,25 @@ class DetectBlockDevs:
 	"""Detect plug in of block devices"""
 
 	def __init__(self):
-		self._old_devs = tuple(dev for dev, infos in CoreUtils.lsblk(no_loop=True, no_zram=True).items() if infos["size"] > 0)
+		#self._old_devs = tuple(dev for dev, infos in CoreUtils.lsblk(no_loop=True, no_zram=True).items() if infos["size"] > 0)
+		self._old_devs = tuple(CoreUtils.get_blockdevs(no_loop=True, no_zram=True))
+		self._new_devs = dict()
 
 	def get_new(self) -> dict[Path, dict]:
 		"""Check if new block devices are attached"""
-		return {
-			dev: infos for dev, infos in CoreUtils.lsblk(no_loop=True, no_zram=True).items()
-			if dev not in self._old_devs if infos["size"] > 0
+		self._new_devs = {
+			dev: infos for dev, infos in CoreUtils.lsblk(no_loop=True, no_zram=True, no_zero_size=True).items()
+			if dev not in self._old_devs
 		}
+		return self._new_devs
 
-	#	lsblk = CoreUtils.lsblk(no_loop=True, no_zram=True)
-	#	return {dev: lsblk[dev] for dev in CoreUtils.get_blockdevs() if dev not in self._old_devs}
-
-	def get_missing(self) -> dict[Path, dict]:
-		"""Get block devices detached after object was generated"""
-		lsblk = CoreUtils.lsblk(no_loop=True, no_zram=True)
-		return {dev: lsblk[dev] for dev in self._old_devs if dev not in CoreUtils.get_blockdevs()}
+	def __repr__(self) -> str:
+		string = ""
+		for dev, infos in self._new_devs.items():
+			string += f"{dev} ("
+			string += ", ".join(f"{value}" for value in infos.values() if value )
+			string += ")\n"
+		return string
 
 class ProcThread(Thread):
 	"""Thread to read stderr of a process"""

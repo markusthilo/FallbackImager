@@ -49,7 +49,7 @@ class Settings:
 
 	def __init__(self, config: Config):
 		self.path = Path.home().joinpath(config.settings.path)
-		self._default = config.default_settings
+		self._default = config.default_settings.__dict__
 		self._head = config.settings.head
 		self.load()
 

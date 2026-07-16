@@ -6,7 +6,7 @@ from pathlib import Path
 from getpass import getuser
 from subprocess import Popen, PIPE
 from typing import Generator
-from ..__version__ import __version__
+from __version__ import __version__
 from . import CoreUtils, ProcThread
 from .size import Size
 from .config import Config, Settings
@@ -59,15 +59,29 @@ class EWFImager:
 			return
 		return destination
 
+	@staticmethod
+	def calc_jobs(arg: str|int) -> int:
+		"""Calculate number of jobs/threads"""
+		n = CoreUtils.nproc()
+		if isinstance(arg, int):
+			if arg > n:
+				raise ValueError(f"Number of jobs/threads cannot be greater than number of CPU threads: {arg} > {n}")
+			return arg
+		arg = arg.strip()
+		if arg[0] == "/":
+			arg = n / int(arg[1:])
+		return int(arg)
+
 	def __init__(self, source: Path | str,
-		case_number: str = "",
-		evidence_number: str = "",
-		description: str = "",
-		examiner_name: str = "",
-		notes: str = "",
+		case_number: str | None = None,
+		evidence_number: str | None = None,
+		description: str | None = None,
+		examiner_name: str | None = None,
+		notes: str | None = None,
 		media_type: str | None = None,
-		media_flags: str | None = None,
 		segment_size: str | int | Size | None = None,
+		compression: str | None = None,
+		jobs: str | int | None = None,
 		target_file: Path | str | None = None,
 		target_dir: Path | str | None = None,
 		add_options: list[str | Path] | None = None,
@@ -83,9 +97,10 @@ class EWFImager:
 		self.description = description if description else self._settings.description
 		self.examiner_name = examiner_name if examiner_name else self._settings.examiner_name if self._settings.examiner_name else __user__.upper()
 		self.notes = notes if notes else self._settings.notes
-		self.media_type = media_type
-		self.media_flags = media_flags
+		self.media_type = media_type if media_type else "fixed"
 		self._segment_size = segment_size if segment_size else self._settings.segment_size
+		self._compression = compression if compression else self._settings.compression
+		self._jobs = jobs if jobs else self._settings.jobs
 		self._add_options = add_options
 		if target_file:
 			self.target_file = Path(target_file)
@@ -98,24 +113,25 @@ class EWFImager:
 			self.log_file = self.target_dir / self._gen_path(self._config.ewf.log_file)
 			self.json_file = self.target_dir / self._gen_path(self._config.ewf.json_file)
 		else:
-			self.target_file = Path(self._config.ewf.backup_file)
-			self.target_dir = self.target_file.parent
+			self.target_dir = Path().cwd()
+			self.target_file = self.target_dir / "image"
 			self.log_file = self.target_file.with_suffix(".log")
 			self.json_file = self.target_file.with_suffix(".json")
 		self._logfh = None
 		self.source_size = None
+		self.stderr = ""
 		self.infos = Json(self.json_file)
 		self.infos["application"] = f"EWFImager {__version__}"
 		self.infos["host"] = self._cu.get_host()
 		self.infos["examiner_user"] = __user__
-		self.infos["case_number"] = self.case_number
-		self.infos["evidence_number"] = self.evidence_number
-		self.infos["description"] = self.description
+		self.infos["case_number"] = self.case_number if self.case_number else ""
+		self.infos["evidence_number"] = self.evidence_number if self.evidence_number else ""
+		self.infos["description"] = self.description if self.description else ""
 		self.infos["examiner_name"] = self.examiner_name
-		self.infos["notes"] = self.notes
+		self.infos["notes"] = self.notes if self.notes else ""
 		self.infos["source"] = f"{self.source}"
-		self.infos["target"] = self.target_file
-		self.stderr = ""
+		self.infos["media_type"] = self.media_type
+		self.infos["target"] = f"{self.target_file}*"
 
 	def start_log(self) -> None:
 		"""Make destination directory and open new log file"""
@@ -148,8 +164,6 @@ class EWFImager:
 			opts.extend(["-A", self._config.ewf.codepage])
 		if self._config.ewf.digest_type:
 			opts.extend(["-d", self._config.ewf.digest_type])
-		if self._config.ewf.jobs:
-			opts.extend(["-j", f"{self._config.ewf.jobs}"])
 		if self._config.ewf.process_buffer_size:
 			opts.extend(["-p", f"{self._config.ewf.process_buffer_size}"])
 		if self._config.ewf.use_chunk_data:
@@ -162,14 +176,9 @@ class EWFImager:
 		if self._config.ewf.sectors_per_chunk:
 			opts.extend(["-b", f"{self._config.ewf.sectors_per_chunk}"])
 		if self._config.ewf.compression_values:
-			opts.extend(["-c", self._config.ewf.compression_values])
+			opts.extend(["-c", self.compression])
 		if self._config.ewf.error_granularity:
 			opts.extend(["-g", f"{self._config.ewf.error_granularity}"])
-		if self.media_flags:	# logical, physical (default)
-			if self.media_flags == "logical":
-				opts.extend(["-M", self.media_flags])
-		elif not self.source.is_block_device():
-			opts.extend(["-M", "logical"])
 		if self._config.ewf.read_error_retries:
 			opts.extend(["-r", f"{self._config.ewf.read_error_retries}"])
 		if self._config.ewf.swap_byte_pairs:
@@ -199,7 +208,7 @@ class EWFImager:
 			opts.extend(["-D", self.description])
 		if self.notes:
 			opts.extend(["-N", self.notes])
-		if self.media_type and self.media_type != "fixed":
+		if self.media_type != "fixed":
 			opts.extend(["-m", self.media_type])
 		if self._config.ewf.bytes_per_sector:
 			opts.extend(["-P", f"{self._config.ewf.bytes_per_sector}"])
@@ -230,6 +239,11 @@ class EWFImager:
 		self.ewf_cmd = [self._config.ewfacquire.executable]
 		self.ewf_cmd.extend(self._acquire_options())
 		self.ewf_cmd.append(f"{self.source}")
+
+		print(self.ewf_cmd)
+		exit()
+
+
 		self.ewf_proc = self._cu.popen(self.ewf_cmd, text=False)
 		for stdout in self.ewf_proc.stdout:
 			if line := stdout.strip():
