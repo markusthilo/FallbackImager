@@ -288,10 +288,9 @@ class EWFImager:
 	def dc3acquire(self) -> Generator[str, ...]:
 		"""Run dc3dd | ewfacquirestream"""
 		self._get_source_info()
-		self.ewf_cmd = [self._config.ewfacquire.ewfacquirestream_exec]
+		self.ewf_cmd = [self._config.ewf.acquire_stream_executable]
 		self.ewf_cmd.extend(self._acquire_options())
-		self.ewf_cmd.append(f"{self.source}")
-		self.dd_cmd = [self._config.ewfacquire.dc3dd_executable, f"if={self.source}", "nwspc=on"]
+		self.dd_cmd = [self._config.dc3dd.dc3dd_executable, f"if={self.source}", "nwspc=on"]
 		self.dd_proc = self._cu.popen(self.dd_cmd, text=False)
 		self.ewf_proc = Popen(self.ewf_cmd,
 			stdin = self.dd_proc.stdout,
