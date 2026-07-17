@@ -148,7 +148,9 @@ if __name__ == "__main__":
 			print(colored("Write block daemon has been disabled, already attached will remain ro!", "red"))
 			print()
 	mount = None
-	if not args.destination:
+	if args.destination:
+		destination = args.destination.resolve()
+	else:
 		print()
 		print(Figlet(font="cybermedium").renderText("DESTINATION"))
 		blockdevs = DetectBlockDevs()
@@ -167,8 +169,6 @@ if __name__ == "__main__":
 				print(colored("Try again or press Ctrl+C to abort", "red"))
 		except KeyboardInterrupt:
 			raise SystemExit("\rAborted by user, no target was given or selected\n")
-	else:
-			destination = args.destination.resolve()
 	if destination.is_block_device():
 		if mountpoints := tuple(coreutils.get_mountpoints_of(destination)):
 			destination = mountpoints[0]
@@ -205,12 +205,9 @@ if __name__ == "__main__":
 		config = Config(args.config),
 		coreutils = coreutils
 	)
-	print(imager.infos)
-	exit()
-
 	imager.start_log()
 	print()
-	for line in imager.dc3acquire():
+	for line in imager.dc3acquire() if args.dc3dd else imager.ewfacquire():
 		if line.startswith("... "):
 			print(colored(line, "yellow"), end="\r")
 		else:

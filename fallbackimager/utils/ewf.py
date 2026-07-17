@@ -98,9 +98,9 @@ class EWFImager:
 		self.examiner_name = examiner_name if examiner_name else self._settings.examiner_name if self._settings.examiner_name else __user__.upper()
 		self.notes = notes if notes else self._settings.notes
 		self.media_type = media_type if media_type else "fixed"
-		self._segment_size = segment_size if segment_size else self._settings.segment_size
-		self._compression = compression if compression else self._settings.compression
-		self._jobs = jobs if jobs else self._settings.jobs
+		self.segment_size = segment_size if segment_size else self._settings.segment_size
+		self.compression = compression if compression else self._settings.compression
+		self.jobs = self.calc_jobs(jobs if jobs else self._settings.jobs)
 		self._add_options = add_options
 		if target_file:
 			self.target_file = Path(target_file)
@@ -162,8 +162,6 @@ class EWFImager:
 		opts = list[str]()
 		if self._config.ewf.codepage:
 			opts.extend(["-A", self._config.ewf.codepage])
-		if self._config.ewf.digest_type:
-			opts.extend(["-d", self._config.ewf.digest_type])
 		if self._config.ewf.process_buffer_size:
 			opts.extend(["-p", f"{self._config.ewf.process_buffer_size}"])
 		if self._config.ewf.use_chunk_data:
@@ -172,21 +170,27 @@ class EWFImager:
 
 	def _acquire_options(self) -> list[str, ...]:
 		"""Generate options for ewfacquire and ewfacquirestream"""
-		opts = self._basic_options()
+		opts = ["-u"] + self._basic_options()
 		if self._config.ewf.sectors_per_chunk:
 			opts.extend(["-b", f"{self._config.ewf.sectors_per_chunk}"])
-		if self._config.ewf.compression_values:
+		if self.compression and self.compression != "none":
 			opts.extend(["-c", self.compression])
+		if self._config.ewf.file_format and self._config.ewf.file_format != "encase6":
+			opts.extend(["-f", self._config.ewf.file_format])
+		if self._config.ewf.digest_type:
+			opts.extend(["-d", self._config.ewf.digest_type])
 		if self._config.ewf.error_granularity:
 			opts.extend(["-g", f"{self._config.ewf.error_granularity}"])
+		if self.jobs:
+			opts.extend(["-j", f"{self.jobs}"])
 		if self._config.ewf.read_error_retries:
 			opts.extend(["-r", f"{self._config.ewf.read_error_retries}"])
 		if self._config.ewf.swap_byte_pairs:
 			opts.append("-s")
-		if isinstance(self._segment_size, int) or isinstance(self._segment_size, Size):
-			segment_size = Size(self._segment_size)
-		elif self._segment_size.startswith("/"):
-			quot, size_step = self._segment_size[1:].split(":", 1)
+		if isinstance(self.segment_size, int) or isinstance(self.segment_size, Size):
+			segment_size = Size(self.segment_size)
+		elif self.segment_size.startswith("/"):
+			quot, size_step = self.segment_size[1:].split(":", 1)
 			segment_size = self.source_size / int(quot)
 			size_step = Size(size_step)
 			if segment_size < size_step:
@@ -236,51 +240,48 @@ class EWFImager:
 	def ewfacquire(self) -> Generator[str, ...]:
 		"""Run ewfacquire"""
 		self._get_source_info()
-		self.ewf_cmd = [self._config.ewfacquire.executable]
+		self.ewf_cmd = [self._config.ewf.acquire_executable]
 		self.ewf_cmd.extend(self._acquire_options())
 		self.ewf_cmd.append(f"{self.source}")
-
-		print(self.ewf_cmd)
-		exit()
-
-
-		self.ewf_proc = self._cu.popen(self.ewf_cmd, text=False)
+		self.ewf_proc = self._cu.popen(self.ewf_cmd)
+		status_line = ""
 		for stdout in self.ewf_proc.stdout:
 			if line := stdout.strip():
-				if line.startswith("Status: "):
-					status_line = line.lstrip("Status:").split(" (", 1)[0].strip()
+				if line.startswith("Status: at "):
+					status_line = line.lstrip("Status: at ").rstrip(".")
 					continue
-				if line.startswith("in "):
-					yield f"... {status_line} of {self.source_size.string(precision=0)} {line.split(' (', 1)[0]} "
+				if line.startswith("acquired "):
+					continue
+				if line.startswith("completion in "):
+					yield f"... {status_line}, {line.split(' (', 1)[0]} "
 					continue
 				if line.startswith("Acquiry completed "):
 					yield f"\n{self.log(line)}"
 					continue
-				if line.startswith("ewfacquirestream 20"):
-					self.infos["acquisition"] = f"EWFImager {__version__} / {line}"
-					yield self.log(line)
-					continue
 				if line.startswith("MD5 hash calculated "):
-					self.infos["ewfacquirestream_calculated_md5"] = line.split(":")[1].strip()
+					self.infos["acquire_md5"] = line.split(":")[1].strip()
 					yield self.log(line)
 					continue
 				if line.startswith("SHA1 hash calculated "):
-					self.infos["ewfacquirestream_calculated_sha1"] = line.split(":")[1].strip()
+					self.infos["acquire_sha1"] = line.split(":")[1].strip()
 					yield self.log(line)
 					continue
 				if line.startswith("SHA256 hash calculated "):
-					self.infos["ewfacquirestream_calculated_sha256"] = line.split(":")[1].strip()
+					self.infos["acquire_sha256"] = line.split(":")[1].strip()
 					yield self.log(line)
 					continue
-				if line.startswith("ewfacquires: SUCCESS"):
-					ewfacquire_success = True
-					yield self.log("ewfacquirestream: SUCCESS")
+				if line.startswith("ewfacquire: "):
+					yield self.log(line)
 					continue
 				if line.startswith("This could take a while."):
-					yield line
+					yield f"Using {self.jobs} threads"
+					continue
+				if line.startswith("ewfacquire 20"):
+					self.infos["acquisition"] = f"EWFImager {__version__} / {line}"
+					yield self.log(line)
 					continue
 				yield self.log(line)
-		for path in self.target_dir.glob(f"{self.target_file}.*"):
+		for path in self.target_dir.glob(f"{self.target_file.stem}.*"):
 			if path.is_file():
 				self._cu.chown(path)
 

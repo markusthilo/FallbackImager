@@ -48,16 +48,21 @@
 	# path to the ewfacquirestream executable
 	stream_executable = "ewfacquirestream"
 
-	# codepage of header section, options: ascii (default = ""),
+	# codepage of header section, options: ascii (default),
 	# windows-874, windows-932, windows-936, windows-949,
 	# windows-950, windows-1250, windows-1251, windows-1252,
 	# windows-1253, windows-1254, windows-1255, windows-1256,
 	# windows-1257 or windows-1258
-	codepage = ""
+	codepage = ascii
 
 	# calculate additional digest (hash) types besides md5
 	# options: sha1, sha256 (default is md5 only = "")
 	digest_type = "sha256"
+
+	# EWF file format to write to, options: ewf, smart,
+	# ftk, encase2, encase3, encase4, encase5, encase6 (default),
+	# encase7, encase7-v2, linen5, linen6, linen7, ewfx
+	file_format = "encase6"
 
 	# specify the process buffer size (default is the chunk size = 0)
 	process_buffer_size = 0
