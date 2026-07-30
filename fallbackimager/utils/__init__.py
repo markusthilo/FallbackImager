@@ -460,6 +460,15 @@ class CoreUtils:
 		if stderr:
 			raise ChildProcessError(stderr)
 
+	def ls(self, path: Path | str) -> list[str]:
+		"""List directory"""
+		proc = self.popen(["ls", f"{path}"])
+		for line in proc.stdout:
+			if line := line.strip():
+				yield line
+		if proc.wait() != 0:
+			raise ChildProcessError(proc.stderr.read())
+
 	def mkdir(self, path: Path | str, parents: bool = False, chown: bool = True) -> Path:
 		"""Generate directory with root privileges"""
 		cmd = ["mkdir"]
@@ -487,7 +496,11 @@ class CoreUtils:
 			else:
 				name = self.gen_uniq()
 			mnt = parent / name
-			if not self.is_empty_dir(mnt):
+			try:
+				is_empty_dir = any(self.ls(mnt))
+			except ChildProcessError:
+				is_empty_dir = False
+			if not is_empty_dir:
 				try:
 					mnt = self.mkdir(mnt)
 				except:

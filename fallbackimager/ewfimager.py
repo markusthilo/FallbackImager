@@ -100,6 +100,8 @@ if __name__ == "__main__":
 		config = Config(args.config)
 		settings = Settings(config)
 	if args.source:
+		if not args.source.is_block_device():
+			raise ValueError("Source is not a block device")
 		source = args.source
 	else:
 		print()
