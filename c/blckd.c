@@ -1,24 +1,26 @@
 /* blckd */
 /* Written for POSIX + gcc */
 /* Author: Markus Thilo */
-/* E-mail: markus.thilo@protn.me */
+/* E-mail: markus.thilo@proton.me */
 /* License: GPL-3 */
 
 /* Version */
-const char *VERSION = "1.0.0_2026-06-08";
+const char *VERSION = "1.0.0_2026-10-31";
 
+#include <ctype.h>
+#include <fcntl.h>
+#include <linux/fs.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 
-const int STRLEN = 256;		// device name length, names cannot be larger (e.g. nvme0n1p1)
-const int LISTLEN = 256;	// if you have more blockdevices, there will be a problem
-const char *DISKSTATS = "/proc/diskstats";	// here are the blockdevices listed
-const int SKIP = 13;	// number of chars to skip to get device name 
-const char *SETRO = "blockdev --setro /dev/";	// execute this to set read-only
-const int SLEEP = 10000;	// microseconds to wait before next check
-const int RETRIES = 200;	// number of retries to set read-only
+#define STRLEN 256		/* device name length (e.g. nvme0n1p1) */
+#define LISTLEN 256		/* max block devices tracked */
+
+const char *DISKSTATS = "/proc/diskstats";	/* here are the blockdevices listed */
+const int SLEEP = 10000;	/* microseconds to wait before next check */
+const int RETRIES = 200;	/* number of retries to set read-only */
 
 /* Print help text */
 void help() {
@@ -51,26 +53,56 @@ void help() {
 }
 
 /* Get block device names without \n in array of strings */
-int get_devs(char devs[LISTLEN][STRLEN], FILE *fh) {
+int get_devs(char devs[LISTLEN][STRLEN]) {
+	FILE *fh;
 	int n = 0;
-	char line[STRLEN];
-	char *skipped = line + SKIP;
-	while ( fgets(line, STRLEN, fh) > 0 ) {
-		if ( strncmp(skipped, "zram", 4) != 0 && strncmp(skipped, "loop", 4) != 0 )
-			sscanf(skipped, "%s", devs[n++]);
+	char line[512];
+
+	fh = fopen(DISKSTATS, "r");
+	if (fh == NULL) return -1;
+	while (fgets(line, (int)sizeof(line), fh) != NULL) {
+		int major, minor;
+		char name[STRLEN];
+		if (n >= LISTLEN) break;
+		if (sscanf(line, "%d %d %255s", &major, &minor, name) != 3)
+			continue;
+		if (strncmp(name, "zram", 4) == 0 || strncmp(name, "loop", 4) == 0)
+			continue;
+		snprintf(devs[n], STRLEN, "%s", name);
+		n++;
 	}
-	if ( fseek(fh, 0, SEEK_SET) != 0 ) return -1;
+	fclose(fh);
 	return n;
 }
 
-/* Set block device to read only */
+/* Kernel device names are [A-Za-z0-9._-]+ */
+static int valid_devname(const char *dev) {
+	const char *p;
+	if (!dev || !dev[0]) return 0;
+	for (p = dev; *p; p++) {
+		if (!isalnum((unsigned char)*p) && *p != '_' && *p != '-' && *p != '.')
+			return 0;
+	}
+	return 1;
+}
+
+/* Set block device to read only (BLKROSET, retry until udev creates /dev/NAME) */
 int setro(const char dev[STRLEN]) {
-	char cmd[sizeof(SETRO) + STRLEN];
-	strcpy(cmd, SETRO);
-    strcat(cmd, dev);
-	for (int i=0; i<RETRIES; i++) {
+	char path[STRLEN + 8];
+	int i, fd, ro = 1;
+
+	if (!valid_devname(dev)) return -1;
+	if (snprintf(path, sizeof(path), "/dev/%s", dev) >= (int)sizeof(path))
+		return -1;
+	for (i = 0; i < RETRIES; i++) {
 		usleep(SLEEP);
-		if ( system(cmd) == 0 ) return 0;
+		fd = open(path, O_RDONLY | O_CLOEXEC);
+		if (fd < 0) continue;
+		if (ioctl(fd, BLKROSET, &ro) == 0) {
+			close(fd);
+			return 0;
+		}
+		close(fd);
 	}
 	return -1;
 }
@@ -89,36 +121,30 @@ int main(const int argc, const char **argv) {
 	}
 	if ( argc != 1 ) {
 		help();
-		return -1;
+		return 1;
 	}
-	FILE *fh;
-	fh = fopen(DISKSTATS, "r");
-	if ( fh == NULL ) { fprintf(stderr, "Error: Could not open %s\n", DISKSTATS); return -1; }
 	char storage_a[LISTLEN][STRLEN], storage_b[LISTLEN][STRLEN];
 	char (*olddevs)[STRLEN] = storage_a;
 	char (*newdevs)[STRLEN] = storage_b;
 	int n_old, n_new;
-	n_old = get_devs(olddevs, fh);
+	n_old = get_devs(olddevs);
 	if ( n_old < 0 ) {
-		fprintf(stderr, "Error: A problem occured while initial reading %s", DISKSTATS);
-		fclose(fh);
-		return -1;
+		fprintf(stderr, "Error: Could not open %s\n", DISKSTATS);
+		return 1;
 	}
 	while ( 1 ) {
 		usleep(SLEEP);
-		n_new = get_devs(newdevs, fh);
-		if (n_new < 0 ) {
-			fprintf(stderr, "Error: A problem occured while reading %s", DISKSTATS);
-			fclose(fh);
-			return -1;
+		n_new = get_devs(newdevs);
+		if (n_new < 0) {
+			fprintf(stderr, "Error: A problem occured while reading %s\n", DISKSTATS);
+			return 1;
 		}
-		for ( int i=0; i<n_new; i++ )
-			if ( inarray(newdevs[i], olddevs, n_old) == -1
-				&& setro(newdevs[i]) != 0 ) {
-					fprintf(stderr, "Error: Could not set to read-only: /dev/%s", newdevs[i]);
-					fclose(fh);
-					return -1;
-				}
+		for ( int i=0; i<n_new; i++ ) {
+			if (inarray(newdevs[i], olddevs, n_old) != -1)
+				continue;
+			if (setro(newdevs[i]) != 0)
+				fprintf(stderr, "Error: Could not set to read-only: /dev/%s\n", newdevs[i]);
+		}
 		char (*temp)[STRLEN] = olddevs;
 		olddevs = newdevs;
 		newdevs = temp;

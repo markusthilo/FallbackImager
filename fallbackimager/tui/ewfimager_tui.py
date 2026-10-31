@@ -8,7 +8,6 @@ from textual.screen import ModalScreen
 from pathlib import Path
 from getpass import getuser
 from time import sleep
-from shlex import split as sh_split
 from utils import CoreUtils, DetectBlockDevs
 from utils.config import Config, Settings
 
@@ -150,9 +149,6 @@ class EWFImagerDialog(ModalScreen):
 				yield Label("Media Flags:")
 				yield Select([("auto", "auto"), ("physical", "physical"), ("logical", "logical")], value="auto", id="media_flags")
 			with Horizontal(classes="input_row"):
-				yield Label("Additional Parameters:")
-				yield Input(placeholder="Run 'python ewfimager -h' to learn about", id="add_parameters")
-			with Horizontal(classes="input_row"):
 				yield Label("")
 				yield Checkbox("Verify after acquisition", self._defaults["verify"], id="verify")
 			with Horizontal(id="button_container"):
@@ -191,10 +187,6 @@ class EWFImagerDialog(ModalScreen):
 				self._params["media_flags"] = media_flags
 			else:
 				return
-			if add_parameters := self.query_one("#add_parameters", Input).value.strip():
-				self._params["add_parameters"] = sh_split(add_parameters)
-			else:
-				self._params["add_parameters"] = None
 			if not self._params["source"]:
 				self.wait_plugged_source()
 				return

@@ -61,27 +61,11 @@ if __name__ == "__main__":
 		metavar="BYTES|STRING"
 	)
 	arg_parser.add_argument("-t", "--target", type=Path, help="Target file (without extension)", metavar="FILE")
-	arg_parser.add_argument("-T", "--toc", type=Path, help="TOC file (table of contents of optical disc) in CUE format",
-		metavar="FILE"
-	)
 	arg_parser.add_argument("-v", "--verify", action="store_true",
 		help="Run ewfverify after ewfacquire" + (" (default)" if settings.verify else "")
 	)
-	arg_parser.add_argument("-2", "--second_target", type=Path,
-		help="Specify a secondary target file (without extension) to write to", metavar="FILE"
-	)
-	arg_parser.add_argument("-3", "--dc3dd", action="store_true", help="Use acquire | ewfacquirestream instead of ewfacquire")
-	arg_parser.add_argument("source", nargs="?", type=Path, help="The source device", metavar="BLOCKDEVICE")
+	arg_parser.add_argument("source", nargs="?", type=Path, help="The source file or block device", metavar="FILE|BLOCKDEVICE")
 	args = arg_parser.parse_args()
-	add_options = list()
-	if args.bytes_to_acquire:
-		add_options.extend(("-B", args.bytes_to_acquire))
-	if args.offset:
-		add_options.extend(("-o", args.offset))
-	if args.toc:
-		add_options.extend(("-T", args.toc))
-	if args.second_target:
-		add_options.extend(("-2", args.second_target))
 	try:
 		coreutils = CoreUtils()
 	except:
@@ -100,8 +84,8 @@ if __name__ == "__main__":
 		config = Config(args.config)
 		settings = Settings(config)
 	if args.source:
-		if not args.source.is_block_device():
-			raise ValueError("Source is not a block device")
+		if not args.source.is_block_device() and not args.source.is_file():
+			raise ValueError("Source is not a file or block device")
 		source = args.source
 	else:
 		print()
@@ -203,13 +187,14 @@ if __name__ == "__main__":
 		jobs = args.jobs,
 		target_file = args.target,
 		target_dir = destination,
-		add_options = add_options,
+		offset = args.offset,
+		bytes_to_acquire = args.bytes_to_acquire,
 		config = Config(args.config),
 		coreutils = coreutils
 	)
 	imager.start_log()
 	print()
-	for line in imager.dc3acquire() if args.dc3dd else imager.ewfacquire():
+	for line in imager.ewfacquire():
 		if line.startswith("... "):
 			print(colored(line, "yellow"), end="\r")
 		else:

@@ -45,9 +45,6 @@
 	# path to the ewfacquire executable
 	acquire_executable = "ewfacquire"
 
-	# path to the ewfacquirestream executable
-	stream_executable = "ewfacquirestream"
-
 	# codepage of header section, options: ascii (default),
 	# windows-874, windows-932, windows-936, windows-949,
 	# windows-950, windows-1250, windows-1251, windows-1252,
@@ -109,11 +106,6 @@
 
 	# zero sectors on read error (mimic EnCase like behavior, default = false)
 	zero_sectors = false
-
-[dc3dd]
-
-	# path to the ewfacquire executable
-	dc3dd_executable = "dc3dd"
 
 [fallbackup]	# configuration for fallbackup / boot image
 

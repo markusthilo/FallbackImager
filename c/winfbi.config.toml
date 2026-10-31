@@ -1,0 +1,20 @@
+# Settings for FallbackImager (winfbi)
+# Portable: this file lives next to winfbi.exe.
+# Updated when a task starts and when the app closes.
+# filename: %C = case (-C), %E = evidence (-E), %D or %d = description (-D)
+# Case number, evidence number, source and target paths are not stored.
+
+[settings]
+filename = "%E_%D"
+examiner_name = ""
+description = ""
+notes = ""
+compression = 0
+jobs = "/2"
+sectors_per_chunk = "64"
+bytes_per_sector = ""
+segment_size = "/40"
+read_error_retries = "2"
+media = "fixed"
+flags = "physical"
+verify = true

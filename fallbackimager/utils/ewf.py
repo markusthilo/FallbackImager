@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
-import os
 from pathlib import Path
 from getpass import getuser
 from subprocess import Popen, PIPE
 from typing import Generator
 from __version__ import __version__
-from . import CoreUtils, ProcThread
+from . import CoreUtils
 from .size import Size
 from .config import Config, Settings
 from .json import Json
@@ -84,14 +83,16 @@ class EWFImager:
 		jobs: str | int | None = None,
 		target_file: Path | str | None = None,
 		target_dir: Path | str | None = None,
-		add_options: list[str | Path] | None = None,
+		offset: str | int | Size | None = None,
+		bytes_to_acquire: str | int | Size | None = None,
+		media_flags: str | None = None,
 		config: Config | None = None,
 		coreutils: CoreUtils | None = None
 	):
 		self._config = config if config else Config()
 		self._settings = Settings(self._config)
 		self._cu = coreutils if coreutils else CoreUtils()
-		self.source = Path(source)	# source block devices or files
+		self.source = Path(source)	# one file or block device
 		self.case_number = case_number if case_number else self._settings.case_number
 		self.evidence_number = evidence_number if evidence_number else self._settings.evidence_number
 		self.description = description if description else self._settings.description
@@ -101,7 +102,9 @@ class EWFImager:
 		self.segment_size = segment_size if segment_size else self._settings.segment_size
 		self.compression = compression if compression else self._settings.compression
 		self.jobs = self.calc_jobs(jobs if jobs else self._settings.jobs)
-		self._add_options = add_options
+		self.offset = offset
+		self.bytes_to_acquire = bytes_to_acquire
+		self.media_flags = media_flags
 		if target_file:
 			self.target_file = Path(target_file)
 			self.target_dir = self.target_file.parent
@@ -169,7 +172,7 @@ class EWFImager:
 		return opts
 
 	def _acquire_options(self) -> list[str, ...]:
-		"""Generate options for ewfacquire and ewfacquirestream"""
+		"""Generate options for ewfacquire"""
 		opts = ["-u"] + self._basic_options()
 		if self._config.ewf.sectors_per_chunk:
 			opts.extend(["-b", f"{self._config.ewf.sectors_per_chunk}"])
@@ -214,10 +217,14 @@ class EWFImager:
 			opts.extend(["-N", self.notes])
 		if self.media_type != "fixed":
 			opts.extend(["-m", self.media_type])
+		if self.media_flags:
+			opts.extend(["-M", self.media_flags])
+		if self.offset:
+			opts.extend(["-o", f"{self.offset}"])
+		if self.bytes_to_acquire:
+			opts.extend(["-B", f"{self.bytes_to_acquire}"])
 		if self._config.ewf.bytes_per_sector:
 			opts.extend(["-P", f"{self._config.ewf.bytes_per_sector}"])
-		if self._add_options:
-			opts.extend(self._add_options)
 		return opts
 
 	def _get_source_info(self) -> None:
@@ -284,86 +291,6 @@ class EWFImager:
 		for path in self.target_dir.glob(f"{self.target_file.stem}.*"):
 			if path.is_file():
 				self._cu.chown(path)
-
-	def dc3acquire(self) -> Generator[str, ...]:
-		"""Run dc3dd | ewfacquirestream"""
-		self._get_source_info()
-		self.ewf_cmd = [self._config.ewf.acquire_stream_executable]
-		self.ewf_cmd.extend(self._acquire_options())
-		self.dd_cmd = [self._config.dc3dd.dc3dd_executable, f"if={self.source}", "nwspc=on"]
-		self.dd_proc = self._cu.popen(self.dd_cmd, text=False)
-		self.ewf_proc = Popen(self.ewf_cmd,
-			stdin = self.dd_proc.stdout,
-			stdout = PIPE,
-			stderr = PIPE,
-			text = True
-		)
-		dc3dd = ProcThread(self.dd_proc)
-		dc3dd.start()
-		status_line = ""
-		ewfacquirestream_success = False
-		for stdout in self.ewf_proc.stdout:
-			if line := stdout.strip():
-				if line.startswith("Status: "):
-					status_line = line.lstrip("Status:").split(" (", 1)[0].strip()
-					continue
-				if line.startswith("in "):
-					yield f"... {status_line} of {self.source_size.string(precision=0)} {line.split(' (', 1)[0]} "
-					continue
-				if line.startswith("Acquiry completed "):
-					yield f"\n{self.log(line)}"
-					continue
-				if line.startswith("ewfacquirestream 20"):
-					self.infos["acquisition"] = f"EWFImager {__version__} / {line}"
-					yield self.log(line)
-					continue
-				if line.startswith("MD5 hash calculated "):
-					self.infos["ewfacquirestream_calculated_md5"] = line.split(":")[1].strip()
-					yield self.log(line)
-					continue
-				if line.startswith("SHA1 hash calculated "):
-					self.infos["ewfacquirestream_calculated_sha1"] = line.split(":")[1].strip()
-					yield self.log(line)
-					continue
-				if line.startswith("SHA256 hash calculated "):
-					self.infos["ewfacquirestream_calculated_sha256"] = line.split(":")[1].strip()
-					yield self.log(line)
-					continue
-				if line.startswith("ewfacquirestream: SUCCESS"):
-					ewfacquirestream_success = True
-					yield self.log("ewfacquirestream: SUCCESS")
-					continue
-				if line.startswith("This could take a while."):
-					yield line
-					continue
-				yield self.log(line)
-		dc3dd_success = False
-		self.infos["dc3dd_read_bytes"] = "undetected"
-		if dd_stderr := dc3dd.get_stderr():
-			dd_info = None
-			for line in dd_stderr.splitlines()[-10:]:
-				if line.endswith(" M/s "):
-					dd_info = line.strip()
-			if dd_info:
-				try:	
-					read_bytes = Size(dd_info.split(" ", 1)[0])
-				except ValueError:
-					pass
-				else:
-					self.infos["dc3dd_read_bytes"] = f"{read_bytes}"
-					yield self.log(f"dc3dd read {read_bytes} of {self.source_size} ({int(100 * int(read_bytes) / int(self.source_size))} %)")
-					if read_bytes == self.source_size:
-						dc3dd_success = True
-						self.log("dc3dd: SUCCESS")
-					else:
-						self.log("dc3dd: FAILED")
-		if ewfacquirestream_success and dc3dd_success:
-			self.infos["acquisition"] = "SUCCESS"
-		else:
-			self.infos["acquisition"] = "FAILED"
-		self.stderr = self.ewf_proc.stderr.read().strip()
-		if self.stderr:
-			yield self.log(self.stderr)
 
 	def ewfverify(self) -> Generator[str, ...]:
 		"""Run ewfverify"""

@@ -71,8 +71,8 @@ class Settings:
 	def generate_text(self) -> str:
 		"""Generate text for settings file"""
 		text = self._head
-		for key in self._default.__dict__:
-			value = self.__getattr__(key) if key in self.__dict__ else self._default.__getattr__(key)
+		for key in self._default.keys():
+			value = self.__getattr__(key)
 			if isinstance(value, Path):
 				value = f"{value}"
 			text += f"{key} = "
@@ -90,6 +90,6 @@ class FallbackupSettings(Settings):
 
 	def __init__(self, config: Config, path: Path | str | None = None):
 		self.path = Path(path) if path else Path(config.fallbackup.settings_path.rstrip("/"))
-		self._default_settings = config.fallbackup_settings
+		self._default = config.fallbackup_settings.__dict__
 		self._head = config.fallbackup.settings_head
 		self.load()

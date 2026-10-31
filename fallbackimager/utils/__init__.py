@@ -66,7 +66,7 @@ class CoreUtils:
 		return string[:len] if len else string
 
 	@staticmethod
-	def pathable(arg: str) -> Path:
+	def pathable(arg: str) -> str:
 		"""Replace chars not suitable for paths by _"""
 		for char in " <>:'\"\\|!?=$*%()[]{}":
 			arg = arg.replace(char, '_')
@@ -93,7 +93,7 @@ class CoreUtils:
 		cmd = [
 			"lsblk",
 			"--json", "-b",
-			"-o", "PATH,LABEL,TYPE,SIZE,VENDOR,MODEL,REV,SERIAL,FSTYPE,RO,MOUNTPOINTS"
+			"-o", "PATH,LABEL,TYPE,SIZE,VENDOR,MODEL,REV,SERIAL,FSTYPE,RO,MOUNTPOINTS,PKNAME"
 		]
 		if dev:
 			cmd.append(f'{dev}')
@@ -108,18 +108,13 @@ class CoreUtils:
 				"serial": dev["serial"].strip() if dev["serial"] else None,
 				"fstype": dev["fstype"],
 				"ro": dev["ro"] == 1,
-				"mountpoints": tuple(Path(mp) for mp in dev["mountpoints"])
+				"mountpoints": tuple(Path(mp) for mp in (dev["mountpoints"] or []) if mp),
+				"parent": Path("/dev") / dev["pkname"] if dev["pkname"] else ""
 			} for dev in loads(run(cmd, capture_output=True, text=True).stdout)["blockdevices"]
 				if ( not no_zram or	not dev["path"].startswith("/dev/zram") )
 				and ( not no_loop or not dev["type"] == "loop" )
-				and ( not no_zero_size or dev["size"] != "0B" )
+				and ( not no_zero_size or int(dev["size"] or 0) != 0 )
 		}
-		for outer_path in blkdevs:
-			blkdevs[outer_path]["parent"] = ""
-			for inner_path in blkdevs:
-				if outer_path.is_relative_to(inner_path) and outer_path != inner_path:
-					blkdevs[outer_path]["parent"] = inner_path
-					break
 		return blkdevs
 
 	@staticmethod
@@ -135,9 +130,15 @@ class CoreUtils:
 	@staticmethod
 	def get_rootdev_of(dev: Path | str) -> Path | None:
 		"""Root device of given partition"""
-		for rootdev in CoreUtils.get_rootdevs():
-			if f'{dev}'.startswith(f'{rootdev}'):
-				return rootdev
+		try:
+			info = loads(run(["lsblk", "--json", "-o", "PATH,PKNAME", f"{dev}"],
+				capture_output=True, text=True).stdout)["blockdevices"][0]
+		except (IndexError, KeyError, TypeError, ValueError):
+			return
+		if pkname := info.get("pkname"):
+			return Path("/dev") / pkname
+		if path := info.get("path"):
+			return Path(path)
 
 	@staticmethod
 	def get_partitions_of(rootdev: Path | str) -> Generator[Path, ...]:
@@ -162,15 +163,13 @@ class CoreUtils:
 		"""Get mounted partitions and their root devices"""
 		mounted_partitions = tuple(CoreUtils.get_mounted_partitions())
 		for rootdev in CoreUtils.get_rootdevs():
+			yielded = False
 			for part in CoreUtils.get_partitions_of(rootdev):
-				yielded = False
 				if part in mounted_partitions:
-					if yielded:
-						yield part
-					else:
+					if not yielded:
 						yield rootdev
-						yield part
 						yielded = True
+					yield part
 
 	@staticmethod
 	def get_not_mounted_rootdevs(no_zram: bool = False, no_loop: bool = False) -> Generator[Path, ...]:
@@ -191,7 +190,7 @@ class CoreUtils:
 		return False
 
 	@staticmethod
-	def devtree(no_zram: bool = False, no_loop: bool = False, no_mounted: bool = False) -> Generator[Path, ...]:
+	def devtree(no_zram: bool = False, no_loop: bool = False, no_mounted: bool = False) -> str:
 		"""Get device tree"""
 		exclude = list()
 		if no_zram:
@@ -278,7 +277,7 @@ class CoreUtils:
 			return	# -> None if dev is not found by lsblk
 
 	@staticmethod
-	def get_mountpoints_of(dev: Path | str) -> list[Path, ...]:
+	def get_mountpoints_of(dev: Path | str) -> Generator[Path, None, None]:
 		"""Get mointpoints of given device"""
 		for mountpoint in run(["lsblk", "-n", "-o", "MOUNTPOINTS", f"{dev}"],
 			capture_output=True, text=True).stdout.strip().split("\n"):
@@ -293,7 +292,7 @@ class CoreUtils:
 			mnt = mnt.rstrip("/")
 		for dev in loads(run(["lsblk", "--json", "-o", "PATH,MOUNTPOINTS"],
 				capture_output=True, text=True).stdout)["blockdevices"]:
-			if mnt in dev["mountpoints"]:
+			if mnt in (dev.get("mountpoints") or []):
 				return Path(dev["path"])
 
 	@staticmethod
@@ -311,7 +310,7 @@ class CoreUtils:
 		return not any(path.iterdir())
 
 	@staticmethod
-	def loadkeys(keymap: str) -> None:
+	def loadkeys(keymap: str) -> str:
 		"""Load keymap"""
 		return run(["loadkeys", f"{keymap}"], capture_output=True, text=True).stderr.strip()
 
@@ -354,10 +353,10 @@ class CoreUtils:
 		return join_cmd(repr)
 
 	def popen(self, cmd: list[str, ...],
-			stdout: PIPE | None = PIPE,
-			stderr: PIPE | None = PIPE,
+			stdout: int | None = PIPE,
+			stderr: int | None = PIPE,
 			text: bool = True,
-			start_new_session: bool | False = False
+			start_new_session: bool = False
 		) -> Popen:
 		"""Launch process"""
 		proc = Popen(self._gen_cmd(cmd),
@@ -368,7 +367,10 @@ class CoreUtils:
 			start_new_session = start_new_session
 		)
 		if self._password:
-			proc.stdin.communicate(input=f"{self._password}\n")
+			secret = f"{self._password}\n"
+			proc.stdin.write(secret if text else secret.encode())
+			proc.stdin.flush()
+			proc.stdin.close()
 		return proc
 
 	def run(self, cmd: list[str, ...]) -> tuple[str, str]:
@@ -385,10 +387,9 @@ class CoreUtils:
 		stdout, _ = self.run(["whoami"])
 		return stdout.strip() == "root"
 
-	def poweroff(self) -> None:
+	def poweroff(self) -> tuple[str, str]:
 		"""Poweroff machine"""
-		ret = self.run(["shutdown", "--poweroff"])
-		return ret.stdout, ret.stderr
+		return self.run(["shutdown", "--poweroff", "now"])
 
 	def cp(self, src: Path | str, dst: Path | str) -> str:
 		"""Copy file or directory"""
@@ -441,7 +442,7 @@ class CoreUtils:
 		return stdout
 
 	def hwclock(self) -> str:
-		"""Use hwclock -rv to set hardware clock"""
+		"""Read hardware clock (hwclock -rv)"""
 		stdout, stderr = self.run(["hwclock", "-rv"])
 		return stdout + stderr
 
@@ -460,7 +461,7 @@ class CoreUtils:
 		if stderr:
 			raise ChildProcessError(stderr)
 
-	def ls(self, path: Path | str) -> list[str]:
+	def ls(self, path: Path | str) -> Generator[str, None, None]:
 		"""List directory"""
 		proc = self.popen(["ls", f"{path}"])
 		for line in proc.stdout:
@@ -497,10 +498,12 @@ class CoreUtils:
 				name = self.gen_uniq()
 			mnt = parent / name
 			try:
-				is_empty_dir = any(self.ls(mnt))
+				populated = any(self.ls(mnt))
+				exists = True
 			except ChildProcessError:
-				is_empty_dir = False
-			if not is_empty_dir:
+				populated = False
+				exists = False
+			if not exists:
 				try:
 					mnt = self.mkdir(mnt)
 				except:
@@ -508,6 +511,11 @@ class CoreUtils:
 						mnt = self.mkdir(f"{parent}/{self.gen_uniq()}")
 					except:
 						raise OSError("Cannot create mountpoint")
+			elif populated:
+				try:
+					mnt = self.mkdir(f"{parent}/{self.gen_uniq()}")
+				except:
+					raise OSError("Cannot create mountpoint")
 		else:
 			mnt = self.mkdir(mnt, parents=True)
 		cmd = ["mount", "-o"]
@@ -523,16 +531,17 @@ class CoreUtils:
 
 	def umount(self, target: Path | str, rmdir: bool = True, retries: int = 10) -> Path:
 		"""Use umount"""
+		target = Path(target)
+		mnt = target
 		if rmdir:
-			mnt = Path(target)
-			if mnt.is_block_device():
-				mntpts = self.get_mountpoints_of(target)
+			if target.is_block_device():
+				mntpts = tuple(self.get_mountpoints_of(target))
 				if not mntpts:
 					raise OSError(f"Unable to unmount and remove dir - '{target}' is not mounted")
 				if len(mntpts) > 1:
 					raise OSError(f"Unable to unmount and remove dirs - '{target}' is mounted multiple times")
 				mnt = mntpts[0]
-			elif not mnt.is_dir():
+			elif not target.is_dir():
 				raise OSError(f"Unable to unmount - '{target}' is not a directory nor a block device")
 		for _ in range(retries):
 			stdout, stderr = self.run(["umount", f"{target}"])
@@ -540,18 +549,17 @@ class CoreUtils:
 				break
 		if stderr:
 			raise ChildProcessError(stderr)
-		if not rmdir:
-			return mnt
-		stdout, stderr = self.run(["rmdir", f"{mnt}"])
-		if stderr:
-			raise ChildProcessError(stderr)
+		if rmdir:
+			stdout, stderr = self.run(["rmdir", f"{mnt}"])
+			if stderr:
+				raise ChildProcessError(stderr)
 		return mnt
 
 	def set_ro(self, dev: Path | str) -> Path:
 		"""Set block device to read only"""
 		dev = Path(dev)
 		parent = self.get_rootdev_of(dev)
-		if parent != dev:
+		if parent and parent != dev:
 			stdout, stderr = self.run(["blockdev", "--setro", f"{parent}"])
 			if stderr:
 				raise ChildProcessError(stderr)
@@ -564,7 +572,7 @@ class CoreUtils:
 		"""Set block device to read and write access"""
 		dev = Path(dev)
 		parent = self.get_rootdev_of(dev)
-		if parent != dev:
+		if parent and parent != dev:
 			stdout, stderr = self.run(["blockdev", "--setrw", f"{parent}"])
 			if stderr:
 				raise ChildProcessError(stderr)

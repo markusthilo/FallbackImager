@@ -69,7 +69,7 @@ class EWFOutputLog(Log):
 
 
 class EWFImagerOutputScreen(Screen):
-	"""Full-screen live subprocess stdout (dc3dd/ewfacquirestream, ewfverify, ewfinfo, …)."""
+	"""Full-screen live subprocess stdout (ewfacquire, ewfverify, ewfinfo, …)."""
 
 	CSS_PATH = "styles.tcss"
 
@@ -107,11 +107,11 @@ class EWFImagerOutputScreen(Screen):
 	def for_ewf_imager(cls, imager: Any, verify: bool) -> "EWFImagerOutputScreen":
 		return cls(
 			imager,
-			header="dc3dd / ewfacquirestream / ewfverify — Ctrl+C interrupts while running; Esc closes when done",
-			primary=imager.dc3acquire,
+			header="ewfacquire / ewfverify — Ctrl+C interrupts while running; Esc closes when done",
+			primary=imager.ewfacquire,
 			run_secondary=verify,
 			secondary=imager.ewfverify,
-			proc_description="dc3dd/ewfacquirestream/ewfverify",
+			proc_description="ewfacquire/ewfverify",
 			log_secondary_errors_to_subject=False,
 		)
 

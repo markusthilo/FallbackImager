@@ -375,7 +375,6 @@ class PanelsScreen(App):
 			media_flags = None
 		self._ewf_imager = EWFImager(
 			self._params["source"],
-			destination,
 			case_number = self._params["case_number"],
 			evidence_number = self._params["evidence_number"],
 			description = self._params["description"],
@@ -384,7 +383,7 @@ class PanelsScreen(App):
 			media_type = self._params["media_type"],
 			media_flags = media_flags,
 			segment_size = self._settings.segment_size,
-			add_options = self._params["add_parameters"],
+			target_dir = destination,
 			config = self._config,
 			coreutils = self._cu,
 		)
