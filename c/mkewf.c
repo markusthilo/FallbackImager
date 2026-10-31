@@ -2,11 +2,11 @@
 /* Written for Linux + gcc */
 /* Author: Markus Thilo */
 /* E-mail: markus.thilo@proton.me */
-/* License: GPL-3 */
+/* License: MIT */
 /*
  * Replacement for ewfacquire (libewf) that writes EnCase 6 EWF/E01.
  * -j is the total thread count (reader + compressors + writer). Default is
- * half the CPU threads. Pipeline buffers are capped to a fraction of RAM.
+ * max(3, nproc/2); -j 0 selects that. Pipeline buffers are RAM-capped.
  * MD5 and SHA-256 are always computed. Chunks use libdeflate only.
  *
  * Compile:
@@ -360,7 +360,9 @@ static int cpu_count(void) {
 
 static int default_jobs(void) {
 	int n = cpu_count() / 2;
-	return n < 1 ? 1 : n;
+	if (n < 3) n = 3;
+	if (n > MAX_JOBS) n = MAX_JOBS;
+	return n;
 }
 
 static int parse_jobs(const char *s) {
@@ -692,8 +694,8 @@ static void help(void) {
 		"    -b number_of_sectors     specify the number of sectors to read at once\n"
 		"                             (per chunk), options: 16, 32, 64 (default), 128,\n"
 		"                             256, 512, 1024, 2048, 4096, 8192, 16384 or 32768\n"
-		"    -c compression_level     libdeflate level 0..12: 0=none (default),\n"
-		"                             1=fastest, 6=default zlib-like, 12=slowest\n"
+		"    -c compression_level     libdeflate level 0..12: 0=none,\n"
+		"                             1=fastest, 6=default, 12=slowest\n"
 		"                             incompressible chunks are stored uncompressed\n"
 		"    -C case_number           specify the case number\n"
 		"    -D description           specify the description\n"
@@ -701,8 +703,8 @@ static void help(void) {
 		"    -E evidence_number       specify the evidence number\n"
 		"    -h, --help               show this help\n"
 		"    -j jobs                  total thread count (reader + compressors + writer).\n"
-		"                             default is half of the CPU threads. 0 selects the\n"
-		"                             default. /n uses CPU threads divided by n\n"
+		"                             default is half the CPU threads, but at least 3\n"
+		"                             (same as -j 0). /n uses CPU threads divided by n\n"
 		"    -m media_type            specify the media type, options: fixed (default),\n"
 		"                             removable, optical, memory\n"
 		"    -M media_flags           specify the media flags, options: logical,\n"
@@ -731,7 +733,7 @@ static void help(void) {
 		"The author is not responsible for any loss of data.\n"
 		"\n"
 		"Author: Markus Thilo\n"
-		"License: GPL-3\n"
+		"License: MIT\n"
 		"This CLI tool is part of the FallbackImager project:\n"
 		"https://codeberg.org/markusthilo/FallbackImager\n"
 		"\n", VERSION
@@ -748,7 +750,7 @@ static void defaults(opts_t *o) {
 	o->notes = xstrdup("");
 	o->model = xstrdup("");
 	o->serial = xstrdup("");
-	o->compression = 0;
+	o->compression = 6;
 	o->jobs = default_jobs();
 	o->retries = 2;
 	o->sectors_per_chunk = 64;
@@ -1174,6 +1176,14 @@ static void overwrite_status(const mkewf_t *m, const char *msg) {
 	fflush(stdout);
 }
 
+static void keep_status(const mkewf_t *m, const char *msg) {
+	if (m->stdout_tty)
+		printf("\r\033[K%s\n", msg);
+	else
+		printf("%s\n", msg);
+	fflush(stdout);
+}
+
 static void open_segment(mkewf_t *m, int number) {
 	char path[PATH_MAX];
 	segment_path(path, sizeof(path), m->o.target, number);
@@ -1194,7 +1204,7 @@ static void open_segment(mkewf_t *m, int number) {
 	{
 		char line[PATH_MAX + 16];
 		snprintf(line, sizeof(line), "Writing %s", path);
-		overwrite_status(m, line);
+		keep_status(m, line);
 	}
 }
 

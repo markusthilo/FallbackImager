@@ -1,15 +1,15 @@
-/* winfbi */
+/* winfi */
 /* Written for Windows 10/11 64-bit + MinGW-w64 */
 /* Author: Markus Thilo */
 /* E-mail: markus.thilo@proton.me */
-/* License: GPL-3 */
+/* License: MIT */
 /*
  * Disk Management-style GUI that runs mkewf.exe then chckewf.exe.
  * Last settings are stored in config.toml next to the executable.
  *
  * Compile (MinGW-w64, Windows 10/11 x86_64):
- *   x86_64-w64-mingw32-windres -O coff --target=pe-x86-64 -o winfbi_res.o winfbi.rc
- *   x86_64-w64-mingw32-gcc -O2 -mwindows -static -o winfbi.exe winfbi.c winfbi_res.o -lcomctl32 -lcomdlg32 -lgdi32 -lshell32 -lole32
+ *   x86_64-w64-mingw32-windres -O coff --target=pe-x86-64 -o winfi_res.o winfi.rc
+ *   x86_64-w64-mingw32-gcc -O2 -mwindows -static -o winfi.exe winfi.c winfi_res.o -lcomctl32 -lcomdlg32 -lgdi32 -lshell32 -lole32
  */
 
 #ifndef _WIN32_WINNT
@@ -119,6 +119,8 @@ static disk_t g_disks[MAX_DISKS];
 static int g_ndisks;
 static HANDLE g_worker;
 static char g_filename_fmt[256] = "%E_%D";
+static int g_min_w = 800;
+static int g_min_h = 600;
 
 static void human_bytes(char *dst, size_t dstsz, uint64_t n) {
 	static const char *u[] = { "B", "KiB", "MiB", "GiB", "TiB", "PiB" };
@@ -179,6 +181,67 @@ static int file_exists(const char *p) {
 static void config_path(char *dst, size_t n) {
 	exe_dir(dst, n);
 	snprintf(dst + strlen(dst), n - strlen(dst), "config.toml");
+}
+
+static void toml_unquote(const char *p, char *dst, size_t n);
+
+static int apply_min_window(const char *s) {
+	int w = 0, h = 0;
+	if (!s || !s[0]) return 0;
+	if (sscanf(s, "%d%*[xX]%d", &w, &h) != 2)
+		return 0;
+	if (w < 1 || h < 1) return 0;
+	g_min_w = w;
+	g_min_h = h;
+	return 1;
+}
+
+static void load_min_window(void) {
+	char path[PATH_MAX], line[2048], section[64], key[64], val[PATH_MAX];
+	FILE *f;
+	char *eq, *p;
+
+	config_path(path, sizeof(path));
+	f = fopen(path, "rb");
+	if (!f) return;
+	section[0] = '\0';
+	while (fgets(line, sizeof(line), f)) {
+		p = line;
+		while (*p == ' ' || *p == '\t') p++;
+		if (*p == '#' || *p == '\0' || *p == '\n' || *p == '\r')
+			continue;
+		if (*p == '[') {
+			size_t i = 0;
+			p++;
+			while (*p && *p != ']' && i + 1 < sizeof(section))
+				section[i++] = *p++;
+			section[i] = '\0';
+			continue;
+		}
+		if (section[0] && _stricmp(section, "settings") != 0 &&
+		    _stricmp(section, "default_settings") != 0)
+			continue;
+		eq = strchr(p, '=');
+		if (!eq) continue;
+		*eq = '\0';
+		{
+			char *e = p + strlen(p);
+			while (e > p && (e[-1] == ' ' || e[-1] == '\t'))
+				*--e = '\0';
+		}
+		snprintf(key, sizeof(key), "%s", p);
+		toml_unquote(eq + 1, val, sizeof(val));
+		if (!strcmp(key, "min_window") && val[0])
+			apply_min_window(val);
+		else if (!strcmp(key, "min_width") && val[0]) {
+			int w = atoi(val);
+			if (w > 0) g_min_w = w;
+		} else if (!strcmp(key, "min_height") && val[0]) {
+			int h = atoi(val);
+			if (h > 0) g_min_h = h;
+		}
+	}
+	fclose(f);
 }
 
 static void toml_escape(char *dst, size_t n, const char *s) {
@@ -290,13 +353,15 @@ static void save_config(HWND hwnd) {
 	toml_escape(e_retries, sizeof(e_retries), retries);
 
 	snprintf(body, sizeof(body),
-		"# Settings for FallbackImager (winfbi)\n"
-		"# Portable: this file lives next to winfbi.exe.\n"
+		"# Settings for FallbackImager (winfi)\n"
+		"# Portable: this file lives next to winfi.exe.\n"
 		"# Updated when a task starts and when the app closes.\n"
 		"# filename: %%C = case (-C), %%E = evidence (-E), %%D or %%d = description (-D)\n"
+		"# min_window: smallest resizable size, e.g. 800x600\n"
 		"\n"
 		"[settings]\n"
 		"filename = \"%s\"\n"
+		"min_window = \"%dx%d\"\n"
 		"examiner_name = \"%s\"\n"
 		"description = \"%s\"\n"
 		"notes = \"%s\"\n"
@@ -309,7 +374,7 @@ static void save_config(HWND hwnd) {
 		"media = \"%s\"\n"
 		"flags = \"%s\"\n"
 		"verify = %s\n",
-		e_fmt, e_exam, e_desc, e_notes,
+		e_fmt, g_min_w, g_min_h, e_exam, e_desc, e_notes,
 		comp, e_jobs, spc, e_bps, e_seg, e_retries, media, flags,
 		verify ? "true" : "false");
 
@@ -360,6 +425,15 @@ static void load_config(HWND hwnd) {
 		if (!strcmp(key, "filename") && val[0]) {
 			snprintf(g_filename_fmt, sizeof(g_filename_fmt), "%.*s",
 				(int)sizeof(g_filename_fmt) - 1, val);
+		}
+		else if (!strcmp(key, "min_window") && val[0])
+			apply_min_window(val);
+		else if (!strcmp(key, "min_width") && val[0]) {
+			int w = atoi(val);
+			if (w > 0) g_min_w = w;
+		} else if (!strcmp(key, "min_height") && val[0]) {
+			int h = atoi(val);
+			if (h > 0) g_min_h = h;
 		}
 		else if (!strcmp(key, "examiner_name"))
 			SetDlgItemTextA(hwnd, ID_EXAMINER, val);
@@ -805,24 +879,50 @@ static void set_status(int st, const char *fmt, ...) {
 	InvalidateRect(g_status, NULL, TRUE);
 }
 
+static int is_progress_line(const char *s) {
+	return s && s[0] == '.' && s[1] == '.' && s[2] == '.';
+}
+
+static void strip_ansi(char *s) {
+	char *d = s;
+	if (!s) return;
+	while (*s) {
+		if (s[0] == '\033' && s[1] == '[') {
+			s += 2;
+			while (*s && *s != 'K' && *s != 'm') s++;
+			if (*s) s++;
+			continue;
+		}
+		if (*s == '\033') {
+			s++;
+			continue;
+		}
+		*d++ = *s++;
+	}
+	*d = '\0';
+}
+
 static void append_out(const char *line) {
 	char *all;
-	int n, last, start, isprog;
+	int n, start;
 	if (!line) return;
-	isprog = (line[0] == '.' && line[1] == '.' && line[2] == '.');
 	n = GetWindowTextLengthA(g_out);
 	all = malloc((size_t)n + strlen(line) + 8);
 	if (!all) return;
 	GetWindowTextA(g_out, all, n + 1);
-	if (isprog && n > 0) {
+	/* Drop the live ...acquired / ...verified line. Writing / Verifying stay. */
+	if (n > 0 && (is_progress_line(line) ||
+	    strncmp(line, "Writing ", 8) == 0 ||
+	    strncmp(line, "Verifying ", 10) == 0)) {
 		char *p = all + n;
 		while (p > all && (p[-1] == '\n' || p[-1] == '\r')) p--;
-		last = (int)(p - all);
-		start = last;
+		start = (int)(p - all);
 		while (start > 0 && all[start - 1] != '\n') start--;
-		if (strncmp(all + start, "...", 3) == 0) {
+		if (is_progress_line(all + start)) {
 			all[start] = '\0';
 			n = start;
+			while (n > 0 && (all[n - 1] == '\n' || all[n - 1] == '\r'))
+				all[--n] = '\0';
 		}
 	}
 	if (n && all[n - 1] != '\n')
@@ -832,14 +932,14 @@ static void append_out(const char *line) {
 	SendMessage(g_out, EM_SETSEL, 0, -1);
 	SendMessage(g_out, EM_SETSEL, GetWindowTextLengthA(g_out), GetWindowTextLengthA(g_out));
 	SendMessage(g_out, EM_SCROLLCARET, 0, 0);
+	UpdateWindow(g_out);
 	free(all);
 }
 
 static void post_log(HWND hwnd, const char *s) {
 	char *p = _strdup(s ? s : "");
 	if (!p) return;
-	if (!PostMessageA(hwnd, WM_APP_LOG, 0, (LPARAM)p))
-		free(p);
+	SendMessageA(hwnd, WM_APP_LOG, 0, (LPARAM)p);
 }
 
 static int run_tool(HWND hwnd, const char *exe, char *cmd) {
@@ -847,15 +947,15 @@ static int run_tool(HWND hwnd, const char *exe, char *cmd) {
 	HANDLE rd = NULL, wr = NULL;
 	STARTUPINFOA si;
 	PROCESS_INFORMATION pi;
-	char buf[1024], line[1024];
+	char buf[4096], line[PATH_MAX + 64];
 	DWORD n, code = 1;
 	size_t ln = 0;
 
 	memset(&sa, 0, sizeof(sa));
 	sa.nLength = sizeof(sa);
 	sa.bInheritHandle = TRUE;
-	if (!CreatePipe(&rd, &wr, &sa, 0)) {
-		post_log(hwnd, "winfbi: cannot create pipe");
+	if (!CreatePipe(&rd, &wr, &sa, 65536)) {
+		post_log(hwnd, "winfi: cannot create pipe");
 		return 1;
 	}
 	SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
@@ -868,7 +968,7 @@ static int run_tool(HWND hwnd, const char *exe, char *cmd) {
 	memset(&pi, 0, sizeof(pi));
 	if (!CreateProcessA(exe, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
 		char msg[PATH_MAX + 64];
-		snprintf(msg, sizeof(msg), "winfbi: cannot start %s", exe);
+		snprintf(msg, sizeof(msg), "winfi: cannot start %s", exe);
 		post_log(hwnd, msg);
 		CloseHandle(rd);
 		CloseHandle(wr);
@@ -881,7 +981,10 @@ static int run_tool(HWND hwnd, const char *exe, char *cmd) {
 		for (i = 0; i < n; i++) {
 			if (buf[i] == '\r' || buf[i] == '\n') {
 				line[ln] = '\0';
-				if (ln) post_log(hwnd, line);
+				if (ln) {
+					strip_ansi(line);
+					if (line[0]) post_log(hwnd, line);
+				}
 				ln = 0;
 			} else if (ln + 1 < sizeof(line)) {
 				line[ln++] = buf[i];
@@ -890,7 +993,8 @@ static int run_tool(HWND hwnd, const char *exe, char *cmd) {
 	}
 	if (ln) {
 		line[ln] = '\0';
-		post_log(hwnd, line);
+		strip_ansi(line);
+		if (line[0]) post_log(hwnd, line);
 	}
 	WaitForSingleObject(pi.hProcess, INFINITE);
 	GetExitCodeProcess(pi.hProcess, &code);
@@ -995,6 +1099,31 @@ typedef struct {
 	int two;
 } prompt_t;
 
+static WNDPROC g_prompt_edit_orig;
+
+static LRESULT CALLBACK prompt_edit_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+	if (msg == WM_GETDLGCODE) {
+		LRESULT r = CallWindowProcA(g_prompt_edit_orig, hwnd, msg, wp, lp);
+		if (wp == VK_RETURN)
+			r |= DLGC_WANTMESSAGE;
+		return r;
+	}
+	if (msg == WM_KEYDOWN && wp == VK_RETURN) {
+		HWND parent = GetParent(hwnd);
+		prompt_t *p = (prompt_t *)GetWindowLongPtrA(parent, GWLP_USERDATA);
+		if (p && p->two && GetDlgCtrlID(hwnd) == IDP_E1) {
+			HWND e2 = GetDlgItem(parent, IDP_E2);
+			if (e2) SetFocus(e2);
+			return 0;
+		}
+		SendMessage(parent, WM_COMMAND, MAKEWPARAM(IDP_OK, BN_CLICKED), 0);
+		return 0;
+	}
+	if (msg == WM_CHAR && (wp == '\r' || wp == '\n'))
+		return 0;
+	return CallWindowProcA(g_prompt_edit_orig, hwnd, msg, wp, lp);
+}
+
 static LRESULT CALLBACK prompt_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 	prompt_t *p = (prompt_t *)GetWindowLongPtrA(hwnd, GWLP_USERDATA);
 	switch (msg) {
@@ -1012,6 +1141,7 @@ static LRESULT CALLBACK prompt_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 			WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
 			12, y, 360, 22, hwnd, (HMENU)(INT_PTR)IDP_E1, cs->hInstance, NULL);
 		SendMessage(e1, WM_SETFONT, (WPARAM)font, TRUE);
+		g_prompt_edit_orig = (WNDPROC)SetWindowLongPtrA(e1, GWLP_WNDPROC, (LONG_PTR)prompt_edit_proc);
 		y += 30;
 		if (p->two) {
 			CreateWindowExA(0, "STATIC", p->lab2, WS_CHILD | WS_VISIBLE | SS_LEFT,
@@ -1021,6 +1151,7 @@ static LRESULT CALLBACK prompt_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 				WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
 				12, y, 360, 22, hwnd, (HMENU)(INT_PTR)IDP_E2, cs->hInstance, NULL);
 			SendMessage(e2, WM_SETFONT, (WPARAM)font, TRUE);
+			SetWindowLongPtrA(e2, GWLP_WNDPROC, (LONG_PTR)prompt_edit_proc);
 			y += 34;
 		} else {
 			y += 8;
@@ -1048,7 +1179,7 @@ static LRESULT CALLBACK prompt_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 				trim(p->buf2);
 			}
 			if (!p->buf1[0] || (p->two && !p->buf2[0])) {
-				MessageBoxA(hwnd, "Please fill in all fields.", "winfbi", MB_OK | MB_ICONWARNING);
+				MessageBoxA(hwnd, "Please fill in all fields.", "winfi", MB_OK | MB_ICONWARNING);
 				return 0;
 			}
 			p->ok = 1;
@@ -1095,7 +1226,7 @@ static int prompt_fields(HWND parent, const char *title,
 		wc.hInstance = GetModuleHandle(NULL);
 		wc.hCursor = LoadCursor(NULL, IDC_ARROW);
 		wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
-		wc.lpszClassName = "WinFBIPrompt";
+		wc.lpszClassName = "WinFIPrompt";
 		if (!RegisterClassExA(&wc))
 			return 0;
 		registered = 1;
@@ -1106,7 +1237,7 @@ static int prompt_fields(HWND parent, const char *title,
 	if (x < 0) x = 40;
 	if (y < 0) y = 40;
 	EnableWindow(parent, FALSE);
-	dlg = CreateWindowExA(WS_EX_DLGMODALFRAME | WS_EX_TOPMOST, "WinFBIPrompt", title,
+	dlg = CreateWindowExA(WS_EX_DLGMODALFRAME | WS_EX_TOPMOST, "WinFIPrompt", title,
 		WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, w, h,
 		parent, NULL, GetModuleHandle(NULL), &pr);
 	if (!dlg) {
@@ -1280,7 +1411,7 @@ static int start_job(HWND hwnd, int verify_only) {
 		set_status(ST_ERR, "ERROR - case number, description and examiner name are required");
 		MessageBoxA(hwnd,
 			"Case number, description and examiner name are required.",
-			"winfbi", MB_OK | MB_ICONWARNING);
+			"winfi", MB_OK | MB_ICONWARNING);
 		return 0;
 	}
 	if (!verify_only && !source[0]) {
@@ -1296,12 +1427,12 @@ static int start_job(HWND hwnd, int verify_only) {
 	build_cmds(hwnd, j);
 	j->verify_only = verify_only;
 	if (!verify_only && !file_exists(j->mkewf)) {
-		set_status(ST_ERR, "ERROR - mkewf.exe not found next to winfbi.exe");
+		set_status(ST_ERR, "ERROR - mkewf.exe not found next to winfi.exe");
 		free(j);
 		return 0;
 	}
 	if ((verify_only || j->verify_after) && !file_exists(j->chckewf)) {
-		set_status(ST_ERR, "ERROR - chckewf.exe not found next to winfbi.exe");
+		set_status(ST_ERR, "ERROR - chckewf.exe not found next to winfi.exe");
 		free(j);
 		return 0;
 	}
@@ -1386,7 +1517,7 @@ static void ui_metrics(HWND hwnd, int *row, int *lab, int *btn, int *gap, int *m
 }
 
 static void layout(HWND hwnd, int cx, int cy) {
-	int m, row, gap, lab, btn, left, leftw, right, rightw, y, outh, x;
+	int m, row, gap, lab, btn, left, leftw, right, rightw, y, split, x;
 	int fieldw, wide, pair, x2, acth, bw;
 	ui_metrics(hwnd, &row, &lab, &btn, &gap, &m);
 	left = m;
@@ -1401,13 +1532,12 @@ static void layout(HWND hwnd, int cx, int cy) {
 		right = left + leftw + m;
 		rightw = cx - right - m;
 	}
-	outh = cy / 5;
-	if (outh < row * 6) outh = row * 6;
+	split = cy / 2;
 	y = m;
 	place_hwnd(GetDlgItem(hwnd, -10), left, y, lab + 40, row - 4);
 	place(hwnd, ID_REFRESH, left + leftw - btn, y, btn, row - 2);
 	y += row - 2;
-	place(hwnd, ID_DISKLIST, left, y, leftw, cy - y - outh - row - m * 2);
+	place(hwnd, ID_DISKLIST, left, y, leftw, split - y - m);
 	y = m;
 	x = right;
 	wide = rightw - lab - gap;
@@ -1472,7 +1602,7 @@ static void layout(HWND hwnd, int cx, int cy) {
 	place(hwnd, ID_START, x, y, bw, acth);
 	place(hwnd, ID_VERIFYONLY, x + bw + gap, y, bw, acth);
 
-	y = cy - outh - row;
+	y = split;
 	place(hwnd, ID_STATUS, m, y, cx - 2 * m, row + 2);
 	y += row + 4;
 	place(hwnd, ID_OUTPUT, m, y, cx - 2 * m, cy - y - m);
@@ -1536,9 +1666,9 @@ static void create_ui(HWND hwnd) {
 		snprintf(b, sizeof(b), "%d", i);
 		combo_add(hwnd, ID_COMP, b);
 	}
-	SendDlgItemMessage(hwnd, ID_COMP, CB_SETCURSEL, 0, 0);
+	SendDlgItemMessage(hwnd, ID_COMP, CB_SETCURSEL, 6, 0);
 	mkctl(hwnd, "STATIC", "Jobs (-j)", SS_LEFT | SS_CENTERIMAGE, -28);
-	mkedit(hwnd, ID_JOBS, "/2");
+	mkedit(hwnd, ID_JOBS, "0");
 	mkctl(hwnd, "STATIC", "Sectors/chunk (-b)", SS_LEFT | SS_CENTERIMAGE, -29);
 	mkcombo(hwnd, ID_SPC);
 	{
@@ -1596,8 +1726,8 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		return 0;
 	case WM_GETMINMAXINFO: {
 		MINMAXINFO *mm = (MINMAXINFO *)lp;
-		mm->ptMinTrackSize.x = 1280;
-		mm->ptMinTrackSize.y = 720;
+		mm->ptMinTrackSize.x = g_min_w;
+		mm->ptMinTrackSize.y = g_min_h;
 		return 0;
 	}
 	case WM_COMMAND:
@@ -1705,7 +1835,7 @@ static void window_geom(int *x, int *y, int *w, int *h) {
 	HDC dc;
 	HFONT old;
 	int aw, ah, cw, ch, ww, hh;
-	const int minw = 1280, minh = 720;
+	const int minw = g_min_w, minh = g_min_h;
 
 	SystemParametersInfo(SPI_GETWORKAREA, 0, &wa, 0);
 	aw = wa.right - wa.left;
@@ -1749,14 +1879,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
 	wc.hInstance = inst;
 	wc.hCursor = LoadCursor(NULL, IDC_ARROW);
 	wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
-	wc.lpszClassName = "WinFBI";
+	wc.lpszClassName = "WinFI";
 	wc.hIcon = LoadIconA(inst, MAKEINTRESOURCEA(IDI_APPICON));
 	if (!wc.hIcon)
 		wc.hIcon = LoadIcon(NULL, IDI_APPLICATION);
 	wc.hIconSm = (HICON)LoadImageA(inst, MAKEINTRESOURCEA(IDI_APPICON),
 		IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
 	if (!RegisterClassExA(&wc)) {
-		MessageBoxA(NULL, "Cannot register window class", "winfbi", MB_OK | MB_ICONERROR);
+		MessageBoxA(NULL, "Cannot register window class", "winfi", MB_OK | MB_ICONERROR);
 		CoUninitialize();
 		return 1;
 	}
@@ -1769,8 +1899,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
 	snprintf(title, sizeof(title), "FallbackImager for Windows  %s", VERSION);
 	{
 		int wx, wy, ww, wh;
+		load_min_window();
 		window_geom(&wx, &wy, &ww, &wh);
-		hwnd = CreateWindowExA(0, "WinFBI", title,
+		hwnd = CreateWindowExA(0, "WinFI", title,
 			WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
 			wx, wy, ww, wh,
 			NULL, NULL, inst, NULL);
@@ -1778,7 +1909,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
 	if (!hwnd) {
 		char err[96];
 		snprintf(err, sizeof(err), "Cannot create window (error %lu)", (unsigned long)GetLastError());
-		MessageBoxA(NULL, err, "winfbi", MB_OK | MB_ICONERROR);
+		MessageBoxA(NULL, err, "winfi", MB_OK | MB_ICONERROR);
 		CoUninitialize();
 		return 1;
 	}

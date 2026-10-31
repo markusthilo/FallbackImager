@@ -2,7 +2,7 @@
 /* Written for Windows 10/11 64-bit + MinGW-w64 */
 /* Author: Markus Thilo */
 /* E-mail: markus.thilo@proton.me */
-/* License: GPL-3 */
+/* License: MIT */
 /*
  * Verify an EnCase 6 EWF/E01 image (ewfverify-style). Walks segments and
  * chunk tables, decompresses with libdeflate, checks Adler-32 on raw
@@ -394,7 +394,7 @@ static void help(void) {
 		"Compile: x86_64-w64-mingw32-gcc -O2 -pthread -static -o chckewf.exe chckewf_win.c -ldeflate\n"
 		"\n"
 		"Author: Markus Thilo\n"
-		"License: GPL-3\n"
+		"License: MIT\n"
 		"This CLI tool is part of the FallbackImager project:\n"
 		"https://codeberg.org/markusthilo/FallbackImager\n"
 		"\n", VERSION
@@ -569,6 +569,35 @@ static void free_slots(chk_t *c) {
 	c->nslots = 0;
 }
 
+static void stdout_write(const char *s) {
+	HANDLE h;
+	DWORD wr;
+	if (!s || !s[0]) return;
+	h = GetStdHandle(STD_OUTPUT_HANDLE);
+	if (h && h != INVALID_HANDLE_VALUE && WriteFile(h, s, (DWORD)strlen(s), &wr, NULL))
+		return;
+	fputs(s, stdout);
+	fflush(stdout);
+}
+
+static void overwrite_status(const chk_t *c, const char *msg) {
+	char buf[PATH_MAX + 32];
+	if (c->stdout_tty)
+		snprintf(buf, sizeof(buf), "\r%s\033[K", msg);
+	else
+		snprintf(buf, sizeof(buf), "%s\n", msg);
+	stdout_write(buf);
+}
+
+static void keep_status(const chk_t *c, const char *msg) {
+	char buf[PATH_MAX + 32];
+	if (c->stdout_tty)
+		snprintf(buf, sizeof(buf), "\r\033[K%s\n", msg);
+	else
+		snprintf(buf, sizeof(buf), "%s\n", msg);
+	stdout_write(buf);
+}
+
 static void print_progress(chk_t *c, int force) {
 	struct timespec now;
 	double elapsed, remain;
@@ -608,22 +637,12 @@ static void print_progress(chk_t *c, int force) {
 	}
 	{
 		char sp = SPIN_FRAMES[c->spin_frame & 3];
+		char line[160];
 		if (!force)
 			c->spin_frame++;
-		if (c->stdout_tty)
-			printf("\r...verified %d%% of %s, ETA: %s %c\033[K", pct, t, eta, sp);
-		else
-			printf("...verified %d%% of %s, ETA: %s %c\n", pct, t, eta, sp);
+		snprintf(line, sizeof(line), "...verified %d%% of %s, ETA: %s %c", pct, t, eta, sp);
+		overwrite_status(c, line);
 	}
-	fflush(stdout);
-}
-
-static void overwrite_status(const chk_t *c, const char *msg) {
-	if (c->stdout_tty)
-		printf("\r%s\033[K", msg);
-	else
-		printf("%s\n", msg);
-	fflush(stdout);
 }
 
 static void clear_progress(int tty) {
@@ -1205,10 +1224,9 @@ static int verify_image(const char *input, int write_report, int jobs) {
 	strip_ewf_ext(base);
 	c.jobs = jobs < 1 ? 1 : jobs;
 	c.stdout_tty = _isatty(_fileno(stdout));
-	if (c.stdout_tty) {
+	if (c.stdout_tty)
 		enable_vt();
-		setvbuf(stdout, NULL, _IONBF, 0);
-	}
+	setvbuf(stdout, NULL, _IONBF, 0);
 	c.file_pos = UINT64_MAX;
 	c.dec = libdeflate_alloc_decompressor();
 	if (!c.dec) { err("libdeflate_alloc_decompressor failed"); goto out; }
@@ -1222,7 +1240,7 @@ static int verify_image(const char *input, int write_report, int jobs) {
 	{
 		char line[PATH_MAX + 16];
 		snprintf(line, sizeof(line), "Verifying %s", path);
-		overwrite_status(&c, line);
+		keep_status(&c, line);
 	}
 	print_progress(&c, 0);
 	pos = FILE_HEADER_SIZE;
@@ -1254,7 +1272,7 @@ static int verify_image(const char *input, int write_report, int jobs) {
 			{
 				char line[PATH_MAX + 16];
 				snprintf(line, sizeof(line), "Verifying %s", path);
-				overwrite_status(&c, line);
+				keep_status(&c, line);
 			}
 			pos = FILE_HEADER_SIZE;
 			sectors_end = 0;
@@ -1324,9 +1342,15 @@ out:
 	return rc;
 }
 
+static void bind_stdio(void) {
+	setvbuf(stdout, NULL, _IONBF, 0);
+	setvbuf(stderr, NULL, _IONBF, 0);
+}
+
 int main(int argc, char **argv) {
 	int i, write_report = 0, jobs;
 	const char *image = NULL;
+	bind_stdio();
 	g_errbuf[0] = '\0';
 	jobs = default_jobs();
 	setup_cancel();

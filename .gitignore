@@ -2,10 +2,11 @@ __pycache__/
 *.py[cod]
 *$py.class
 debootstrap/
+build/
+winfi/
 bin/
 *.log
 *.img
 *.E??
 *.e??
 test*
-

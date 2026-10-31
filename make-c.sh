@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 
 for src in c/*.c; do
 	case "$src" in
-	*_win.c|*/winfbi.c) continue ;;
+	*_win.c|*/winfi.c) continue ;;
 	esac
 	name=$(basename "$src" .c)
 	flags=(-O2)

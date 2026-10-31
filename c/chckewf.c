@@ -2,7 +2,7 @@
 /* Written for Linux + gcc */
 /* Author: Markus Thilo */
 /* E-mail: markus.thilo@proton.me */
-/* License: GPL-3 */
+/* License: MIT */
 /*
  * Verify an EnCase 6 EWF/E01 image (ewfverify-style). Walks segments and
  * chunk tables, decompresses with libdeflate, checks Adler-32 on raw
@@ -352,7 +352,7 @@ static void help(void) {
 		"Compile: gcc -O2 -pthread -o chckewf chckewf.c -ldeflate\n"
 		"\n"
 		"Author: Markus Thilo\n"
-		"License: GPL-3\n"
+		"License: MIT\n"
 		"This CLI tool is part of the FallbackImager project:\n"
 		"https://codeberg.org/markusthilo/FallbackImager\n"
 		"\n", VERSION
@@ -527,6 +527,22 @@ static void free_slots(chk_t *c) {
 	c->nslots = 0;
 }
 
+static void overwrite_status(const chk_t *c, const char *msg) {
+	if (c->stdout_tty)
+		printf("\r%s\033[K", msg);
+	else
+		printf("%s\n", msg);
+	fflush(stdout);
+}
+
+static void keep_status(const chk_t *c, const char *msg) {
+	if (c->stdout_tty)
+		printf("\r\033[K%s\n", msg);
+	else
+		printf("%s\n", msg);
+	fflush(stdout);
+}
+
 static void print_progress(chk_t *c, int force) {
 	struct timespec now;
 	double elapsed, remain;
@@ -566,14 +582,12 @@ static void print_progress(chk_t *c, int force) {
 	}
 	{
 		char sp = SPIN_FRAMES[c->spin_frame & 3];
+		char line[160];
 		if (!force)
 			c->spin_frame++;
-		if (c->stdout_tty)
-			printf("\r...verified %d%% of %s, ETA: %s %c\033[K", pct, t, eta, sp);
-		else
-			printf("...verified %d%% of %s, ETA: %s %c\n", pct, t, eta, sp);
+		snprintf(line, sizeof(line), "...verified %d%% of %s, ETA: %s %c", pct, t, eta, sp);
+		overwrite_status(c, line);
 	}
-	fflush(stdout);
 }
 
 static void clear_progress(int tty) {
@@ -1168,8 +1182,11 @@ static int verify_image(const char *input, int write_report, int jobs) {
 	printf("chckewf %s\n\n", VERSION);
 	printf("Using %d thread%s\n\n", c.jobs, c.jobs == 1 ? "" : "s");
 	if (open_segment(&fp, base, seg, path, sizeof(path)) != 0) goto out;
-	printf("Verifying %s\n", path);
-	fflush(stdout);
+	{
+		char line[PATH_MAX + 16];
+		snprintf(line, sizeof(line), "Verifying %s", path);
+		keep_status(&c, line);
+	}
 	print_progress(&c, 0);
 	pos = FILE_HEADER_SIZE;
 
@@ -1197,7 +1214,11 @@ static int verify_image(const char *input, int write_report, int jobs) {
 			fp = NULL;
 			seg++;
 			if (open_segment(&fp, base, seg, path, sizeof(path)) != 0) goto out;
-			printf("\nVerifying %s\n", path);
+			{
+				char line[PATH_MAX + 16];
+				snprintf(line, sizeof(line), "Verifying %s", path);
+				keep_status(&c, line);
+			}
 			pos = FILE_HEADER_SIZE;
 			sectors_end = 0;
 			continue;

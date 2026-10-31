@@ -2,7 +2,7 @@
 /* Written for POSIX + gcc */
 /* Author: Markus Thilo */
 /* E-mail: markus.thilo@proton.me */
-/* License: GPL-3 */
+/* License: MIT */
 
 /* Version */
 const char *VERSION = "1.0.0_2026-10-31";
@@ -45,7 +45,7 @@ void help() {
 		"The author is not responsible for any loss of data.\n"
 		"\n"
 		"Author: Markus Thilo\n"
-		"License: GPL-3\n"
+		"License: MIT\n"
 		"This CLI tool is part of the FallbackImager project:\n"
 		"https://codeberg.org/markusthilo/FallbackImager\n"
 		"\n", VERSION

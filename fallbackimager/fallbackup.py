@@ -23,7 +23,7 @@ while __name__ == "__main__":
 		print("|  _/ ___ \\| |___| |___| |_) / ___ \\ |___| . \\| |_| |  __/")
 		print("|_|/_/   \\_\\_____|_____|____/_/   \\_\\____|_|\\_\\____/|_|")
 		print()
-		print(f"Forenic Backup Software, Version {__version__}, GPL-3.0")
+		print(f"Forenic Backup Software, Version {__version__}, MIT License")
 		print("This is part of the FallbackImager project: https://codeberg.org/markusthilo/FallbackImager")
 		print()
 		print("Hint: Ctr+C will interrupt and return here to start over.")

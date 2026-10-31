@@ -1,16 +1,18 @@
-# Settings for FallbackImager (winfbi)
-# Portable: this file lives next to winfbi.exe.
+# Settings for FallbackImager (winfi)
+# Portable: this file lives next to winfi.exe.
 # Updated when a task starts and when the app closes.
 # filename: %C = case (-C), %E = evidence (-E), %D or %d = description (-D)
 # Case number, evidence number, source and target paths are not stored.
+# min_window: smallest resizable size
 
 [settings]
 filename = "%E_%D"
+min_window = "800x600"
 examiner_name = ""
 description = ""
 notes = ""
-compression = 0
-jobs = "/2"
+compression = 6
+jobs = "0"
 sectors_per_chunk = "64"
 bytes_per_sector = ""
 segment_size = "/40"

@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 
 __author__ = "Markus Thilo"
-__license__ = "GPL-3"
+__license__ = "MIT"
 __email__ = "markus.thilo@proton.me"
 __description__ = "TUI and tools around ewfacquire"
 

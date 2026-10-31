@@ -9,7 +9,7 @@ MINGW_AR=${MINGW_AR:-x86_64-w64-mingw32-ar}
 MINGW_WINDRES=${MINGW_WINDRES:-x86_64-w64-mingw32-windres}
 MINGW_DEFLATE_INC=()
 MINGW_DEFLATE_LIB=(-ldeflate)
-OUT=winfbi
+OUT=winfi
 
 if ! echo 'int main(void){return 0;}' | "$MINGW_CC" -x c - -ldeflate -o /tmp/mkewf-deflate-probe.exe >/dev/null 2>&1; then
 	DEFLATE_DIR=build/libdeflate-mingw
@@ -45,17 +45,17 @@ echo "$MINGW_CC" -O2 -pthread -static "${MINGW_DEFLATE_INC[@]}" -o "$OUT/mkewf.e
 echo "$MINGW_CC" -O2 -pthread -static "${MINGW_DEFLATE_INC[@]}" -o "$OUT/chckewf.exe" c/chckewf_win.c "${MINGW_DEFLATE_LIB[@]}"
 "$MINGW_CC" -O2 -pthread -static "${MINGW_DEFLATE_INC[@]}" -o "$OUT/chckewf.exe" c/chckewf_win.c "${MINGW_DEFLATE_LIB[@]}"
 
-# c/winfbi.rc embeds c/winfbi.manifest (UAC requireAdministrator) and the app icon
-echo "$MINGW_WINDRES" -O coff --target=pe-x86-64 -o ../build/winfbi_res.o winfbi.rc
-( cd c && "$MINGW_WINDRES" -O coff --target=pe-x86-64 -o ../build/winfbi_res.o winfbi.rc )
-echo "$MINGW_CC" -O2 -mwindows -static -o "$OUT/winfbi.exe" c/winfbi.c build/winfbi_res.o -lcomctl32 -lcomdlg32 -lgdi32 -lshell32 -lole32
-"$MINGW_CC" -O2 -mwindows -static -o "$OUT/winfbi.exe" c/winfbi.c build/winfbi_res.o -lcomctl32 -lcomdlg32 -lgdi32 -lshell32 -lole32
+# c/winfi.rc embeds c/winfi.manifest (UAC requireAdministrator) and the app icon
+echo "$MINGW_WINDRES" -O coff --target=pe-x86-64 -o ../build/winfi_res.o winfi.rc
+( cd c && "$MINGW_WINDRES" -O coff --target=pe-x86-64 -o ../build/winfi_res.o winfi.rc )
+echo "$MINGW_CC" -O2 -mwindows -static -o "$OUT/winfi.exe" c/winfi.c build/winfi_res.o -lcomctl32 -lcomdlg32 -lgdi32 -lshell32 -lole32
+"$MINGW_CC" -O2 -mwindows -static -o "$OUT/winfi.exe" c/winfi.c build/winfi_res.o -lcomctl32 -lcomdlg32 -lgdi32 -lshell32 -lole32
 
 rm -f "$OUT/FallbackImager.ico" "$OUT/fallbackimager.ico"
 cp -f LICENSE "$OUT/LICENSE"
 # keep last-run settings if the portable folder already has a config
 if [ ! -f "$OUT/config.toml" ]; then
-	cp -f c/winfbi.config.toml "$OUT/config.toml"
+	cp -f c/winfi.config.toml "$OUT/config.toml"
 fi
 
 echo "ready: $OUT/"
