@@ -73,7 +73,7 @@ static void mono_now(struct timespec *ts) {
 #define RAM_SLOT_FRACTION	4	/* use at most 1/4 of MemAvailable for chunk buffers */
 #define MAX_ERRORS		65536
 #define STRLEN			4096
-#define IO_BUF_SIZE		(1u << 20)
+#define IO_BUF_SIZE		(2u << 20)
 #define READ_WINDOW		(4u << 20)
 #define PROGRESS_INTERVAL	1	/* seconds between progress flushes */
 #define SPIN_FRAMES		"-/|\\"
@@ -579,9 +579,20 @@ typedef struct {
 	int sectors_open;
 
 	unsigned char *win;
+	unsigned char *win_pf;
 	size_t win_cap;
 	uint64_t win_off;
 	size_t win_len;
+	uint64_t win_pf_off;
+	size_t win_pf_len;
+	int win_pf_ready;
+	int win_pf_fail;
+	uint64_t pf_req;
+	int pf_on;
+	int pf_stop;
+	pthread_t pf_th;
+	pthread_mutex_t pf_mx;
+	pthread_cond_t pf_cv;
 } mkewf_t;
 
 static void setup_cancel(void) {
@@ -704,7 +715,7 @@ static void help(void) {
 		"\n"
 		"v%s\n"
 		"\n"
-		"This tool acquires a file or block device and store it as EnCase 6 EWF/E01.\n"
+		"This tool acquires a file or block device and stores it as EnCase 6 EWF/E01.\n"
 		"MD5 and SHA-256 are computed. An info and a JSON file are written.\n"
 		"Writes <target>.json on successful completion only.\n"
 		"\n"
@@ -1590,14 +1601,104 @@ static void hash_bytes(mkewf_t *m, const void *data, size_t n) {
 	sha256_update(&m->sha256, data, n);
 }
 
+static void *prefetch_main(void *arg) {
+	mkewf_t *m = arg;
+	for (;;) {
+		uint64_t off;
+		size_t n;
+		int64_t r;
+		pthread_mutex_lock(&m->pf_mx);
+		while (!m->pf_stop && !g_stop && m->pf_req == UINT64_MAX)
+			pthread_cond_wait(&m->pf_cv, &m->pf_mx);
+		if (m->pf_stop || g_stop) {
+			pthread_mutex_unlock(&m->pf_mx);
+			return NULL;
+		}
+		off = m->pf_req;
+		m->pf_req = UINT64_MAX;
+		m->win_pf_ready = 0;
+		pthread_mutex_unlock(&m->pf_mx);
+		n = m->win_cap;
+		if (off + n > m->acquire_size) n = (size_t)(m->acquire_size - off);
+		r = pread_retry(m, m->win_pf, n, off);
+		pthread_mutex_lock(&m->pf_mx);
+		m->win_pf_off = off;
+		m->win_pf_len = n;
+		m->win_pf_fail = (r != (int64_t)n);
+		m->win_pf_ready = 1;
+		pthread_cond_signal(&m->pf_cv);
+		pthread_mutex_unlock(&m->pf_mx);
+	}
+}
+
+static void prefetch_request(mkewf_t *m, uint64_t off) {
+	if (!m->pf_on || off >= m->acquire_size) return;
+	pthread_mutex_lock(&m->pf_mx);
+	m->pf_req = off;
+	pthread_cond_signal(&m->pf_cv);
+	pthread_mutex_unlock(&m->pf_mx);
+}
+
+static int prefetch_take(mkewf_t *m, uint64_t off) {
+	unsigned char *tmp;
+	if (!m->pf_on) return 0;
+	pthread_mutex_lock(&m->pf_mx);
+	while (!m->pf_stop && !g_stop && !m->fail &&
+	    !(m->win_pf_ready && m->win_pf_off == off))
+		pthread_cond_wait(&m->pf_cv, &m->pf_mx);
+	if (!(m->win_pf_ready && m->win_pf_off == off) || m->win_pf_fail) {
+		pthread_mutex_unlock(&m->pf_mx);
+		return 0;
+	}
+	tmp = m->win;
+	m->win = m->win_pf;
+	m->win_pf = tmp;
+	m->win_off = off;
+	m->win_len = m->win_pf_len;
+	m->win_pf_ready = 0;
+	pthread_mutex_unlock(&m->pf_mx);
+	return 1;
+}
+
+static int start_prefetch(mkewf_t *m) {
+	m->win_pf = xmemalign(m->win_cap);
+	m->pf_req = 0;
+	m->pf_stop = 0;
+	m->win_pf_ready = 0;
+	pthread_mutex_init(&m->pf_mx, NULL);
+	pthread_cond_init(&m->pf_cv, NULL);
+	if (pthread_create(&m->pf_th, NULL, prefetch_main, m) != 0)
+		die("pthread_create prefetch");
+	m->pf_on = 1;
+	return 1;
+}
+
+static void stop_prefetch(mkewf_t *m) {
+	if (!m->pf_on) return;
+	pthread_mutex_lock(&m->pf_mx);
+	m->pf_stop = 1;
+	pthread_cond_broadcast(&m->pf_cv);
+	pthread_mutex_unlock(&m->pf_mx);
+	pthread_join(m->pf_th, NULL);
+	pthread_mutex_destroy(&m->pf_mx);
+	pthread_cond_destroy(&m->pf_cv);
+	xafree(m->win_pf);
+	m->win_pf = NULL;
+	m->pf_on = 0;
+}
+
 static int read_chunk(mkewf_t *m, unsigned char *dst, size_t want, uint64_t off) {
 	if (want == 0) return 0;
 	if (off < m->win_off || off + want > m->win_off + m->win_len) {
 		size_t n = m->win_cap;
 		if (off + n > m->acquire_size) n = (size_t)(m->acquire_size - off);
-		if (pread_retry(m, m->win, n, off) != (int64_t)n) return -1;
-		m->win_off = off;
-		m->win_len = n;
+		if (!prefetch_take(m, off)) {
+			if (pread_retry(m, m->win, n, off) != (int64_t)n) return -1;
+			m->win_off = off;
+			m->win_len = n;
+		}
+		if (off + n < m->acquire_size)
+			prefetch_request(m, off + n);
 	}
 	memcpy(dst, m->win + (size_t)(off - m->win_off), want);
 	return 0;
@@ -2005,6 +2106,7 @@ static void acquire(mkewf_t *m) {
 			c = libdeflate_alloc_compressor(m->o.compression);
 			if (!c) die("libdeflate_alloc_compressor failed");
 		}
+		start_prefetch(m);
 		if (pthread_create(&reader, NULL, reader_main, m) != 0) die("pthread_create reader");
 		for (i = 0; i < nw; i++)
 			if (pthread_create(&workers[i], NULL, worker_main, m) != 0) die("pthread_create worker");
@@ -2033,6 +2135,7 @@ static void acquire(mkewf_t *m) {
 			pthread_mutex_unlock(&m->mx);
 		}
 		pthread_join(reader, NULL);
+		stop_prefetch(m);
 		pthread_mutex_lock(&m->mx);
 		pthread_cond_broadcast(&m->cv_raw);
 		pthread_mutex_unlock(&m->mx);
@@ -2093,8 +2196,6 @@ int main(int argc, char **argv) {
 		die("target path too long");
 	if (snprintf(jsonpath, sizeof(jsonpath), "%s.json", m.o.target) >= (int)sizeof(jsonpath))
 		die("target path too long");
-	m.logf = fopen(logpath, "w");
-	if (!m.logf) die("cannot write log %s: %s", logpath, strerror(errno));
 	if (!is_device_path(m.o.source)) {
 		DWORD attr = GetFileAttributesA(m.o.source);
 		if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY))
@@ -2175,12 +2276,16 @@ int main(int argc, char **argv) {
 		printf("SHA256 hash: %s\n", hs);
 		if (m.nerrors)
 			printf("Read errors: %" PRIu32 " (zero-filled)\n", m.nerrors);
+		m.logf = fopen(logpath, "w");
+		if (!m.logf) die("cannot write log %s: %s", logpath, strerror(errno));
 		m.jsonf = fopen(jsonpath, "w");
 		if (!m.jsonf) die("cannot write JSON %s: %s", jsonpath, strerror(errno));
+		write_log(&m, done, elapsed);
+		fclose(m.logf);
+		m.logf = NULL;
+		fclose(m.jsonf);
+		m.jsonf = NULL;
 	}
-	write_log(&m, done, elapsed);
-	fclose(m.logf);
-	if (m.jsonf) fclose(m.jsonf);
 	if (m.src_h && m.src_h != INVALID_HANDLE_VALUE)
 		CloseHandle(m.src_h);
 	if (g_cancel_ev)

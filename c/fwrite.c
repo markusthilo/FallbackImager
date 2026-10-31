@@ -11,7 +11,7 @@ const char *VERSION = "1.0.0_2026-10-31";
 #include <string.h>
 
 /* Print help text */
-void help() {
+static void help(void) {
 	printf(
 		"   ____              _ __     \n"
 		"  / __/      _______(_) /____ \n"

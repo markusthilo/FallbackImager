@@ -9,7 +9,9 @@
  * chunks, recomputes MD5 and SHA-256. MD5 is compared to the stored
  * hash/digest sections. SHA-256 is printed only (not stored in EnCase 6).
  * -j is the total thread count (reader + decompressors + hasher). Default
- * is half the CPU threads.
+ * is max(3, nproc/2); -j 0 selects that. Same I/O path as mkewf: 4 MiB
+ * aligned read window, prefetch thread, posix_fadvise WILLNEED + readahead.
+ * MD5/SHA-256 stay on the hasher (not the reader).
  *
  * Compile:
  *   gcc -O2 -pthread -o chckewf chckewf.c -ldeflate
@@ -25,6 +27,7 @@ const char *VERSION = "1.0.0_2026-10-31";
 #include <inttypes.h>
 #include <libdeflate.h>
 #include <limits.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -56,13 +59,43 @@ const char *VERSION = "1.0.0_2026-10-31";
 #define EWF_TABLE_OFFSET_MASK	0x7fffffffu
 #define PROGRESS_INTERVAL	1	/* seconds between progress flushes */
 #define SPIN_FRAMES		"-/|\\"
+#define READ_WINDOW		(4u << 20)
 
 static volatile sig_atomic_t g_stop = 0;
+static volatile sig_atomic_t g_watch_stop = 0;
+static int g_cancel_r = -1, g_cancel_w = -1;
 static char g_errbuf[STRLEN];
 
+static void cancel_kick(void) {
+	char c = 1;
+	if (g_cancel_w >= 0)
+		(void)write(g_cancel_w, &c, 1);
+}
+
 static void on_signal(int sig) {
-	(void)sig;
 	g_stop = 1;
+	cancel_kick();
+	signal(sig, SIG_DFL);
+}
+
+static void setup_cancel(void) {
+	int p[2];
+	struct sigaction sa;
+	if (pipe(p) == 0) {
+		g_cancel_r = p[0];
+		g_cancel_w = p[1];
+		fcntl(g_cancel_r, F_SETFD, FD_CLOEXEC);
+		fcntl(g_cancel_w, F_SETFD, FD_CLOEXEC);
+		fcntl(g_cancel_r, F_SETFL, O_NONBLOCK);
+		fcntl(g_cancel_w, F_SETFL, O_NONBLOCK);
+	}
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = on_signal;
+	sigemptyset(&sa.sa_mask);
+	sigaddset(&sa.sa_mask, SIGINT);
+	sigaddset(&sa.sa_mask, SIGTERM);
+	sigaction(SIGINT, &sa, NULL);
+	sigaction(SIGTERM, &sa, NULL);
 }
 
 static void err(const char *fmt, ...) {
@@ -84,6 +117,14 @@ static void *xmalloc(size_t n) {
 	return p;
 }
 
+static void *xmemalign(size_t n) {
+	void *p = NULL;
+	size_t sz = n ? n : 1;
+	sz = (sz + 63u) & ~(size_t)63u;
+	if (posix_memalign(&p, 64, sz) != 0) { err("out of memory"); exit(1); }
+	return p;
+}
+
 static int cpu_count(void) {
 	long n = sysconf(_SC_NPROCESSORS_ONLN);
 	return n < 1 ? 1 : (int)n;
@@ -91,7 +132,9 @@ static int cpu_count(void) {
 
 static int default_jobs(void) {
 	int n = cpu_count() / 2;
-	return n < 1 ? 1 : n;
+	if (n < 3) n = 3;
+	if (n > MAX_JOBS) n = MAX_JOBS;
+	return n;
 }
 
 static int parse_jobs(const char *s) {
@@ -341,8 +384,8 @@ static void help(void) {
 		"OPTIONS:\n"
 		"    -h, --help               show this help\n"
 		"    -j jobs                  total thread count (reader + decompressors +\n"
-		"                             hasher). default is half of the CPU threads.\n"
-		"                             0 selects the default. /n uses CPU threads\n"
+		"                             hasher). default is half the CPU threads, but\n"
+		"                             at least 3 (same as -j 0). /n uses CPU threads\n"
 		"                             divided by n\n"
 		"    -w                       write <image>.chck.txt and <image>.chck.json\n"
 		"    -V                       print version\n"
@@ -451,11 +494,28 @@ typedef struct {
 	size_t raw_cap;
 	size_t z_cap;
 	FILE *fp;
+	int src_fd;
 	uint64_t file_pos;
 	const unsigned char *table_ent;
 	uint32_t table_n;
 	uint64_t table_first;
 	uint64_t table_sectors_end;
+	unsigned char *win;
+	unsigned char *win_pf;
+	size_t win_cap;
+	uint64_t win_off;
+	size_t win_len;
+	uint64_t win_pf_off;
+	size_t win_pf_len;
+	int win_pf_ready;
+	int win_pf_fail;
+	uint64_t pf_req;
+	int pf_on;
+	int pf_stop;
+	pthread_t pf_th;
+	pthread_mutex_t pf_mx;
+	pthread_cond_t pf_cv;
+	int pipe_live;
 	pthread_mutex_t mx;
 	pthread_cond_t cv_empty;
 	pthread_cond_t cv_read;
@@ -509,8 +569,8 @@ static int alloc_slots(chk_t *c) {
 	c->z_cap = zcap;
 	c->nslots = choose_nslots(c->jobs);
 	for (i = 0; i < c->nslots; i++) {
-		c->slots[i].zbuf = xmalloc(zcap);
-		c->slots[i].raw = xmalloc(chunk);
+		c->slots[i].zbuf = xmemalign(zcap);
+		c->slots[i].raw = xmemalign(chunk);
 		c->slots[i].state = SLOT_EMPTY;
 	}
 	return 0;
@@ -661,13 +721,254 @@ static int slot_span(chk_t *c, uint32_t i, slot_t *s) {
 	return 0;
 }
 
-static int read_into(FILE *fp, uint64_t *pos, uint64_t off, void *buf, size_t n) {
-	if (*pos != off) {
-		if (fseeko(fp, (off_t)off, SEEK_SET) != 0) return -1;
-		*pos = off;
+static ssize_t pread_win(chk_t *c, unsigned char *buf, size_t n, uint64_t off) {
+	size_t done = 0;
+	if (c->src_fd < 0) return -1;
+	while (done < n) {
+		ssize_t r = pread(c->src_fd, buf + done, n - done, (off_t)(off + done));
+		if (r < 0) {
+			if (errno == EINTR) {
+				if (g_stop) return -1;
+				continue;
+			}
+			return -1;
+		}
+		if (r == 0) break;
+		done += (size_t)r;
 	}
-	if (read_full(fp, buf, n) != 0) return -1;
-	*pos += n;
+	return (ssize_t)done;
+}
+
+static size_t window_want(const chk_t *c, uint64_t off) {
+	uint64_t end = c->table_sectors_end;
+	size_t n = c->win_cap;
+	if (!n || off >= end) return 0;
+	if (off + n > end) n = (size_t)(end - off);
+	return n;
+}
+
+static void advise_readahead(chk_t *c, uint64_t off) {
+	size_t n = window_want(c, off);
+	if (!n || c->src_fd < 0) return;
+	posix_fadvise(c->src_fd, (off_t)off, (off_t)n, POSIX_FADV_WILLNEED);
+	readahead(c->src_fd, (off_t)off, n);
+}
+
+static void *prefetch_main(void *arg) {
+	chk_t *c = arg;
+	for (;;) {
+		uint64_t off;
+		size_t n;
+		ssize_t r;
+		pthread_mutex_lock(&c->pf_mx);
+		while (!c->pf_stop && !g_stop && c->pf_req == UINT64_MAX)
+			pthread_cond_wait(&c->pf_cv, &c->pf_mx);
+		if (c->pf_stop || g_stop) {
+			pthread_mutex_unlock(&c->pf_mx);
+			return NULL;
+		}
+		off = c->pf_req;
+		c->pf_req = UINT64_MAX;
+		c->win_pf_ready = 0;
+		pthread_mutex_unlock(&c->pf_mx);
+		n = window_want(c, off);
+		r = n ? pread_win(c, c->win_pf, n, off) : -1;
+		pthread_mutex_lock(&c->pf_mx);
+		c->win_pf_off = off;
+		c->win_pf_len = n;
+		c->win_pf_fail = (r != (ssize_t)n);
+		c->win_pf_ready = 1;
+		pthread_cond_signal(&c->pf_cv);
+		pthread_mutex_unlock(&c->pf_mx);
+	}
+}
+
+static void prefetch_request(chk_t *c, uint64_t off) {
+	if (!c->pf_on || off >= c->table_sectors_end) return;
+	advise_readahead(c, off);
+	pthread_mutex_lock(&c->pf_mx);
+	c->pf_req = off;
+	pthread_cond_signal(&c->pf_cv);
+	pthread_mutex_unlock(&c->pf_mx);
+}
+
+static void wake_prefetch(chk_t *c) {
+	if (!c || !c->pf_on) return;
+	pthread_mutex_lock(&c->pf_mx);
+	pthread_cond_broadcast(&c->pf_cv);
+	pthread_mutex_unlock(&c->pf_mx);
+}
+
+static void wake_pipeline(chk_t *c) {
+	if (!c || !c->pipe_live) return;
+	pthread_mutex_lock(&c->mx);
+	if (c->pipe_live) {
+		pthread_cond_broadcast(&c->cv_empty);
+		pthread_cond_broadcast(&c->cv_read);
+		pthread_cond_broadcast(&c->cv_done);
+	}
+	pthread_mutex_unlock(&c->mx);
+}
+
+static chk_t *g_live;
+static pthread_mutex_t g_wake_mx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_t g_watch_th;
+static int g_watch_on;
+
+static void attach_live(chk_t *c) {
+	pthread_mutex_lock(&g_wake_mx);
+	g_live = c;
+	pthread_mutex_unlock(&g_wake_mx);
+}
+
+static void detach_live(chk_t *c) {
+	pthread_mutex_lock(&g_wake_mx);
+	if (g_live == c)
+		g_live = NULL;
+	pthread_mutex_unlock(&g_wake_mx);
+}
+
+static void wake_live(void) {
+	pthread_mutex_lock(&g_wake_mx);
+	if (g_live) {
+		wake_prefetch(g_live);
+		wake_pipeline(g_live);
+	}
+	pthread_mutex_unlock(&g_wake_mx);
+}
+
+static void *watch_main(void *arg) {
+	(void)arg;
+	while (!g_watch_stop) {
+		if (g_cancel_r >= 0) {
+			struct pollfd pfd;
+			int pr;
+			pfd.fd = g_cancel_r;
+			pfd.events = POLLIN;
+			pr = poll(&pfd, 1, 200);
+			if (pr > 0 && (pfd.revents & POLLIN)) {
+				char buf[32];
+				while (read(g_cancel_r, buf, sizeof buf) > 0) {}
+			}
+		} else
+			usleep(200000);
+		if (g_stop)
+			wake_live();
+	}
+	return NULL;
+}
+
+static void start_watch(void) {
+	g_watch_stop = 0;
+	if (pthread_create(&g_watch_th, NULL, watch_main, NULL) == 0)
+		g_watch_on = 1;
+}
+
+static void stop_watch(void) {
+	if (!g_watch_on) return;
+	g_watch_stop = 1;
+	cancel_kick();
+	pthread_join(g_watch_th, NULL);
+	g_watch_on = 0;
+}
+
+static int prefetch_take(chk_t *c, uint64_t off) {
+	unsigned char *tmp;
+	if (!c->pf_on) return 0;
+	pthread_mutex_lock(&c->pf_mx);
+	if (!(c->win_pf_ready && c->win_pf_off == off) && c->pf_req != off) {
+		pthread_mutex_unlock(&c->pf_mx);
+		return 0;
+	}
+	while (!c->pf_stop && !g_stop && !c->fail &&
+	    !(c->win_pf_ready && c->win_pf_off == off))
+		pthread_cond_wait(&c->pf_cv, &c->pf_mx);
+	if (!(c->win_pf_ready && c->win_pf_off == off) || c->win_pf_fail) {
+		pthread_mutex_unlock(&c->pf_mx);
+		return 0;
+	}
+	tmp = c->win;
+	c->win = c->win_pf;
+	c->win_pf = tmp;
+	c->win_off = off;
+	c->win_len = c->win_pf_len;
+	c->win_pf_ready = 0;
+	pthread_mutex_unlock(&c->pf_mx);
+	return 1;
+}
+
+static int start_prefetch(chk_t *c) {
+	c->win_pf = xmemalign(c->win_cap);
+	c->pf_req = UINT64_MAX;
+	c->pf_stop = 0;
+	c->win_pf_ready = 0;
+	c->win_pf_fail = 0;
+	pthread_mutex_init(&c->pf_mx, NULL);
+	pthread_cond_init(&c->pf_cv, NULL);
+	if (pthread_create(&c->pf_th, NULL, prefetch_main, c) != 0) {
+		free(c->win_pf);
+		c->win_pf = NULL;
+		pthread_mutex_destroy(&c->pf_mx);
+		pthread_cond_destroy(&c->pf_cv);
+		return 0;
+	}
+	c->pf_on = 1;
+	return 1;
+}
+
+static void stop_prefetch(chk_t *c) {
+	if (!c->pf_on) return;
+	pthread_mutex_lock(&c->pf_mx);
+	c->pf_stop = 1;
+	pthread_cond_broadcast(&c->pf_cv);
+	pthread_mutex_unlock(&c->pf_mx);
+	pthread_join(c->pf_th, NULL);
+	pthread_mutex_destroy(&c->pf_mx);
+	pthread_cond_destroy(&c->pf_cv);
+	free(c->win_pf);
+	c->win_pf = NULL;
+	c->pf_on = 0;
+}
+
+static int init_window(chk_t *c) {
+	c->win_cap = READ_WINDOW;
+	if (c->z_cap && c->win_cap < c->z_cap)
+		c->win_cap = c->z_cap;
+	c->win = xmemalign(c->win_cap);
+	c->win_off = UINT64_MAX;
+	c->win_len = 0;
+	c->win_pf = NULL;
+	c->pf_on = 0;
+	c->src_fd = c->fp ? fileno(c->fp) : -1;
+	return 0;
+}
+
+static void free_window(chk_t *c) {
+	stop_prefetch(c);
+	free(c->win);
+	c->win = NULL;
+	c->win_cap = 0;
+	c->win_off = UINT64_MAX;
+	c->win_len = 0;
+}
+
+static int read_chunk_data(chk_t *c, unsigned char *dst, uint64_t off, size_t n) {
+	if (n == 0) return 0;
+	if (off < c->win_off || off + n > c->win_off + c->win_len) {
+		size_t want = window_want(c, off);
+		if (!want || want < n) return -1;
+		if (!prefetch_take(c, off)) {
+			if (pread_win(c, c->win, want, off) != (ssize_t)want)
+				return -1;
+			c->win_off = off;
+			c->win_len = want;
+		}
+		if (c->win_off + c->win_len < c->table_sectors_end)
+			prefetch_request(c, c->win_off + c->win_len);
+		else
+			advise_readahead(c, c->win_off + c->win_len);
+	}
+	memcpy(dst, c->win + (size_t)(off - c->win_off), n);
 	return 0;
 }
 
@@ -717,7 +1018,7 @@ static void *reader_main(void *arg) {
 			pthread_mutex_unlock(&c->mx);
 			break;
 		}
-		if (read_into(c->fp, &c->file_pos, s->off, s->zbuf, s->z_len) != 0) {
+		if (read_chunk_data(c, s->zbuf, s->off, s->z_len) != 0) {
 			if (!g_stop)
 				set_fail(c, "cannot read chunk at offset %" PRIu64, s->off);
 			pthread_mutex_lock(&c->mx);
@@ -793,7 +1094,7 @@ static int process_table_serial(chk_t *c) {
 			err("invalid chunk size at table index %" PRIu32, i);
 			return -1;
 		}
-		if (read_into(c->fp, &c->file_pos, s->off, s->zbuf, s->z_len) != 0) {
+		if (read_chunk_data(c, s->zbuf, s->off, s->z_len) != 0) {
 			err("cannot read chunk at offset %" PRIu64, s->off);
 			return -1;
 		}
@@ -825,8 +1126,10 @@ static int process_table_threaded(chk_t *c) {
 	pthread_cond_init(&c->cv_empty, NULL);
 	pthread_cond_init(&c->cv_read, NULL);
 	pthread_cond_init(&c->cv_done, NULL);
+	c->pipe_live = 1;
 	if (pthread_create(&reader, NULL, reader_main, c) != 0) {
 		err("pthread_create reader");
+		c->pipe_live = 0;
 		pthread_mutex_destroy(&c->mx);
 		pthread_cond_destroy(&c->cv_empty);
 		pthread_cond_destroy(&c->cv_read);
@@ -873,8 +1176,13 @@ static int process_table_threaded(chk_t *c) {
 	pthread_cond_broadcast(&c->cv_read);
 	pthread_cond_broadcast(&c->cv_done);
 	pthread_mutex_unlock(&c->mx);
+	wake_prefetch(c);
 	pthread_join(reader, NULL);
 	for (i = 0; i < started; i++) pthread_join(workers[i], NULL);
+	detach_live(c);
+	pthread_mutex_lock(&c->mx);
+	c->pipe_live = 0;
+	pthread_mutex_unlock(&c->mx);
 	pthread_mutex_destroy(&c->mx);
 	pthread_cond_destroy(&c->cv_empty);
 	pthread_cond_destroy(&c->cv_read);
@@ -944,12 +1252,23 @@ static int process_table(chk_t *c, FILE *fp, const section_t *s, uint64_t sector
 	c->table_sectors_end = sectors_end;
 	c->fp = fp;
 	c->file_pos = UINT64_MAX;
+	init_window(c);
+	attach_live(c);
+	start_prefetch(c);
+	{
+		slot_t span;
+		if (slot_span(c, 0, &span) == 0)
+			prefetch_request(c, span.off);
+	}
 	if (c->jobs <= 1)
 		rc = process_table_serial(c);
 	else
 		rc = process_table_threaded(c);
+	detach_live(c);
+	free_window(c);
 	c->table_ent = NULL;
 	c->fp = NULL;
+	c->src_fd = -1;
 	free(ent);
 	return rc;
 }
@@ -1173,6 +1492,8 @@ static int verify_image(const char *input, int write_report, int jobs) {
 	if (c.stdout_tty)
 		setvbuf(stdout, NULL, _IONBF, 0);
 	c.file_pos = UINT64_MAX;
+	c.src_fd = -1;
+	start_watch();
 	c.dec = libdeflate_alloc_decompressor();
 	if (!c.dec) { err("libdeflate_alloc_decompressor failed"); goto out; }
 	md5_init(&c.md5);
@@ -1279,6 +1600,8 @@ static int verify_image(const char *input, int write_report, int jobs) {
 out:
 	if (rc)
 		clear_progress(c.stdout_tty);
+	detach_live(&c);
+	stop_watch();
 	if (fp) fclose(fp);
 	if (c.dec) libdeflate_free_decompressor(c.dec);
 	free_slots(&c);
@@ -1292,8 +1615,7 @@ int main(int argc, char **argv) {
 	const char *image = NULL;
 	g_errbuf[0] = '\0';
 	jobs = default_jobs();
-	signal(SIGINT, on_signal);
-	signal(SIGTERM, on_signal);
+	setup_cancel();
 	for (i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) { help(); return 0; }
 		if (strcmp(argv[i], "-V") == 0) { printf("chckewf %s\n", VERSION); return 0; }
@@ -1309,5 +1631,10 @@ int main(int argc, char **argv) {
 		image = argv[i];
 	}
 	if (!image) { help(); return 1; }
-	return verify_image(image, write_report, jobs);
+	{
+		int rc = verify_image(image, write_report, jobs);
+		if (g_cancel_r >= 0) close(g_cancel_r);
+		if (g_cancel_w >= 0) close(g_cancel_w);
+		return rc;
+	}
 }

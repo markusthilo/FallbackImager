@@ -24,7 +24,7 @@ const int SLEEP = 10000;	/* microseconds to wait for /dev/NAME */
 const int RETRIES = 50;		/* retries when the node is not there yet */
 
 /* Print help text */
-void help() {
+static void help(void) {
 	printf(
 		" _    _         _      _                    \n"
 		"| |__| |___  __| |____| |_____ ______ _ ___ \n"
@@ -64,7 +64,7 @@ static int valid_devname(const char *dev) {
 }
 
 /* Set block device to read only */
-int setro(const char dev[STRLEN]) {
+static int setro(const char dev[STRLEN]) {
 	char path[STRLEN + 8];
 	int i, fd, ro = 1;
 
@@ -84,7 +84,7 @@ int setro(const char dev[STRLEN]) {
 }
 
 /* Exact name, or a mounted partition of this disk (sda vs sda1, nvme0n1 vs nvme0n1p2) */
-int is_mounted(const char *name, const char mounted[LISTLEN][STRLEN], const int n) {
+static int is_mounted(const char *name, const char mounted[LISTLEN][STRLEN], const int n) {
 	size_t nlen = strlen(name);
 	int i;
 

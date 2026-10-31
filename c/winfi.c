@@ -61,8 +61,15 @@ const char *VERSION = "0.1.0_2026-10-31";
 #define ID_VERIFY	130
 #define ID_START	131
 #define ID_VERIFYONLY	132
+#define ID_HELP		133
+#define ID_QUIT		134
 #define ID_STATUS	140
-#define ID_OUTPUT	141
+#define ID_INFO_OUT	200
+#define ID_INFO_STOP	201
+#define ID_INFO_CLOSE	202
+#define ID_INFO_STATUS	203
+#define ID_HELP_TEXT	210
+#define ID_HELP_QUIT	211
 
 #define WM_APP_LOG	(WM_APP + 1)
 #define WM_APP_DONE	(WM_APP + 2)
@@ -101,6 +108,7 @@ typedef struct {
 	HWND hwnd;
 	int verify_after;
 	int verify_only;
+	int write_report;
 	char mkewf[PATH_MAX + 16];
 	char chckewf[PATH_MAX + 16];
 	char cmd_mk[PATH_MAX * 2];
@@ -108,19 +116,30 @@ typedef struct {
 } job_t;
 
 static HWND g_hwnd;
-static HWND g_disk, g_out, g_status;
+static HWND g_disk, g_out;
+static HWND g_info, g_info_status, g_info_stop, g_info_close;
+static HWND g_help, g_help_text, g_help_quit;
 static HBRUSH g_brRed, g_brRed2, g_brGreen, g_brBack, g_brRun;
 static HFONT g_font, g_fontBold;
 static int g_state = ST_IDLE;
 static int g_blink;
 static int g_busy;
-static char g_statustext[512] = "Ready";
+static volatile LONG g_abort;
+static int g_user_abort;
+static int g_info_running;
+static HANDLE g_child_proc;
+static CRITICAL_SECTION g_proclock;
+static char g_statustext[512] = "";
+static int g_verify_after;
+static int g_info_verify;
+static char g_target_base[PATH_MAX];
+static FILETIME g_job_started;
 static disk_t g_disks[MAX_DISKS];
 static int g_ndisks;
 static HANDLE g_worker;
 static char g_filename_fmt[256] = "%E_%D";
-static int g_min_w = 800;
-static int g_min_h = 600;
+static int g_min_w = 640;
+static int g_min_h = 640;
 
 static void human_bytes(char *dst, size_t dstsz, uint64_t n) {
 	static const char *u[] = { "B", "KiB", "MiB", "GiB", "TiB", "PiB" };
@@ -142,6 +161,33 @@ static void trim(char *s) {
 	e = s + strlen(s);
 	while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n'))
 		*--e = '\0';
+}
+
+static int jobs_is_auto(const char *s) {
+	if (!s || !s[0]) return 1;
+	if (_stricmp(s, "auto") == 0) return 1;
+	return strcmp(s, "0") == 0;
+}
+
+static void set_jobs_field(HWND hwnd, const char *s) {
+	char buf[32];
+	snprintf(buf, sizeof(buf), "%s", s ? s : "");
+	trim(buf);
+	SetDlgItemTextA(hwnd, ID_JOBS, jobs_is_auto(buf) ? "auto" : buf);
+}
+
+static void normalize_jobs_field(HWND hwnd) {
+	char jobs[32];
+	get_text(hwnd, ID_JOBS, jobs, sizeof(jobs));
+	trim(jobs);
+	set_jobs_field(hwnd, jobs);
+}
+
+static void jobs_arg(HWND hwnd, char *dst, size_t n) {
+	get_text(hwnd, ID_JOBS, dst, n);
+	trim(dst);
+	if (jobs_is_auto(dst))
+		snprintf(dst, n, "0");
 }
 
 static void quote(char *dst, size_t n, const char *s) {
@@ -326,13 +372,13 @@ static void save_config(HWND hwnd) {
 	char e_exam[512], e_desc[1024], e_notes[1024], e_fmt[256];
 	char e_jobs[64], e_bps[64], e_seg[128], e_retries[64];
 	char body[16384];
-	int comp, verify;
+	int comp;
 	FILE *f;
 
 	get_text(hwnd, ID_EXAMINER, exam, sizeof(exam)); trim(exam);
 	get_text(hwnd, ID_DESC, desc, sizeof(desc)); trim(desc);
 	get_text(hwnd, ID_NOTES, notes, sizeof(notes)); trim(notes);
-	get_text(hwnd, ID_JOBS, jobs, sizeof(jobs)); trim(jobs);
+	jobs_arg(hwnd, jobs, sizeof(jobs));
 	get_text(hwnd, ID_BPS, bps, sizeof(bps)); trim(bps);
 	get_text(hwnd, ID_SEG, seg, sizeof(seg)); trim(seg);
 	get_text(hwnd, ID_RETRIES, retries, sizeof(retries)); trim(retries);
@@ -341,7 +387,6 @@ static void save_config(HWND hwnd) {
 	get_combo_text(hwnd, ID_FLAGS, flags, sizeof(flags));
 	comp = (int)SendDlgItemMessage(hwnd, ID_COMP, CB_GETCURSEL, 0, 0);
 	if (comp < 0) comp = 0;
-	verify = (int)SendDlgItemMessage(hwnd, ID_VERIFY, BM_GETCHECK, 0, 0) == BST_CHECKED;
 
 	toml_escape(e_exam, sizeof(e_exam), exam);
 	toml_escape(e_desc, sizeof(e_desc), desc);
@@ -357,7 +402,7 @@ static void save_config(HWND hwnd) {
 		"# Portable: this file lives next to winfi.exe.\n"
 		"# Updated when a task starts and when the app closes.\n"
 		"# filename: %%C = case (-C), %%E = evidence (-E), %%D or %%d = description (-D)\n"
-		"# min_window: smallest resizable size, e.g. 800x600\n"
+		"# min_window: smallest resizable size, e.g. 640x640\n"
 		"\n"
 		"[settings]\n"
 		"filename = \"%s\"\n"
@@ -372,11 +417,9 @@ static void save_config(HWND hwnd) {
 		"segment_size = \"%s\"\n"
 		"read_error_retries = \"%s\"\n"
 		"media = \"%s\"\n"
-		"flags = \"%s\"\n"
-		"verify = %s\n",
+		"flags = \"%s\"\n",
 		e_fmt, g_min_w, g_min_h, e_exam, e_desc, e_notes,
-		comp, e_jobs, spc, e_bps, e_seg, e_retries, media, flags,
-		verify ? "true" : "false");
+		comp, e_jobs, spc, e_bps, e_seg, e_retries, media, flags);
 
 	config_path(path, sizeof(path));
 	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
@@ -442,7 +485,7 @@ static void load_config(HWND hwnd) {
 		else if (!strcmp(key, "notes"))
 			SetDlgItemTextA(hwnd, ID_NOTES, val);
 		else if (!strcmp(key, "jobs") && val[0])
-			SetDlgItemTextA(hwnd, ID_JOBS, val);
+			set_jobs_field(hwnd, val);
 		else if (!strcmp(key, "bytes_per_sector"))
 			SetDlgItemTextA(hwnd, ID_BPS, val);
 		else if (!strcmp(key, "segment_size") && val[0])
@@ -459,12 +502,10 @@ static void load_config(HWND hwnd) {
 			int c = atoi(val);
 			if (c >= 0 && c <= 12)
 				SendDlgItemMessage(hwnd, ID_COMP, CB_SETCURSEL, (WPARAM)c, 0);
-		} else if (!strcmp(key, "verify")) {
-			int on = !_stricmp(val, "true") || !strcmp(val, "1") || !_stricmp(val, "yes");
-			SendDlgItemMessage(hwnd, ID_VERIFY, BM_SETCHECK, on ? BST_CHECKED : BST_UNCHECKED, 0);
 		}
 	}
 	fclose(f);
+	normalize_jobs_field(hwnd);
 }
 
 static void scrub_text(char *s) {
@@ -816,6 +857,9 @@ static void refresh_disks(HWND hwnd) {
 	free(parts);
 }
 
+static const int k_disk_col_w[] = { 100, 64, 80, 74, 56, 168, 56 };
+#define DISK_COLS	((int)(sizeof(k_disk_col_w) / sizeof(k_disk_col_w[0])))
+
 static void add_col(HWND lv, int i, const char *title, int w) {
 	LVCOLUMNA c;
 	memset(&c, 0, sizeof(c));
@@ -824,6 +868,25 @@ static void add_col(HWND lv, int i, const char *title, int w) {
 	c.cx = w;
 	c.iSubItem = i;
 	ListView_InsertColumn(lv, i, &c);
+}
+
+static void size_disk_columns(HWND lv, int width) {
+	int i, total = 0, used = 0, inner;
+	if (!lv || width < 40) return;
+	for (i = 0; i < DISK_COLS; i++)
+		total += k_disk_col_w[i];
+	if (total < 1) return;
+	inner = width - GetSystemMetrics(SM_CXVSCROLL) - 4;
+	if (inner < total / 2) inner = width;
+	for (i = 0; i < DISK_COLS; i++) {
+		int cw = (k_disk_col_w[i] * inner) / total;
+		if (cw < 36) cw = 36;
+		if (i == DISK_COLS - 1)
+			cw = inner - used;
+		if (cw < 36) cw = 36;
+		ListView_SetColumnWidth(lv, i, cw);
+		used += cw;
+	}
 }
 
 static HWND mkctl(HWND p, const char *cls, const char *text, DWORD style, int id) {
@@ -853,13 +916,72 @@ static void combo_add(HWND p, int id, const char *s) {
 	SendDlgItemMessageA(p, id, CB_ADDSTRING, 0, (LPARAM)s);
 }
 
-static void place(HWND p, int id, int x, int y, int w, int h) {
-	HWND c = GetDlgItem(p, id);
-	if (c) MoveWindow(c, x, y, w, h, TRUE);
-}
+static HDWP g_hdwp;
 
 static void place_hwnd(HWND ctl, int x, int y, int w, int ht) {
-	if (ctl) MoveWindow(ctl, x, y, w, ht, TRUE);
+	if (!ctl) return;
+	if (g_hdwp)
+		g_hdwp = DeferWindowPos(g_hdwp, ctl, NULL, x, y, w, ht,
+			SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+	else
+		MoveWindow(ctl, x, y, w, ht, TRUE);
+}
+
+static void place(HWND p, int id, int x, int y, int w, int h) {
+	place_hwnd(GetDlgItem(p, id), x, y, w, h);
+}
+
+static int text_px(HDC dc, const char *s) {
+	SIZE sz;
+	if (!s || !s[0]) return 0;
+	if (!GetTextExtentPoint32A(dc, s, (int)strlen(s), &sz))
+		return 0;
+	return sz.cx;
+}
+
+static int ctl_text_px(HDC dc, HWND hwnd, int id) {
+	char t[80];
+	HWND c = GetDlgItem(hwnd, id);
+	if (!c) return 0;
+	GetWindowTextA(c, t, (int)sizeof(t));
+	return text_px(dc, t);
+}
+
+static int max_ctl_text(HDC dc, HWND hwnd, const int *ids, int n, int pad, int minw) {
+	int i, w, best = minw;
+	for (i = 0; i < n; i++) {
+		w = ctl_text_px(dc, hwnd, ids[i]) + pad;
+		if (w > best) best = w;
+	}
+	return best;
+}
+
+static void paint_status(HWND ctl) {
+	if (ctl && IsWindow(ctl)) {
+		SetWindowTextA(ctl, g_statustext);
+		InvalidateRect(ctl, NULL, TRUE);
+	}
+}
+
+static LRESULT status_color(HDC dc) {
+	COLORREF bg, fg = RGB(255, 255, 255);
+	HBRUSH br = g_brBack;
+	if (g_state == ST_OK) {
+		bg = RGB(20, 140, 50);
+		br = g_brGreen;
+	} else if (g_state == ST_ERR) {
+		bg = g_blink ? RGB(255, 30, 30) : RGB(140, 0, 0);
+		br = g_blink ? g_brRed2 : g_brRed;
+	} else if (g_state == ST_RUN) {
+		bg = RGB(40, 80, 160);
+		br = g_brRun;
+	} else {
+		bg = GetSysColor(COLOR_BTNFACE);
+		fg = GetSysColor(COLOR_BTNTEXT);
+	}
+	SetBkColor(dc, bg);
+	SetTextColor(dc, fg);
+	return (LRESULT)br;
 }
 
 static void set_status(int st, const char *fmt, ...) {
@@ -868,15 +990,14 @@ static void set_status(int st, const char *fmt, ...) {
 	va_start(ap, fmt);
 	vsnprintf(g_statustext, sizeof(g_statustext), fmt, ap);
 	va_end(ap);
-	SetWindowTextA(g_status, g_statustext);
+	paint_status(g_info_status);
 	if (st == ST_ERR) {
 		g_blink = 1;
-		SetTimer(g_hwnd, 1, 400, NULL);
+		if (g_hwnd) SetTimer(g_hwnd, 1, 400, NULL);
 	} else {
-		KillTimer(g_hwnd, 1);
+		if (g_hwnd) KillTimer(g_hwnd, 1);
 		g_blink = 0;
 	}
-	InvalidateRect(g_status, NULL, TRUE);
 }
 
 static int is_progress_line(const char *s) {
@@ -905,7 +1026,7 @@ static void strip_ansi(char *s) {
 static void append_out(const char *line) {
 	char *all;
 	int n, start;
-	if (!line) return;
+	if (!line || !g_out || !IsWindow(g_out)) return;
 	n = GetWindowTextLengthA(g_out);
 	all = malloc((size_t)n + strlen(line) + 8);
 	if (!all) return;
@@ -939,7 +1060,411 @@ static void append_out(const char *line) {
 static void post_log(HWND hwnd, const char *s) {
 	char *p = _strdup(s ? s : "");
 	if (!p) return;
-	SendMessageA(hwnd, WM_APP_LOG, 0, (LPARAM)p);
+	if (!PostMessageA(hwnd, WM_APP_LOG, 0, (LPARAM)p))
+		free(p);
+}
+
+static void set_child_proc(HANDLE h) {
+	EnterCriticalSection(&g_proclock);
+	if (g_child_proc) {
+		CloseHandle(g_child_proc);
+		g_child_proc = NULL;
+	}
+	if (h && h != INVALID_HANDLE_VALUE)
+		DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(),
+			&g_child_proc, 0, FALSE, DUPLICATE_SAME_ACCESS);
+	LeaveCriticalSection(&g_proclock);
+}
+
+static void kill_child(void) {
+	EnterCriticalSection(&g_proclock);
+	if (g_child_proc)
+		TerminateProcess(g_child_proc, 130);
+	LeaveCriticalSection(&g_proclock);
+}
+
+static int file_written_since(const char *path, const FILETIME *since) {
+	WIN32_FILE_ATTRIBUTE_DATA ad;
+	if (!GetFileAttributesExA(path, GetFileExInfoStandard, &ad))
+		return 0;
+	return CompareFileTime(&ad.ftLastWriteTime, since) >= 0;
+}
+
+static void delete_if_new(const char *path) {
+	if (file_written_since(path, &g_job_started))
+		DeleteFileA(path);
+}
+
+static void delete_abort_reports(const char *base) {
+	char p[PATH_MAX + 16];
+	if (!base || !base[0]) return;
+	snprintf(p, sizeof(p), "%s.txt", base);
+	delete_if_new(p);
+	snprintf(p, sizeof(p), "%s.json", base);
+	delete_if_new(p);
+	snprintf(p, sizeof(p), "%s.chck.txt", base);
+	delete_if_new(p);
+	snprintf(p, sizeof(p), "%s.chck.json", base);
+	delete_if_new(p);
+}
+
+static void destroy_info(void) {
+	HWND h = g_info;
+	g_out = NULL;
+	g_info_status = NULL;
+	g_info_stop = NULL;
+	g_info_close = NULL;
+	g_info = NULL;
+	g_info_running = 0;
+	if (h && IsWindow(h))
+		DestroyWindow(h);
+}
+
+static void set_actions(HWND hwnd, int on) {
+	if (!hwnd || !IsWindow(hwnd)) return;
+	EnableWindow(GetDlgItem(hwnd, ID_START), on);
+	EnableWindow(GetDlgItem(hwnd, ID_VERIFY), on);
+	EnableWindow(GetDlgItem(hwnd, ID_VERIFYONLY), on);
+}
+
+static void finish_main(HWND parent) {
+	g_busy = 0;
+	if (parent && IsWindow(parent)) {
+		EnableWindow(parent, TRUE);
+		set_actions(parent, 1);
+		SetForegroundWindow(parent);
+	}
+}
+
+static void close_info(HWND parent) {
+	destroy_info();
+	finish_main(parent);
+}
+
+static int confirm_abort(HWND owner) {
+	HWND box = owner;
+	if (g_info && IsWindow(g_info))
+		box = g_info;
+	return MessageBoxA(box,
+		g_info_verify
+			? "Are you sure you want to abort the verification?"
+			: "Are you sure you want to abort the acquisition?",
+		"winfi", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
+}
+
+static int abort_run(HWND parent) {
+	if (g_user_abort)
+		return 1;
+	if (!g_info_running) {
+		close_info(parent);
+		return 1;
+	}
+	if (!confirm_abort(parent))
+		return 0;
+	g_user_abort = 1;
+	InterlockedExchange(&g_abort, 1);
+	kill_child();
+	delete_abort_reports(g_target_base);
+	close_info(parent);
+	set_status(ST_IDLE, "Stopped");
+	return 1;
+}
+
+static void info_set_finished(void) {
+	g_info_running = 0;
+	if (g_info_stop && IsWindow(g_info_stop))
+		ShowWindow(g_info_stop, SW_HIDE);
+	if (g_info_close && IsWindow(g_info_close)) {
+		ShowWindow(g_info_close, SW_SHOW);
+		EnableWindow(g_info_close, TRUE);
+		SetFocus(g_info_close);
+	}
+}
+
+static void layout_info(HWND hwnd, int cx, int cy) {
+	int m = 8, row = 26, btnw = 110, btnh = 28, y;
+	(void)hwnd;
+	if (cx < 80) cx = 80;
+	if (cy < 80) cy = 80;
+	if (g_info_status)
+		MoveWindow(g_info_status, m, m, cx - 2 * m, row, TRUE);
+	y = cy - m - btnh;
+	if (g_info_stop)
+		MoveWindow(g_info_stop, cx - m - btnw, y, btnw, btnh, TRUE);
+	if (g_info_close)
+		MoveWindow(g_info_close, cx - m - btnw, y, btnw, btnh, TRUE);
+	if (g_out)
+		MoveWindow(g_out, m, m + row + 4, cx - 2 * m, y - (m + row + 8), TRUE);
+}
+
+static LRESULT CALLBACK info_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+	switch (msg) {
+	case WM_SIZE:
+		layout_info(hwnd, LOWORD(lp), HIWORD(lp));
+		return 0;
+	case WM_GETMINMAXINFO: {
+		MINMAXINFO *mm = (MINMAXINFO *)lp;
+		mm->ptMinTrackSize.x = 420;
+		mm->ptMinTrackSize.y = 280;
+		return 0;
+	}
+	case WM_COMMAND:
+		if (HIWORD(wp) == BN_CLICKED) {
+			if (LOWORD(wp) == ID_INFO_STOP)
+				abort_run(g_hwnd);
+			else if (LOWORD(wp) == ID_INFO_CLOSE)
+				close_info(g_hwnd);
+		}
+		return 0;
+	case WM_CLOSE:
+		if (g_info_running)
+			abort_run(g_hwnd);
+		else
+			close_info(g_hwnd);
+		return 0;
+	case WM_DESTROY:
+		if (g_info == hwnd) {
+			g_out = NULL;
+			g_info_status = NULL;
+			g_info_stop = NULL;
+			g_info_close = NULL;
+			g_info = NULL;
+			g_info_running = 0;
+		}
+		return 0;
+	case WM_CTLCOLORSTATIC:
+		if ((HWND)lp == g_info_status)
+			return status_color((HDC)wp);
+		break;
+	}
+	return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+static int open_info(HWND parent, int verify_only) {
+	WNDCLASSEXA wc;
+	RECT r;
+	int w = 720, h = 480, x, y;
+	static int registered;
+
+	if (!registered) {
+		memset(&wc, 0, sizeof(wc));
+		wc.cbSize = sizeof(wc);
+		wc.style = CS_HREDRAW | CS_VREDRAW;
+		wc.lpfnWndProc = info_proc;
+		wc.hInstance = GetModuleHandle(NULL);
+		wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+		wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+		wc.lpszClassName = "WinFIInfo";
+		wc.hIcon = LoadIconA(GetModuleHandle(NULL), MAKEINTRESOURCEA(IDI_APPICON));
+		if (!RegisterClassExA(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+			return 0;
+		registered = 1;
+	}
+	GetWindowRect(parent, &r);
+	x = r.left + ((r.right - r.left) - w) / 2;
+	y = r.top + ((r.bottom - r.top) - h) / 3;
+	if (x < 0) x = 40;
+	if (y < 0) y = 40;
+	g_info_verify = verify_only;
+	g_info = CreateWindowExA(0, "WinFIInfo",
+		verify_only ? "Verification" : "Acquisition",
+		WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_VISIBLE,
+		x, y, w, h, parent, NULL, GetModuleHandle(NULL), NULL);
+	if (!g_info)
+		return 0;
+	g_info_status = CreateWindowExA(WS_EX_CLIENTEDGE, "STATIC", g_statustext,
+		WS_CHILD | WS_VISIBLE | SS_CENTER | SS_CENTERIMAGE,
+		0, 0, 10, 10, g_info, (HMENU)(INT_PTR)ID_INFO_STATUS, GetModuleHandle(NULL), NULL);
+	SendMessage(g_info_status, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
+	g_out = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "",
+		WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY,
+		0, 0, 10, 10, g_info, (HMENU)(INT_PTR)ID_INFO_OUT, GetModuleHandle(NULL), NULL);
+	SendMessage(g_out, WM_SETFONT, (WPARAM)GetStockObject(ANSI_FIXED_FONT), TRUE);
+	SendMessage(g_out, EM_SETLIMITTEXT, OUT_MAX, 0);
+	g_info_stop = CreateWindowExA(0, "BUTTON", "Stop",
+		WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+		0, 0, 10, 10, g_info, (HMENU)(INT_PTR)ID_INFO_STOP, GetModuleHandle(NULL), NULL);
+	SendMessage(g_info_stop, WM_SETFONT, (WPARAM)g_font, TRUE);
+	g_info_close = CreateWindowExA(0, "BUTTON", "Close",
+		WS_CHILD | WS_TABSTOP | BS_DEFPUSHBUTTON,
+		0, 0, 10, 10, g_info, (HMENU)(INT_PTR)ID_INFO_CLOSE, GetModuleHandle(NULL), NULL);
+	SendMessage(g_info_close, WM_SETFONT, (WPARAM)g_font, TRUE);
+	ShowWindow(g_info_close, SW_HIDE);
+	{
+		RECT cr;
+		GetClientRect(g_info, &cr);
+		layout_info(g_info, cr.right, cr.bottom);
+	}
+	EnableWindow(parent, FALSE);
+	g_info_running = 1;
+	ShowWindow(g_info, SW_SHOW);
+	UpdateWindow(g_info);
+	SetForegroundWindow(g_info);
+	return 1;
+}
+
+static const char k_help_body[] =
+	"winfi is the Windows GUI of FallbackImager. It writes and checks\r\n"
+	"EnCase 6 EWF/E01 images with mkewf.exe and chckewf.exe from the\r\n"
+	"same folder. Last settings are stored in config.toml next to\r\n"
+	"winfi.exe.\r\n"
+	"\r\n"
+	"Disks and volumes\r\n"
+	"Refresh the list, then click a disk, volume or partition to fill\r\n"
+	"Source, bytes per sector, media type and physical/logical flags.\r\n"
+	"File... can set Source to a file instead of a device.\r\n"
+	"\r\n"
+	"Target\r\n"
+	"Output path without extension (.E01 is added). Browse target\r\n"
+	"picks a name. Browse parent picks a folder, uses the folder name\r\n"
+	"as the case number, asks for evidence and description, and builds\r\n"
+	"the file name from the template in config.toml:\r\n"
+	"  %C = case    %E = evidence    %D = description\r\n"
+	"\r\n"
+	"Required for acquisition: case number, examiner, description.\r\n"
+	"Evidence and notes are optional.\r\n"
+	"\r\n"
+	"Options\r\n"
+	"Compression (-c): zlib level 0-12 (default 6).\r\n"
+	"Jobs (-j): worker threads. auto (0) uses max(3, CPUs/2).\r\n"
+	"Sectors/chunk (-b), bytes/sector (-P), segment size (-S).\r\n"
+	"A leading slash such as /40 splits the image into that many\r\n"
+	"segments. Retries (-r) on read errors. Media (-m) and Flags (-M)\r\n"
+	"are stored in the EWF header.\r\n"
+	"\r\n"
+	"Acquire\r\n"
+	"Writes an EnCase 6 E01 image. MD5 is stored in the image.\r\n"
+	"SHA-256 is computed as well.\r\n"
+	"\r\n"
+	"Acquire + verify\r\n"
+	"Acquires, then verifies the new image with chckewf.\r\n"
+	"\r\n"
+	"Verify\r\n"
+	"Checks an existing image. Uses Target if set, otherwise asks\r\n"
+	"for an .E01 file. You can write .chck.txt and .chck.json reports.\r\n"
+	"chckewf checks structure and compression, recomputes MD5 and\r\n"
+	"SHA-256, and compares MD5 to the stored value. SHA-256 is\r\n"
+	"printed only (not stored in EnCase 6).\r\n"
+	"\r\n"
+	"While a job runs, a progress window shows the tool output.\r\n"
+	"Stop or closing that window asks for confirmation, then aborts.\r\n"
+	"Reports from an aborted job are not kept.\r\n"
+	"\r\n"
+	"Quit and the window X close winfi.\r\n";
+
+static void destroy_help(void) {
+	HWND h = g_help;
+	g_help_text = NULL;
+	g_help_quit = NULL;
+	g_help = NULL;
+	if (h && IsWindow(h))
+		DestroyWindow(h);
+}
+
+static void layout_help(HWND hwnd, int cx, int cy) {
+	int m = 8, btnw = 72, btnh = 26, y;
+	HDC dc;
+	HFONT old;
+	(void)hwnd;
+	if (cx < 80) cx = 80;
+	if (cy < 80) cy = 80;
+	dc = GetDC(hwnd);
+	old = SelectObject(dc, g_font ? g_font : GetStockObject(DEFAULT_GUI_FONT));
+	btnw = text_px(dc, "Quit") + 24;
+	if (btnw < 56) btnw = 56;
+	SelectObject(dc, old);
+	ReleaseDC(hwnd, dc);
+	y = cy - m - btnh;
+	if (g_help_text)
+		MoveWindow(g_help_text, m, m, cx - 2 * m, y - m - 4, TRUE);
+	if (g_help_quit)
+		MoveWindow(g_help_quit, cx - m - btnw, y, btnw, btnh, TRUE);
+}
+
+static LRESULT CALLBACK help_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+	switch (msg) {
+	case WM_SIZE:
+		layout_help(hwnd, LOWORD(lp), HIWORD(lp));
+		return 0;
+	case WM_GETMINMAXINFO: {
+		MINMAXINFO *mm = (MINMAXINFO *)lp;
+		mm->ptMinTrackSize.x = 420;
+		mm->ptMinTrackSize.y = 320;
+		return 0;
+	}
+	case WM_COMMAND:
+		if (HIWORD(wp) == BN_CLICKED && LOWORD(wp) == ID_HELP_QUIT)
+			destroy_help();
+		return 0;
+	case WM_CLOSE:
+		destroy_help();
+		return 0;
+	case WM_DESTROY:
+		if (g_help == hwnd) {
+			g_help_text = NULL;
+			g_help_quit = NULL;
+			g_help = NULL;
+		}
+		return 0;
+	}
+	return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+static void open_help(HWND parent) {
+	WNDCLASSEXA wc;
+	RECT r;
+	int w = 560, h = 520, x, y;
+	char text[4096];
+	static int registered;
+
+	if (g_help && IsWindow(g_help)) {
+		SetForegroundWindow(g_help);
+		return;
+	}
+	if (!registered) {
+		memset(&wc, 0, sizeof(wc));
+		wc.cbSize = sizeof(wc);
+		wc.style = CS_HREDRAW | CS_VREDRAW;
+		wc.lpfnWndProc = help_proc;
+		wc.hInstance = GetModuleHandle(NULL);
+		wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+		wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+		wc.lpszClassName = "WinFIHelp";
+		wc.hIcon = LoadIconA(GetModuleHandle(NULL), MAKEINTRESOURCEA(IDI_APPICON));
+		if (!RegisterClassExA(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+			return;
+		registered = 1;
+	}
+	GetWindowRect(parent, &r);
+	x = r.left + ((r.right - r.left) - w) / 2;
+	y = r.top + ((r.bottom - r.top) - h) / 3;
+	if (x < 0) x = 40;
+	if (y < 0) y = 40;
+	g_help = CreateWindowExA(0, "WinFIHelp", "Help",
+		WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_VISIBLE,
+		x, y, w, h, parent, NULL, GetModuleHandle(NULL), NULL);
+	if (!g_help)
+		return;
+	g_help_text = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "",
+		WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE |
+		ES_AUTOVSCROLL | ES_READONLY,
+		0, 0, 10, 10, g_help, (HMENU)(INT_PTR)ID_HELP_TEXT, GetModuleHandle(NULL), NULL);
+	SendMessage(g_help_text, WM_SETFONT, (WPARAM)g_font, TRUE);
+	snprintf(text, sizeof(text), "FallbackImager for Windows  %s\r\n\r\n%s",
+		VERSION, k_help_body);
+	SetWindowTextA(g_help_text, text);
+	g_help_quit = CreateWindowExA(0, "BUTTON", "Quit",
+		WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+		0, 0, 10, 10, g_help, (HMENU)(INT_PTR)ID_HELP_QUIT, GetModuleHandle(NULL), NULL);
+	SendMessage(g_help_quit, WM_SETFONT, (WPARAM)g_font, TRUE);
+	{
+		RECT cr;
+		GetClientRect(g_help, &cr);
+		layout_help(g_help, cr.right, cr.bottom);
+	}
+	ShowWindow(g_help, SW_SHOW);
+	UpdateWindow(g_help);
+	SetForegroundWindow(g_help);
 }
 
 static int run_tool(HWND hwnd, const char *exe, char *cmd) {
@@ -951,6 +1476,8 @@ static int run_tool(HWND hwnd, const char *exe, char *cmd) {
 	DWORD n, code = 1;
 	size_t ln = 0;
 
+	if (InterlockedCompareExchange(&g_abort, 0, 0))
+		return 130;
 	memset(&sa, 0, sizeof(sa));
 	sa.nLength = sizeof(sa);
 	sa.bInheritHandle = TRUE;
@@ -976,6 +1503,10 @@ static int run_tool(HWND hwnd, const char *exe, char *cmd) {
 	}
 	CloseHandle(wr);
 	wr = NULL;
+	set_child_proc(pi.hProcess);
+	if (InterlockedCompareExchange(&g_abort, 0, 0)) {
+		TerminateProcess(pi.hProcess, 130);
+	}
 	while (ReadFile(rd, buf, sizeof(buf), &n, NULL) && n) {
 		DWORD i;
 		for (i = 0; i < n; i++) {
@@ -998,9 +1529,12 @@ static int run_tool(HWND hwnd, const char *exe, char *cmd) {
 	}
 	WaitForSingleObject(pi.hProcess, INFINITE);
 	GetExitCodeProcess(pi.hProcess, &code);
+	set_child_proc(NULL);
 	CloseHandle(pi.hThread);
 	CloseHandle(pi.hProcess);
 	CloseHandle(rd);
+	if (InterlockedCompareExchange(&g_abort, 0, 0))
+		return 130;
 	return (int)code;
 }
 
@@ -1010,14 +1544,26 @@ static DWORD WINAPI worker_main(void *arg) {
 	if (!j->verify_only) {
 		post_log(j->hwnd, j->cmd_mk);
 		rc = run_tool(j->hwnd, j->mkewf, j->cmd_mk);
+		if (InterlockedCompareExchange(&g_abort, 0, 0)) {
+			free(j);
+			return 0;
+		}
 		PostMessageA(j->hwnd, WM_APP_DONE, (WPARAM)rc, 0);
 		if (rc != 0 || !j->verify_after) {
 			free(j);
 			return 0;
 		}
 	}
+	if (InterlockedCompareExchange(&g_abort, 0, 0)) {
+		free(j);
+		return 0;
+	}
 	post_log(j->hwnd, j->cmd_ck);
 	rc = run_tool(j->hwnd, j->chckewf, j->cmd_ck);
+	if (InterlockedCompareExchange(&g_abort, 0, 0)) {
+		free(j);
+		return 0;
+	}
 	PostMessageA(j->hwnd, WM_APP_DONE, (WPARAM)rc, 1);
 	free(j);
 	return 0;
@@ -1042,6 +1588,14 @@ static int browse_file(HWND hwnd, int save, char *dst, size_t n, const char *fil
 	}
 	snprintf(dst, n, "%s", buf);
 	return 1;
+}
+
+static void strip_ewf_ext(char *p) {
+	size_t n = strlen(p);
+	if (n >= 4 && p[n - 4] == '.' &&
+	    (p[n - 3] == 'E' || p[n - 3] == 'e') &&
+	    isalnum((unsigned char)p[n - 2]) && isalnum((unsigned char)p[n - 1]))
+		p[n - 4] = '\0';
 }
 
 static void strip_slash(char *s) {
@@ -1069,7 +1623,7 @@ static int browse_dir(HWND hwnd, char *dst, size_t n) {
 	memset(buf, 0, sizeof(buf));
 	bi.hwndOwner = hwnd;
 	bi.pszDisplayName = buf;
-	bi.lpszTitle = "Target parent";
+	bi.lpszTitle = "Browse parent";
 	bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
 	pidl = SHBrowseForFolderA(&bi);
 	if (!pidl) return 0;
@@ -1339,7 +1893,7 @@ static void apply_target_parent(HWND hwnd) {
 	}
 }
 
-static void build_cmds(HWND hwnd, job_t *j) {
+static void build_cmds(HWND hwnd, job_t *j, int write_report) {
 	char source[PATH_MAX], target[PATH_MAX], tmp[PATH_MAX], qexe[PATH_MAX + 8];
 	char cas[256], ev[256], exam[256], desc[512], notes[512];
 	char jobs[32], bps[32], seg[64], retries[32];
@@ -1350,7 +1904,7 @@ static void build_cmds(HWND hwnd, job_t *j) {
 
 	memset(j, 0, sizeof(*j));
 	j->hwnd = hwnd;
-	j->verify_after = (int)SendDlgItemMessage(hwnd, ID_VERIFY, BM_GETCHECK, 0, 0) == BST_CHECKED;
+	j->write_report = write_report;
 	exe_dir(tmp, sizeof(tmp));
 	snprintf(j->mkewf, sizeof(j->mkewf), "%smkewf.exe", tmp);
 	snprintf(j->chckewf, sizeof(j->chckewf), "%schckewf.exe", tmp);
@@ -1361,7 +1915,7 @@ static void build_cmds(HWND hwnd, job_t *j) {
 	get_text(hwnd, ID_EXAMINER, exam, sizeof(exam)); trim(exam);
 	get_text(hwnd, ID_DESC, desc, sizeof(desc)); trim(desc);
 	get_text(hwnd, ID_NOTES, notes, sizeof(notes)); trim(notes);
-	get_text(hwnd, ID_JOBS, jobs, sizeof(jobs)); trim(jobs);
+	jobs_arg(hwnd, jobs, sizeof(jobs));
 	get_text(hwnd, ID_BPS, bps, sizeof(bps)); trim(bps);
 	get_text(hwnd, ID_SEG, seg, sizeof(seg)); trim(seg);
 	get_text(hwnd, ID_RETRIES, retries, sizeof(retries)); trim(retries);
@@ -1392,12 +1946,14 @@ static void build_cmds(HWND hwnd, job_t *j) {
 	quote(qexe, sizeof(qexe), j->chckewf);
 	snprintf(j->cmd_ck, sizeof(j->cmd_ck), "%s", qexe);
 	append_opt(j->cmd_ck, sizeof(j->cmd_ck), "-j", jobs);
+	if (j->write_report)
+		snprintf(j->cmd_ck + strlen(j->cmd_ck), sizeof(j->cmd_ck) - strlen(j->cmd_ck), " -w");
 	append_opt(j->cmd_ck, sizeof(j->cmd_ck), "", target);
 }
 
-static int start_job(HWND hwnd, int verify_only) {
+static int start_job(HWND hwnd, int verify_only, int verify_after, int write_report) {
 	job_t *j;
-	char source[PATH_MAX], target[PATH_MAX], tmp[PATH_MAX];
+	char source[PATH_MAX], target[PATH_MAX];
 	char cas[256], exam[256], desc[512];
 	if (g_busy) return 0;
 	get_text(hwnd, ID_SOURCE, source, sizeof(source)); trim(source);
@@ -1405,50 +1961,58 @@ static int start_job(HWND hwnd, int verify_only) {
 	get_text(hwnd, ID_CASE, cas, sizeof(cas)); trim(cas);
 	get_text(hwnd, ID_EXAMINER, exam, sizeof(exam)); trim(exam);
 	get_text(hwnd, ID_DESC, desc, sizeof(desc)); trim(desc);
-	if (!cas[0] || !exam[0] || !desc[0]) {
+	if (!verify_only && !source[0]) {
+		SetFocus(GetDlgItem(hwnd, ID_SOURCE));
+		MessageBoxA(hwnd, "Select a disk or source file.", "winfi", MB_OK | MB_ICONWARNING);
+		return 0;
+	}
+	if (!verify_only && (!cas[0] || !exam[0] || !desc[0])) {
 		int focus = !cas[0] ? ID_CASE : (!exam[0] ? ID_EXAMINER : ID_DESC);
 		SetFocus(GetDlgItem(hwnd, focus));
-		set_status(ST_ERR, "ERROR - case number, description and examiner name are required");
 		MessageBoxA(hwnd,
 			"Case number, description and examiner name are required.",
 			"winfi", MB_OK | MB_ICONWARNING);
 		return 0;
 	}
-	if (!verify_only && !source[0]) {
-		set_status(ST_ERR, "ERROR - select a disk or source file");
-		return 0;
-	}
 	if (!target[0]) {
-		set_status(ST_ERR, "ERROR - set a target path (without extension)");
+		MessageBoxA(hwnd, "Set a target path (without extension).", "winfi", MB_OK | MB_ICONWARNING);
 		return 0;
 	}
 	j = calloc(1, sizeof(*j));
 	if (!j) return 0;
-	build_cmds(hwnd, j);
+	build_cmds(hwnd, j, write_report);
 	j->verify_only = verify_only;
+	j->verify_after = verify_after;
+	g_verify_after = verify_after;
 	if (!verify_only && !file_exists(j->mkewf)) {
-		set_status(ST_ERR, "ERROR - mkewf.exe not found next to winfi.exe");
+		MessageBoxA(hwnd, "mkewf.exe not found next to winfi.exe.", "winfi", MB_OK | MB_ICONERROR);
 		free(j);
 		return 0;
 	}
-	if ((verify_only || j->verify_after) && !file_exists(j->chckewf)) {
-		set_status(ST_ERR, "ERROR - chckewf.exe not found next to winfi.exe");
+	if ((verify_only || verify_after) && !file_exists(j->chckewf)) {
+		MessageBoxA(hwnd, "chckewf.exe not found next to winfi.exe.", "winfi", MB_OK | MB_ICONERROR);
 		free(j);
 		return 0;
 	}
 	save_config(hwnd);
+	snprintf(g_target_base, sizeof(g_target_base), "%s", target);
+	GetSystemTimeAsFileTime(&g_job_started);
+	InterlockedExchange(&g_abort, 0);
+	g_user_abort = 0;
 	g_busy = 1;
-	EnableWindow(GetDlgItem(hwnd, ID_START), FALSE);
-	EnableWindow(GetDlgItem(hwnd, ID_VERIFYONLY), FALSE);
-	SetWindowTextA(g_out, "");
-	exe_dir(tmp, sizeof(tmp));
+	set_actions(hwnd, 0);
 	set_status(ST_RUN, verify_only ? "Verifying..." : "Acquiring...");
+	if (!open_info(hwnd, verify_only)) {
+		g_busy = 0;
+		set_actions(hwnd, 1);
+		free(j);
+		return 0;
+	}
 	g_worker = CreateThread(NULL, 0, worker_main, j, 0, NULL);
 	if (!g_worker) {
-		g_busy = 0;
-		EnableWindow(GetDlgItem(hwnd, ID_START), TRUE);
-		EnableWindow(GetDlgItem(hwnd, ID_VERIFYONLY), TRUE);
-		set_status(ST_ERR, "ERROR - cannot start worker thread");
+		destroy_info();
+		finish_main(hwnd);
+		MessageBoxA(hwnd, "Cannot start worker thread.", "winfi", MB_OK | MB_ICONERROR);
 		free(j);
 		return 0;
 	}
@@ -1457,32 +2021,59 @@ static int start_job(HWND hwnd, int verify_only) {
 	return 1;
 }
 
+static int start_verify(HWND hwnd) {
+	char target[PATH_MAX];
+	int r;
+	if (g_busy) return 0;
+	get_text(hwnd, ID_TARGET, target, sizeof(target));
+	trim(target);
+	if (!target[0]) {
+		if (!browse_file(hwnd, 0, target, sizeof(target),
+			"EWF image (*.E01)\0*.E01;*.e01\0All files\0*.*\0\0"))
+			return 0;
+		trim(target);
+		if (!target[0])
+			return 0;
+		strip_ewf_ext(target);
+		SetDlgItemTextA(hwnd, ID_TARGET, target);
+	}
+	r = MessageBoxA(hwnd,
+		"Write chckewf report files (.chck.txt and .chck.json) using -w?\n\n"
+		"Yes: verify and write reports\n"
+		"No: verify only, no report files",
+		"Verify", MB_YESNOCANCEL | MB_ICONQUESTION);
+	if (r == IDCANCEL || r == 0)
+		return 0;
+	return start_job(hwnd, 1, 0, r == IDYES);
+}
+
 static void on_done(HWND hwnd, int code, int phase) {
 	/* phase 0 = mkewf finished; 1 = chckewf finished (or only verify) */
+	(void)hwnd;
+	if (g_user_abort) {
+		delete_abort_reports(g_target_base);
+		return;
+	}
 	if (phase == 0) {
 		if (code != 0) {
-			g_busy = 0;
-			EnableWindow(GetDlgItem(hwnd, ID_START), TRUE);
-			EnableWindow(GetDlgItem(hwnd, ID_VERIFYONLY), TRUE);
 			if (code == 130 || code == 143)
 				set_status(ST_ERR, "ERROR - acquisition cancelled");
 			else
 				set_status(ST_ERR, "ERROR - mkewf.exe failed (exit %d)", code);
+			info_set_finished();
 			return;
 		}
-		if ((int)SendDlgItemMessage(hwnd, ID_VERIFY, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+		if (g_verify_after) {
+			g_info_verify = 1;
+			if (g_info)
+				SetWindowTextA(g_info, "Verification");
 			set_status(ST_RUN, "Verifying...");
 			return;
 		}
-		g_busy = 0;
-		EnableWindow(GetDlgItem(hwnd, ID_START), TRUE);
-		EnableWindow(GetDlgItem(hwnd, ID_VERIFYONLY), TRUE);
 		set_status(ST_OK, "SUCCESS - acquisition finished (verify skipped)");
+		info_set_finished();
 		return;
 	}
-	g_busy = 0;
-	EnableWindow(GetDlgItem(hwnd, ID_START), TRUE);
-	EnableWindow(GetDlgItem(hwnd, ID_VERIFYONLY), TRUE);
 	if (code == 0)
 		set_status(ST_OK, "SUCCESS - chckewf confirmed identical MD5");
 	else if (code == 2)
@@ -1491,6 +2082,7 @@ static void on_done(HWND hwnd, int code, int phase) {
 		set_status(ST_ERR, "ERROR - verification cancelled");
 	else
 		set_status(ST_ERR, "ERROR - chckewf.exe failed (exit %d)", code);
+	info_set_finished();
 }
 
 static void ui_metrics(HWND hwnd, int *row, int *lab, int *btn, int *gap, int *m) {
@@ -1507,105 +2099,128 @@ static void ui_metrics(HWND hwnd, int *row, int *lab, int *btn, int *gap, int *m
 	*m = cw;
 	if (*m < 8) *m = 8;
 	*gap = cw / 2;
-	if (*gap < 4) *gap = 4;
-	*row = ch + 8;
-	if (*row < 22) *row = 22;
-	*lab = cw * 18;
-	if (*lab < 132) *lab = 132;
+	if (*gap < 3) *gap = 3;
+	*row = ch + 6;
+	if (*row < 20) *row = 20;
+	*lab = cw * 16;
+	if (*lab < 108) *lab = 108;
 	*btn = cw * 14;
-	if (*btn < 110) *btn = 110;
+	if (*btn < 96) *btn = 96;
+}
+
+static int param_block_h(int row, int gap, int acth, int m) {
+	int y = 0;
+	y += (row + gap) * 7;
+	y += gap;
+	y += (row + gap) * 4;
+	y += gap;
+	y += acth + gap;
+	y += row + m;
+	return y;
 }
 
 static void layout(HWND hwnd, int cx, int cy) {
-	int m, row, gap, lab, btn, left, leftw, right, rightw, y, split, x;
-	int fieldw, wide, pair, x2, acth, bw;
-	ui_metrics(hwnd, &row, &lab, &btn, &gap, &m);
-	left = m;
-	leftw = cx * 48 / 100;
-	if (leftw < 620) leftw = 620;
-	if (leftw > 800) leftw = 800;
-	right = left + leftw + m;
-	rightw = cx - right - m;
-	if (rightw < lab * 2 + 160) {
-		leftw = cx - (lab * 2 + 160) - 3 * m;
-		if (leftw < 620) leftw = 620;
-		right = left + leftw + m;
-		rightw = cx - right - m;
-	}
-	split = cy / 2;
-	y = m;
-	place_hwnd(GetDlgItem(hwnd, -10), left, y, lab + 40, row - 4);
-	place(hwnd, ID_REFRESH, left + leftw - btn, y, btn, row - 2);
-	y += row - 2;
-	place(hwnd, ID_DISKLIST, left, y, leftw, split - y - m);
-	y = m;
-	x = right;
-	wide = rightw - lab - gap;
-	if (wide < 80) wide = 80;
-	fieldw = (rightw - lab * 2 - gap * 3) / 2;
-	if (fieldw < 72) fieldw = 72;
-	pair = lab + gap + fieldw;
-	x2 = x + pair + gap;
-	acth = row + 6;
+	static const int left_labs[] = { -20, -21, -22, -23, -24, -25, -26, -27, -29, -31, -33 };
+	static const int right_labs[] = { -28, -30, -32, -34 };
+	static const int side_btns[] = { ID_REFRESH, ID_BROWSESRC, ID_BROWSETGT, ID_BROWSEPARENT };
+	static const int hq_btns[] = { ID_HELP, ID_QUIT };
+	int m, row, gap, lab, labr, btn, y, x, xopt2, w, optw, wide, acth, bw, hqw, listh, ph;
+	HDC dc;
+	HFONT old;
 
-	place_hwnd(GetDlgItem(hwnd, -11), x, y, lab + 40, row - 4);
+	ui_metrics(hwnd, &row, &lab, &btn, &gap, &m);
+	dc = GetDC(hwnd);
+	old = SelectObject(dc, g_font ? g_font : GetStockObject(DEFAULT_GUI_FONT));
+	lab = max_ctl_text(dc, hwnd, left_labs, (int)(sizeof(left_labs) / sizeof(left_labs[0])), 8, lab);
+	labr = max_ctl_text(dc, hwnd, right_labs, (int)(sizeof(right_labs) / sizeof(right_labs[0])), 8, 64);
+	btn = max_ctl_text(dc, hwnd, side_btns, (int)(sizeof(side_btns) / sizeof(side_btns[0])), 20, btn);
+	hqw = max_ctl_text(dc, hwnd, hq_btns, (int)(sizeof(hq_btns) / sizeof(hq_btns[0])), 24, 56);
+	SelectObject(dc, old);
+	ReleaseDC(hwnd, dc);
+
+	acth = row + 4;
+	ph = param_block_h(row, gap, acth, m);
+	x = m;
+	w = cx - 2 * m;
+	if (w < 200) w = 200;
+	y = m;
+	optw = g_min_w / 4;
+	if (optw < 72) optw = 72;
+	xopt2 = x + w - labr - gap - optw;
+	if (xopt2 < x + lab + gap + optw + gap)
+		xopt2 = x + lab + gap + optw + gap;
+
+	g_hdwp = BeginDeferWindowPos(50);
+	place_hwnd(GetDlgItem(hwnd, -10), x, y, lab + 80, row - 4);
+	place(hwnd, ID_REFRESH, x + w - btn, y, btn, row - 2);
 	y += row - 2;
+	listh = cy - y - ph - m;
+	if (listh < 72) listh = 72;
+	place(hwnd, ID_DISKLIST, x, y, w, listh);
+	y += listh + m;
+
+	wide = w - lab - gap;
+	if (wide < 64) wide = 64;
+
 	place_hwnd(GetDlgItem(hwnd, -20), x, y, lab, row);
-	place(hwnd, ID_SOURCE, x + lab + gap, y, rightw - lab - btn - gap * 2, row);
-	place(hwnd, ID_BROWSESRC, x + rightw - btn, y, btn, row);
+	place(hwnd, ID_SOURCE, x + lab + gap, y, w - lab - btn - gap * 2, row);
+	place(hwnd, ID_BROWSESRC, x + w - btn, y, btn, row);
 	y += row + gap;
 	place_hwnd(GetDlgItem(hwnd, -21), x, y, lab, row);
-	place(hwnd, ID_TARGET, x + lab + gap, y, rightw - lab - btn - gap * 2, row);
-	place(hwnd, ID_BROWSETGT, x + rightw - btn, y, btn, row);
+	place(hwnd, ID_TARGET, x + lab + gap, y, w - lab - btn - gap * 2, row);
+	place(hwnd, ID_BROWSETGT, x + w - btn, y, btn, row);
 	y += row + gap;
 	place_hwnd(GetDlgItem(hwnd, -22), x, y, lab, row);
-	place(hwnd, ID_CASE, x + lab + gap, y, rightw - lab - btn - gap * 2, row);
-	place(hwnd, ID_BROWSEPARENT, x + rightw - btn, y, btn, row);
+	place(hwnd, ID_CASE, x + lab + gap, y, w - lab - btn - gap * 2, row);
+	place(hwnd, ID_BROWSEPARENT, x + w - btn, y, btn, row);
 	y += row + gap;
 	place_hwnd(GetDlgItem(hwnd, -23), x, y, lab, row);
-	place(hwnd, ID_EVIDENCE, x + lab + gap, y, wide - gap, row);
-	y += row + gap;
-	place_hwnd(GetDlgItem(hwnd, -25), x, y, lab, row);
-	place(hwnd, ID_DESC, x + lab + gap, y, wide - gap, row);
+	place(hwnd, ID_EVIDENCE, x + lab + gap, y, wide, row);
 	y += row + gap;
 	place_hwnd(GetDlgItem(hwnd, -24), x, y, lab, row);
-	place(hwnd, ID_EXAMINER, x + lab + gap, y, wide - gap, row);
+	place(hwnd, ID_EXAMINER, x + lab + gap, y, wide, row);
+	y += row + gap;
+	place_hwnd(GetDlgItem(hwnd, -25), x, y, lab, row);
+	place(hwnd, ID_DESC, x + lab + gap, y, wide, row);
 	y += row + gap;
 	place_hwnd(GetDlgItem(hwnd, -26), x, y, lab, row);
-	place(hwnd, ID_NOTES, x + lab + gap, y, wide - gap, row);
+	place(hwnd, ID_NOTES, x + lab + gap, y, wide, row);
 	y += row + gap * 2;
 
 	place_hwnd(GetDlgItem(hwnd, -27), x, y, lab, row);
-	place(hwnd, ID_COMP, x + lab + gap, y, fieldw, row);
-	place_hwnd(GetDlgItem(hwnd, -28), x2, y, lab, row);
-	place(hwnd, ID_JOBS, x2 + lab + gap, y, fieldw, row);
+	place(hwnd, ID_COMP, x + lab + gap, y, optw, row);
+	place_hwnd(GetDlgItem(hwnd, -28), xopt2, y, labr, row);
+	place(hwnd, ID_JOBS, xopt2 + labr + gap, y, optw, row);
 	y += row + gap;
 	place_hwnd(GetDlgItem(hwnd, -29), x, y, lab, row);
-	place(hwnd, ID_SPC, x + lab + gap, y, fieldw, row);
-	place_hwnd(GetDlgItem(hwnd, -30), x2, y, lab, row);
-	place(hwnd, ID_BPS, x2 + lab + gap, y, fieldw, row);
+	place(hwnd, ID_SPC, x + lab + gap, y, optw, row);
+	place_hwnd(GetDlgItem(hwnd, -30), xopt2, y, labr, row);
+	place(hwnd, ID_BPS, xopt2 + labr + gap, y, optw, row);
 	y += row + gap;
 	place_hwnd(GetDlgItem(hwnd, -31), x, y, lab, row);
-	place(hwnd, ID_SEG, x + lab + gap, y, fieldw, row);
-	place_hwnd(GetDlgItem(hwnd, -32), x2, y, lab, row);
-	place(hwnd, ID_RETRIES, x2 + lab + gap, y, fieldw, row);
+	place(hwnd, ID_SEG, x + lab + gap, y, optw, row);
+	place_hwnd(GetDlgItem(hwnd, -32), xopt2, y, labr, row);
+	place(hwnd, ID_RETRIES, xopt2 + labr + gap, y, optw, row);
 	y += row + gap;
 	place_hwnd(GetDlgItem(hwnd, -33), x, y, lab, row);
-	place(hwnd, ID_MEDIA, x + lab + gap, y, fieldw, row);
-	place_hwnd(GetDlgItem(hwnd, -34), x2, y, lab, row);
-	place(hwnd, ID_FLAGS, x2 + lab + gap, y, fieldw, row);
+	place(hwnd, ID_MEDIA, x + lab + gap, y, optw, row);
+	place_hwnd(GetDlgItem(hwnd, -34), xopt2, y, labr, row);
+	place(hwnd, ID_FLAGS, xopt2 + labr + gap, y, optw, row);
 	y += row + gap * 2;
-	place(hwnd, ID_VERIFY, x, y, rightw - gap, row);
-	y += row + gap;
-	bw = fieldw + lab;
-	if (bw > (rightw - gap) / 2) bw = (rightw - gap) / 2;
-	place(hwnd, ID_START, x, y, bw, acth);
-	place(hwnd, ID_VERIFYONLY, x + bw + gap, y, bw, acth);
 
-	y = split;
-	place(hwnd, ID_STATUS, m, y, cx - 2 * m, row + 2);
-	y += row + 4;
-	place(hwnd, ID_OUTPUT, m, y, cx - 2 * m, cy - y - m);
+	bw = (w - gap * 2) / 3;
+	if (bw < 80) bw = 80;
+	place(hwnd, ID_START, x, y, bw, acth);
+	place(hwnd, ID_VERIFY, x + bw + gap, y, bw, acth);
+	place(hwnd, ID_VERIFYONLY, x + bw * 2 + gap * 2, y, w - bw * 2 - gap * 2, acth);
+	y += acth + gap;
+	place(hwnd, ID_HELP, x + w - hqw * 2 - gap, y, hqw, row);
+	place(hwnd, ID_QUIT, x + w - hqw, y, hqw, row);
+	if (g_hdwp) {
+		EndDeferWindowPos(g_hdwp);
+		g_hdwp = NULL;
+	}
+	size_disk_columns(g_disk, w);
 }
 
 static void create_ui(HWND hwnd) {
@@ -1633,30 +2248,29 @@ static void create_ui(HWND hwnd) {
 	SendMessage(lv, WM_SETFONT, (WPARAM)g_font, TRUE);
 	g_disk = lv;
 	ListView_SetExtendedListViewStyle(lv, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_LABELTIP);
-	add_col(lv, 0, "Device", 100);
-	add_col(lv, 1, "Letters", 64);
-	add_col(lv, 2, "Size", 80);
-	add_col(lv, 3, "Type", 74);
-	add_col(lv, 4, "FS", 56);
-	add_col(lv, 5, "Label / model", 168);
-	add_col(lv, 6, "Bus", 56);
+	add_col(lv, 0, "Device", k_disk_col_w[0]);
+	add_col(lv, 1, "Letters", k_disk_col_w[1]);
+	add_col(lv, 2, "Size", k_disk_col_w[2]);
+	add_col(lv, 3, "Type", k_disk_col_w[3]);
+	add_col(lv, 4, "FS", k_disk_col_w[4]);
+	add_col(lv, 5, "Label / model", k_disk_col_w[5]);
+	add_col(lv, 6, "Bus", k_disk_col_w[6]);
 
-	mkctl(hwnd, "STATIC", "Image parameters", SS_LEFT, -11);
 	mkctl(hwnd, "STATIC", "Source", SS_LEFT | SS_CENTERIMAGE, -20);
 	mkedit(hwnd, ID_SOURCE, "");
 	mkctl(hwnd, "BUTTON", "File...", WS_TABSTOP | BS_PUSHBUTTON, ID_BROWSESRC);
 	mkctl(hwnd, "STATIC", "Target", SS_LEFT | SS_CENTERIMAGE, -21);
 	mkedit(hwnd, ID_TARGET, "");
-	mkctl(hwnd, "BUTTON", "Browse...", WS_TABSTOP | BS_PUSHBUTTON, ID_BROWSETGT);
+	mkctl(hwnd, "BUTTON", "Browse target", WS_TABSTOP | BS_PUSHBUTTON, ID_BROWSETGT);
 	mkctl(hwnd, "STATIC", "Case * (-C)", SS_LEFT | SS_CENTERIMAGE, -22);
-	mkctl(hwnd, "BUTTON", "Target parent", WS_TABSTOP | BS_PUSHBUTTON, ID_BROWSEPARENT);
+	mkctl(hwnd, "BUTTON", "Browse parent", WS_TABSTOP | BS_PUSHBUTTON, ID_BROWSEPARENT);
 	mkedit(hwnd, ID_CASE, "");
 	mkctl(hwnd, "STATIC", "Evidence (-E)", SS_LEFT | SS_CENTERIMAGE, -23);
 	mkedit(hwnd, ID_EVIDENCE, "");
-	mkctl(hwnd, "STATIC", "Description * (-D)", SS_LEFT | SS_CENTERIMAGE, -25);
-	mkedit(hwnd, ID_DESC, "");
 	mkctl(hwnd, "STATIC", "Examiner * (-e)", SS_LEFT | SS_CENTERIMAGE, -24);
 	mkedit(hwnd, ID_EXAMINER, "");
+	mkctl(hwnd, "STATIC", "Description * (-D)", SS_LEFT | SS_CENTERIMAGE, -25);
+	mkedit(hwnd, ID_DESC, "");
 	mkctl(hwnd, "STATIC", "Notes (-N)", SS_LEFT | SS_CENTERIMAGE, -26);
 	mkedit(hwnd, ID_NOTES, "");
 	mkctl(hwnd, "STATIC", "Compression (-c)", SS_LEFT | SS_CENTERIMAGE, -27);
@@ -1668,7 +2282,7 @@ static void create_ui(HWND hwnd) {
 	}
 	SendDlgItemMessage(hwnd, ID_COMP, CB_SETCURSEL, 6, 0);
 	mkctl(hwnd, "STATIC", "Jobs (-j)", SS_LEFT | SS_CENTERIMAGE, -28);
-	mkedit(hwnd, ID_JOBS, "0");
+	mkedit(hwnd, ID_JOBS, "auto");
 	mkctl(hwnd, "STATIC", "Sectors/chunk (-b)", SS_LEFT | SS_CENTERIMAGE, -29);
 	mkcombo(hwnd, ID_SPC);
 	{
@@ -1695,21 +2309,11 @@ static void create_ui(HWND hwnd) {
 	combo_add(hwnd, ID_FLAGS, "logical");
 	SendDlgItemMessage(hwnd, ID_FLAGS, CB_SETCURSEL, 0, 0);
 
-	mkctl(hwnd, "BUTTON", "After acquire, run chckewf.exe (default)",
-		WS_TABSTOP | BS_AUTOCHECKBOX, ID_VERIFY);
-	SendDlgItemMessage(hwnd, ID_VERIFY, BM_SETCHECK, BST_CHECKED, 0);
-	mkctl(hwnd, "BUTTON", "Aquire", WS_TABSTOP | BS_DEFPUSHBUTTON, ID_START);
+	mkctl(hwnd, "BUTTON", "Acquire", WS_TABSTOP | BS_PUSHBUTTON, ID_START);
+	mkctl(hwnd, "BUTTON", "Acquire + verify", WS_TABSTOP | BS_DEFPUSHBUTTON, ID_VERIFY);
 	mkctl(hwnd, "BUTTON", "Verify", WS_TABSTOP | BS_PUSHBUTTON, ID_VERIFYONLY);
-
-	g_status = CreateWindowExA(WS_EX_CLIENTEDGE, "STATIC", "Ready",
-		WS_CHILD | WS_VISIBLE | SS_CENTER | SS_CENTERIMAGE,
-		0, 0, 10, 10, hwnd, (HMENU)(INT_PTR)ID_STATUS, GetModuleHandle(NULL), NULL);
-	SendMessage(g_status, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
-	g_out = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "",
-		WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY,
-		0, 0, 10, 10, hwnd, (HMENU)(INT_PTR)ID_OUTPUT, GetModuleHandle(NULL), NULL);
-	SendMessage(g_out, WM_SETFONT, (WPARAM)GetStockObject(ANSI_FIXED_FONT), TRUE);
-	SendMessage(g_out, EM_SETLIMITTEXT, OUT_MAX, 0);
+	mkctl(hwnd, "BUTTON", "Help", WS_TABSTOP | BS_PUSHBUTTON, ID_HELP);
+	mkctl(hwnd, "BUTTON", "Quit", WS_TABSTOP | BS_PUSHBUTTON, ID_QUIT);
 
 	refresh_disks(hwnd);
 	load_config(hwnd);
@@ -1744,20 +2348,23 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 				char p[PATH_MAX];
 				get_text(hwnd, ID_TARGET, p, sizeof(p));
 				if (browse_file(hwnd, 1, p, sizeof(p), "EWF target (no extension)\0*.*\0\0")) {
-					size_t n = strlen(p);
-					if (n >= 4 && (p[n - 4] == '.') &&
-					    (p[n - 3] == 'E' || p[n - 3] == 'e') &&
-					    isalnum((unsigned char)p[n - 2]) && isalnum((unsigned char)p[n - 1]))
-						p[n - 4] = '\0';
+					strip_ewf_ext(p);
 					SetDlgItemTextA(hwnd, ID_TARGET, p);
 				}
 			} else if (id == ID_BROWSEPARENT)
 				apply_target_parent(hwnd);
 			else if (id == ID_START)
-				start_job(hwnd, 0);
+				start_job(hwnd, 0, 0, 0);
+			else if (id == ID_VERIFY)
+				start_job(hwnd, 0, 1, 0);
 			else if (id == ID_VERIFYONLY)
-				start_job(hwnd, 1);
-		}
+				start_verify(hwnd);
+			else if (id == ID_HELP)
+				open_help(hwnd);
+			else if (id == ID_QUIT)
+				SendMessage(hwnd, WM_CLOSE, 0, 0);
+		} else if (LOWORD(wp) == ID_JOBS && HIWORD(wp) == EN_KILLFOCUS)
+			normalize_jobs_field(hwnd);
 		return 0;
 	case WM_NOTIFY:
 		if (((NMHDR *)lp)->idFrom == ID_DISKLIST && ((NMHDR *)lp)->code == LVN_ITEMCHANGED) {
@@ -1788,33 +2395,27 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 	case WM_TIMER:
 		if (g_state == ST_ERR) {
 			g_blink = !g_blink;
-			InvalidateRect(g_status, NULL, TRUE);
+			if (g_info_status) InvalidateRect(g_info_status, NULL, TRUE);
 		}
 		return 0;
 	case WM_CTLCOLORSTATIC:
-		if ((HWND)lp == g_status) {
-			HDC dc = (HDC)wp;
-			COLORREF bg, fg = RGB(255, 255, 255);
-			HBRUSH br = g_brBack;
-			if (g_state == ST_OK) {
-				bg = RGB(20, 140, 50);
-				br = g_brGreen;
-			} else if (g_state == ST_ERR) {
-				bg = g_blink ? RGB(255, 30, 30) : RGB(140, 0, 0);
-				br = g_blink ? g_brRed2 : g_brRed;
-			} else if (g_state == ST_RUN) {
-				bg = RGB(40, 80, 160);
-				br = g_brRun;
-			} else {
-				bg = GetSysColor(COLOR_BTNFACE);
-				fg = GetSysColor(COLOR_BTNTEXT);
-			}
-			SetBkColor(dc, bg);
-			SetTextColor(dc, fg);
-			return (LRESULT)br;
-		}
 		break;
+	case WM_CLOSE:
+		if (g_busy || g_info) {
+			if (!abort_run(hwnd))
+				return 0;
+		}
+		DestroyWindow(hwnd);
+		return 0;
 	case WM_DESTROY:
+		if (g_info_running) {
+			g_user_abort = 1;
+			InterlockedExchange(&g_abort, 1);
+			kill_child();
+			delete_abort_reports(g_target_base);
+		}
+		destroy_info();
+		destroy_help();
 		save_config(hwnd);
 		KillTimer(hwnd, 1);
 		if (g_fontBold) DeleteObject(g_fontBold);
@@ -1872,6 +2473,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
 	(void)prev;
 	(void)cmd;
 	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+	InitializeCriticalSection(&g_proclock);
 	memset(&wc, 0, sizeof(wc));
 	wc.cbSize = sizeof(wc);
 	wc.style = CS_HREDRAW | CS_VREDRAW;
@@ -1887,6 +2489,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
 		IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
 	if (!RegisterClassExA(&wc)) {
 		MessageBoxA(NULL, "Cannot register window class", "winfi", MB_OK | MB_ICONERROR);
+		DeleteCriticalSection(&g_proclock);
 		CoUninitialize();
 		return 1;
 	}
@@ -1910,6 +2513,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
 		char err[96];
 		snprintf(err, sizeof(err), "Cannot create window (error %lu)", (unsigned long)GetLastError());
 		MessageBoxA(NULL, err, "winfi", MB_OK | MB_ICONERROR);
+		DeleteCriticalSection(&g_proclock);
 		CoUninitialize();
 		return 1;
 	}
@@ -1920,11 +2524,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
 	UpdateWindow(hwnd);
 	SetForegroundWindow(hwnd);
 	while (GetMessage(&msg, NULL, 0, 0) > 0) {
-		if (!IsDialogMessage(hwnd, &msg)) {
-			TranslateMessage(&msg);
-			DispatchMessage(&msg);
-		}
+		if ((g_info && IsDialogMessage(g_info, &msg)) ||
+			(g_help && IsDialogMessage(g_help, &msg)) ||
+			IsDialogMessage(hwnd, &msg))
+			continue;
+		TranslateMessage(&msg);
+		DispatchMessage(&msg);
 	}
+	DeleteCriticalSection(&g_proclock);
 	CoUninitialize();
 	return (int)msg.wParam;
 }

@@ -23,7 +23,7 @@ const int SLEEP = 10000;	/* microseconds to wait before next check */
 const int RETRIES = 200;	/* number of retries to set read-only */
 
 /* Print help text */
-void help() {
+static void help(void) {
 	printf(
 		" _     _      _       _\n"
 		"| |__ | | ___| | ____| |\n"
@@ -53,7 +53,7 @@ void help() {
 }
 
 /* Get block device names without \n in array of strings */
-int get_devs(char devs[LISTLEN][STRLEN]) {
+static int get_devs(char devs[LISTLEN][STRLEN]) {
 	FILE *fh;
 	int n = 0;
 	char line[512];
@@ -87,7 +87,7 @@ static int valid_devname(const char *dev) {
 }
 
 /* Set block device to read only (BLKROSET, retry until udev creates /dev/NAME) */
-int setro(const char dev[STRLEN]) {
+static int setro(const char dev[STRLEN]) {
 	char path[STRLEN + 8];
 	int i, fd, ro = 1;
 
@@ -108,7 +108,7 @@ int setro(const char dev[STRLEN]) {
 }
 
 /* Check if string is in array of strings */
-int inarray(const char string[STRLEN], const char array[LISTLEN][STRLEN], const int n) {
+static int inarray(const char string[STRLEN], const char array[LISTLEN][STRLEN], const int n) {
 	for (int i=0; i<n; i++) if ( strcmp(string, array[i]) == 0 ) return i;
 	return -1;
 }

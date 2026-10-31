@@ -7,7 +7,7 @@
 
 [settings]
 filename = "%E_%D"
-min_window = "800x600"
+min_window = "640x640"
 examiner_name = ""
 description = ""
 notes = ""
