@@ -1,0 +1,1242 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""linfi -- Linux terminal UI for mkewf / chckewf.
+
+Stdlib only. UTF-8 and SSH friendly (curses + locale).
+Does not import the FallbackImager Python package.
+"""
+# Written for Linux terminals (local or SSH)
+# Author: Markus Thilo
+# E-mail: markus.thilo@proton.me
+# License: MIT
+
+from __future__ import annotations
+
+import curses
+import locale
+import os
+import re
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+VERSION = "0.1.0_2026-10-31"
+SPC = ("16", "32", "64", "128", "256", "512", "1024", "2048",
+       "4096", "8192", "16384", "32768")
+MEDIA = ("fixed", "removable", "optical", "memory")
+FLAGS = ("physical", "logical")
+MIN_W, MIN_H = 72, 22
+
+
+def app_dir() -> Path:
+	try:
+		return Path(sys.argv[0]).resolve().parent
+	except Exception:
+		return Path.cwd()
+
+
+def which_tool(name: str) -> str | None:
+	here = app_dir() / name
+	if here.is_file() and os.access(here, os.X_OK):
+		return str(here)
+	cwd = Path.cwd() / name
+	if cwd.is_file() and os.access(cwd, os.X_OK):
+		return str(cwd)
+	return shutil.which(name)
+
+
+def human_bytes(n: int) -> str:
+	units = ("B", "KiB", "MiB", "GiB", "TiB", "PiB")
+	v = float(n)
+	i = 0
+	while v >= 1024.0 and i < 5:
+		v /= 1024.0
+		i += 1
+	if i == 0:
+		return "%d B" % n
+	return "%.1f %s" % (v, units[i])
+
+
+def strip_ewf_ext(path: str) -> str:
+	p = path.rstrip()
+	if len(p) >= 4 and p[-4] == "." and p[-3] in "Ee" and p[-2].isalnum() and p[-1].isalnum():
+		return p[:-4]
+	return p
+
+
+def jobs_is_auto(s: str) -> bool:
+	t = (s or "").strip().lower()
+	return t in ("", "0", "auto")
+
+
+def jobs_arg(s: str) -> str:
+	return "0" if jobs_is_auto(s) else s.strip()
+
+
+def toml_escape(s: str) -> str:
+	return (s or "").replace("\\", "\\\\").replace('"', '\\"')
+
+
+def parse_toml_settings(text: str) -> dict[str, str]:
+	out: dict[str, str] = {}
+	in_settings = False
+	for raw in text.splitlines():
+		line = raw.strip()
+		if not line or line.startswith("#"):
+			continue
+		if line.startswith("["):
+			in_settings = line.strip("[]").strip() == "settings"
+			continue
+		if not in_settings or "=" not in line:
+			continue
+		key, val = line.split("=", 1)
+		key = key.strip()
+		val = val.strip()
+		if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+			val = val[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+		out[key] = val
+	return out
+
+
+class Settings:
+	def __init__(self) -> None:
+		self.filename = "%E_%D"
+		self.examiner_name = ""
+		self.description = ""
+		self.notes = ""
+		self.compression = "6"
+		self.jobs = "auto"
+		self.sectors_per_chunk = "64"
+		self.bytes_per_sector = ""
+		self.segment_size = "/40"
+		self.read_error_retries = "2"
+		self.media = "fixed"
+		self.flags = "physical"
+		self.verify = True
+
+	def path(self) -> Path:
+		return app_dir() / "linfi.config.toml"
+
+	def load(self) -> None:
+		p = self.path()
+		if not p.is_file():
+			return
+		try:
+			data = parse_toml_settings(p.read_text(encoding="utf-8"))
+		except OSError:
+			return
+		if "filename" in data:
+			self.filename = data["filename"] or "%E_%D"
+		self.examiner_name = data.get("examiner_name", self.examiner_name)
+		self.description = data.get("description", self.description)
+		self.notes = data.get("notes", self.notes)
+		if "compression" in data:
+			self.compression = data["compression"]
+		if "jobs" in data:
+			self.jobs = "auto" if jobs_is_auto(data["jobs"]) else data["jobs"]
+		if "sectors_per_chunk" in data:
+			self.sectors_per_chunk = data["sectors_per_chunk"]
+		if "bytes_per_sector" in data:
+			self.bytes_per_sector = data["bytes_per_sector"]
+		if "segment_size" in data:
+			self.segment_size = data["segment_size"]
+		if "read_error_retries" in data or "retries" in data:
+			self.read_error_retries = data.get("read_error_retries") or data.get("retries", "2")
+		if data.get("media") in MEDIA:
+			self.media = data["media"]
+		if data.get("flags") in FLAGS:
+			self.flags = data["flags"]
+		if "verify" in data:
+			self.verify = data["verify"].strip().lower() in ("1", "true", "yes")
+
+	def save(self, form: dict[str, str]) -> None:
+		body = (
+			"# Settings for FallbackImager (linfi)\n"
+			"# Portable: this file lives next to linfi.\n"
+			"# Updated when a task starts and when the app closes.\n"
+			"# filename: %C = case (-C), %E = evidence (-E), %D or %d = description (-D)\n"
+			"# Case number, evidence number, source and target paths are not stored.\n"
+			"\n"
+			"[settings]\n"
+			'filename = "%s"\n'
+			'examiner_name = "%s"\n'
+			'description = "%s"\n'
+			'notes = "%s"\n'
+			"compression = %s\n"
+			'jobs = "%s"\n'
+			'sectors_per_chunk = "%s"\n'
+			'bytes_per_sector = "%s"\n'
+			'segment_size = "%s"\n'
+			'read_error_retries = "%s"\n'
+			'media = "%s"\n'
+			'flags = "%s"\n'
+			"verify = %s\n"
+		) % (
+			toml_escape(self.filename),
+			toml_escape(form.get("examiner", "")),
+			toml_escape(form.get("desc", "")),
+			toml_escape(form.get("notes", "")),
+			form.get("comp", "6") or "6",
+			toml_escape("0" if jobs_is_auto(form.get("jobs", "")) else form.get("jobs", "0")),
+			toml_escape(form.get("spc", "64")),
+			toml_escape(form.get("bps", "")),
+			toml_escape(form.get("seg", "/40")),
+			toml_escape(form.get("retries", "2")),
+			form.get("media", "fixed"),
+			form.get("flags", "physical"),
+			"true" if self.verify else "false",
+		)
+		try:
+			self.path().write_text(body, encoding="utf-8")
+		except OSError:
+			pass
+
+
+def format_image_name(fmt: str, case: str, evidence: str, desc: str) -> str:
+	out: list[str] = []
+	i = 0
+	f = fmt or "%E_%D"
+	while i < len(f):
+		if f[i] == "%" and i + 1 < len(f):
+			c = f[i + 1]
+			if c == "%":
+				out.append("%")
+			elif c == "C":
+				out.append(case)
+			elif c == "E":
+				out.append(evidence)
+			elif c in "Dd":
+				out.append(desc)
+			else:
+				out.append(f[i])
+				i += 1
+				continue
+			i += 2
+			continue
+		out.append(f[i])
+		i += 1
+	name = "".join(out).strip() or "image"
+	return re.sub(r"[/\\]+", "_", name)
+
+
+def logical_block_size(name: str) -> str:
+	for p in (
+		Path("/sys/class/block") / name / "queue/logical_block_size",
+		Path("/sys/block") / name / "queue/logical_block_size",
+	):
+		try:
+			return p.read_text(encoding="ascii").strip()
+		except OSError:
+			pass
+	parent = re.sub(r"p?\d+$", "", name)
+	if parent != name:
+		return logical_block_size(parent)
+	return ""
+
+
+def _parse_lsblk_line(line: str) -> dict[str, str]:
+	return {k: v for k, v in re.findall(r'(\w+)="([^"]*)"', line)}
+
+
+def list_disks() -> list[dict[str, str]]:
+	rows: list[dict[str, str]] = []
+	try:
+		out = subprocess.check_output(
+			["lsblk", "-b", "-P", "-o",
+			 "NAME,PATH,SIZE,TYPE,FSTYPE,LABEL,MODEL,TRAN,MOUNTPOINT"],
+			stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+		)
+		for line in out.splitlines():
+			d = _parse_lsblk_line(line)
+			name = d.get("NAME", "")
+			if not name or name.startswith(("loop", "zram", "ram", "fd")):
+				continue
+			path = d.get("PATH") or ("/dev/" + name)
+			try:
+				size = int(d.get("SIZE") or "0")
+			except ValueError:
+				size = 0
+			rows.append({
+				"path": path,
+				"name": name,
+				"letters": d.get("MOUNTPOINT", ""),
+				"size": human_bytes(size) if size else "",
+				"type": d.get("TYPE", ""),
+				"fs": d.get("FSTYPE", ""),
+				"label": (d.get("LABEL") or d.get("MODEL") or "").strip(),
+				"bus": d.get("TRAN", ""),
+				"bps": logical_block_size(name),
+			})
+		return rows
+	except (OSError, subprocess.CalledProcessError):
+		pass
+	base = Path("/sys/class/block")
+	if not base.is_dir():
+		return rows
+	for p in sorted(base.iterdir()):
+		name = p.name
+		if name.startswith(("loop", "zram", "ram", "fd")):
+			continue
+		try:
+			sectors = int((p / "size").read_text().strip())
+		except (OSError, ValueError):
+			continue
+		path = "/dev/" + name
+		kind = "part" if (p / "partition").is_file() else "disk"
+		model = ""
+		for mp in (p / "device/model", p / "device/name"):
+			try:
+				model = mp.read_text(encoding="utf-8", errors="replace").strip()
+				if model:
+					break
+			except OSError:
+				pass
+		mnt = ""
+		try:
+			for line in Path("/proc/mounts").read_text(encoding="utf-8", errors="replace").splitlines():
+				dev = line.split(" ", 1)[0]
+				if dev == path:
+					mnt = line.split()[1]
+					break
+		except OSError:
+			pass
+		rows.append({
+			"path": path,
+			"name": name,
+			"letters": mnt,
+			"size": human_bytes(sectors * 512) if sectors else "",
+			"type": kind,
+			"fs": "",
+			"label": model,
+			"bus": "",
+			"bps": logical_block_size(name),
+		})
+	return rows
+
+
+def guess_media_flags(row: dict[str, str]) -> tuple[str, str]:
+	bus = (row.get("bus") or "").lower()
+	typ = (row.get("type") or "").lower()
+	if typ in ("rom", "optical"):
+		media = "optical"
+	elif bus == "usb" or typ == "rom":
+		media = "removable"
+	else:
+		media = "fixed"
+	flags = "physical" if typ in ("disk", "rom") else "logical"
+	return media, flags
+
+
+def build_mkewf_cmd(mkewf: str, form: dict[str, str]) -> list[str]:
+	cmd = [mkewf, "-c", form.get("comp") or "6", "-b", form.get("spc") or "64",
+	       "-m", form.get("media") or "fixed", "-M", form.get("flags") or "physical"]
+	pairs = (
+		("-C", form.get("case", "")),
+		("-E", form.get("evidence", "")),
+		("-e", form.get("examiner", "")),
+		("-D", form.get("desc", "")),
+		("-N", form.get("notes", "")),
+		("-j", jobs_arg(form.get("jobs", "auto"))),
+		("-P", form.get("bps", "")),
+		("-S", form.get("seg", "")),
+		("-r", form.get("retries", "")),
+		("-t", form.get("target", "")),
+	)
+	for flag, val in pairs:
+		if val:
+			cmd += [flag, val]
+	cmd.append(form.get("source", ""))
+	return cmd
+
+
+def build_chckewf_cmd(chckewf: str, form: dict[str, str], write_report: bool) -> list[str]:
+	cmd = [chckewf, "-j", jobs_arg(form.get("jobs", "auto"))]
+	if write_report:
+		cmd.append("-w")
+	cmd.append(form.get("target", ""))
+	return cmd
+
+
+HELP = """\
+linfi is the Linux terminal UI of FallbackImager. It writes and checks
+EnCase 6 EWF/E01 images with mkewf and chckewf from the same folder or
+PATH. Last settings are stored in linfi.config.toml next to linfi.
+No extra Python packages are required. UTF-8 terminals and SSH work.
+
+Disks and volumes
+Refresh the list, then select a disk, volume or partition to fill
+Source, bytes per sector, media type and physical/logical flags.
+File can set Source to a file instead of a device.
+
+Target
+Output path without extension (.E01 is added). Browse picks a name.
+Parent picks a folder, uses the folder name as the case number, asks
+for evidence and description, and builds the file name from the
+template in linfi.config.toml:
+  %C = case    %E = evidence    %D = description
+
+Required for acquisition: case number, examiner, description.
+Evidence and notes are optional.
+
+Options
+Compression (-c): zlib level 0-12 (default 6).
+Jobs (-j): worker threads. auto (0) uses max(3, CPUs/2).
+Sectors/chunk (-b), bytes/sector (-P), segment size (-S).
+A leading slash such as /40 splits the image into that many
+segments. Retries (-r) on read errors. Media (-m) and Flags (-M)
+are stored in the EWF header.
+
+Acquire
+Writes an EnCase 6 E01 image. MD5 is stored in the image.
+SHA-256 is computed as well.
+
+Acquire + verify
+Acquires, then verifies the new image with chckewf.
+
+Verify
+Checks an existing image. Uses Target if set, otherwise asks
+for an .E01 file. You can write .chck.txt and .chck.json reports.
+chckewf checks structure and compression, recomputes MD5 and
+SHA-256, and compares MD5 to the stored value. SHA-256 is
+printed only (not stored in EnCase 6).
+
+While a job runs, output is shown in this terminal. Stop asks
+for confirmation, then aborts. Reports from an aborted job are
+not kept.
+
+Keys
+Tab / arrows  move    Enter  activate    r  refresh disks
+q  quit (main)        s  stop (job)      ?  help
+"""
+
+
+def addclip(win, y: int, x: int, text: str, attr: int = 0) -> None:
+	h, w = win.getmaxyx()
+	if y < 0 or y >= h or x < 0 or x >= w - 1:
+		return
+	text = (text or "").replace("\t", " ").replace("\r", " ").replace("\n", " ")
+	win.addnstr(y, x, text, w - x - 1, attr)
+
+
+def strip_ansi(s: str) -> str:
+	out: list[str] = []
+	i = 0
+	while i < len(s):
+		if s[i] == "\x1b" and i + 1 < len(s) and s[i + 1] == "[":
+			i += 2
+			while i < len(s) and s[i] not in "Km":
+				i += 1
+			if i < len(s):
+				i += 1
+			continue
+		if s[i] == "\x1b":
+			i += 1
+			continue
+		out.append(s[i])
+		i += 1
+	return "".join(out)
+
+
+class App:
+	FIELDS = (
+		"source", "target", "case", "evidence", "examiner", "desc", "notes",
+		"comp", "jobs", "spc", "bps", "seg", "retries", "media", "flags",
+	)
+	LABELS = {
+		"source": "Source",
+		"target": "Target",
+		"case": "Case * (-C)",
+		"evidence": "Evidence (-E)",
+		"examiner": "Examiner * (-e)",
+		"desc": "Description * (-D)",
+		"notes": "Notes (-N)",
+		"comp": "Compression (-c)",
+		"jobs": "Jobs (-j)",
+		"spc": "Sectors/chunk (-b)",
+		"bps": "Bytes/sector (-P)",
+		"seg": "Segment size (-S)",
+		"retries": "Retries (-r)",
+		"media": "Media (-m)",
+		"flags": "Flags (-M)",
+	}
+
+	def __init__(self) -> None:
+		self.settings = Settings()
+		self.settings.load()
+		self.form = {
+			"source": "",
+			"target": "",
+			"case": "",
+			"evidence": "",
+			"examiner": self.settings.examiner_name,
+			"desc": self.settings.description,
+			"notes": self.settings.notes,
+			"comp": self.settings.compression if self.settings.compression.isdigit() else "6",
+			"jobs": self.settings.jobs,
+			"spc": self.settings.sectors_per_chunk if self.settings.sectors_per_chunk in SPC else "64",
+			"bps": self.settings.bytes_per_sector,
+			"seg": self.settings.segment_size,
+			"retries": self.settings.read_error_retries,
+			"media": self.settings.media,
+			"flags": self.settings.flags,
+		}
+		self.disks: list[dict[str, str]] = []
+		self.disk_sel = 0
+		self.disk_top = 0
+		self.focus = "disks"
+		self.edit_cur = 0
+		self.msg = ""
+		self.msg_err = False
+
+	def focus_list(self) -> list[str]:
+		return ["disks"] + list(self.FIELDS) + [
+			"file", "browse", "parent", "refresh",
+			"acquire", "acqver", "verify", "help", "quit",
+		]
+
+	def cycle_focus(self, step: int) -> None:
+		order = self.focus_list()
+		try:
+			i = order.index(self.focus)
+		except ValueError:
+			i = 0
+		self.focus = order[(i + step) % len(order)]
+		if self.focus in self.FIELDS:
+			self.edit_cur = len(self.form[self.focus])
+
+	def refresh_disks(self) -> None:
+		self.disks = list_disks()
+		if self.disk_sel >= len(self.disks):
+			self.disk_sel = max(0, len(self.disks) - 1)
+		self.msg = "%d disks and volumes" % len(self.disks)
+		self.msg_err = False
+
+	def apply_disk(self) -> None:
+		if not self.disks:
+			return
+		d = self.disks[self.disk_sel]
+		self.form["source"] = d["path"]
+		if d.get("bps"):
+			self.form["bps"] = d["bps"]
+		media, flags = guess_media_flags(d)
+		self.form["media"] = media
+		self.form["flags"] = flags
+		self.msg = "Source set to %s" % d["path"]
+		self.msg_err = False
+
+	def set_msg(self, text: str, err: bool = False) -> None:
+		self.msg = text
+		self.msg_err = err
+
+
+def draw_main(stdscr, app: App) -> None:
+	stdscr.erase()
+	h, w = stdscr.getmaxyx()
+	rev = curses.A_REVERSE
+	bold = curses.A_BOLD
+	addclip(stdscr, 0, 1, "FallbackImager for Linux  %s" % VERSION, bold)
+	addclip(stdscr, 0, max(1, w - 28), "?:Help  q:Quit", curses.A_DIM)
+
+	y = 2
+	addclip(stdscr, y, 1, "Disks and volumes", bold)
+	rf_attr = rev if app.focus == "refresh" else 0
+	addclip(stdscr, y, max(1, w - 12), "[Refresh]", rf_attr)
+	y += 1
+	list_h = max(4, h - 18)
+	if app.disk_sel < app.disk_top:
+		app.disk_top = app.disk_sel
+	if app.disk_sel >= app.disk_top + list_h:
+		app.disk_top = app.disk_sel - list_h + 1
+	if not app.disks:
+		addclip(stdscr, y, 1, "(no block devices, r to refresh)")
+	for i, d in enumerate(app.disks[app.disk_top: app.disk_top + list_h]):
+		idx = app.disk_top + i
+		line = "%-14s %-12s %10s  %-5s %-6s %-s %s" % (
+			d["path"], d["letters"][:12], d["size"], d["type"][:5],
+			d["fs"][:6], d["label"][:18], d["bus"],
+		)
+		attr = 0
+		if idx == app.disk_sel:
+			attr |= rev if app.focus == "disks" else bold
+		addclip(stdscr, y + i, 1, line, attr)
+
+	y = 3 + list_h + 1
+	lab_w = 20
+
+	def field_row(row: int, key: str, extra: str | None = None, extra_focus: str | None = None) -> None:
+		lab = app.LABELS[key]
+		addclip(stdscr, row, 1, lab)
+		val = app.form[key]
+		fw = w - lab_w - (16 if extra else 3)
+		if fw < 8:
+			fw = 8
+		shown = val
+		attr = curses.A_UNDERLINE
+		if app.focus == key:
+			attr |= rev
+			if len(shown) > fw - 1:
+				shown = shown[-(fw - 1):]
+		else:
+			if len(shown) > fw:
+				shown = shown[: fw - 1] + ">"
+		addclip(stdscr, row, lab_w, shown.ljust(min(fw, w - lab_w - 2)), attr)
+		if extra:
+			ea = rev if app.focus == extra_focus else 0
+			addclip(stdscr, row, w - 14, extra, ea)
+
+	field_row(y, "source", "[File]", "file"); y += 1
+	field_row(y, "target", "[Browse]", "browse"); y += 1
+	field_row(y, "case", "[Parent]", "parent"); y += 1
+	field_row(y, "evidence"); y += 1
+	field_row(y, "examiner"); y += 1
+	field_row(y, "desc"); y += 1
+	field_row(y, "notes"); y += 1
+
+	opt = (
+		("comp", 8), ("jobs", 8), ("spc", 8), ("bps", 8),
+		("seg", 10), ("retries", 6), ("media", 12), ("flags", 12),
+	)
+	x = 1
+	for key, vw in opt:
+		lab = app.LABELS[key] + " "
+		addclip(stdscr, y, x, lab)
+		x += len(lab)
+		val = app.form[key]
+		attr = rev if app.focus == key else curses.A_UNDERLINE
+		addclip(stdscr, y, x, val.ljust(vw)[:vw], attr)
+		x += vw + 2
+		if x > w - 18:
+			y += 1
+			x = 1
+	y += 2
+	btns = (
+		("acquire", "[Acquire]"),
+		("acqver", "[Acquire + verify]"),
+		("verify", "[Verify]"),
+		("help", "[Help]"),
+		("quit", "[Quit]"),
+	)
+	x = 1
+	for key, lab in btns:
+		attr = rev if app.focus == key else 0
+		addclip(stdscr, y, x, lab, attr)
+		x += len(lab) + 2
+	status = app.msg or "Tab/arrows move  Enter select  type to edit"
+	attr = curses.A_REVERSE if app.msg_err else curses.A_DIM
+	addclip(stdscr, h - 1, 1, status, attr)
+	stdscr.noutrefresh()
+	curses.doupdate()
+
+
+def edit_field(app: App, key: str, ch: int) -> None:
+	val = app.form[key]
+	cur = min(app.edit_cur, len(val))
+	if ch in (curses.KEY_BACKSPACE, 127, 8):
+		if cur:
+			app.form[key] = val[: cur - 1] + val[cur:]
+			app.edit_cur = cur - 1
+		return
+	if ch == curses.KEY_DC:
+		app.form[key] = val[:cur] + val[cur + 1:]
+		return
+	if ch == curses.KEY_LEFT:
+		app.edit_cur = max(0, cur - 1)
+		return
+	if ch == curses.KEY_RIGHT:
+		app.edit_cur = min(len(val), cur + 1)
+		return
+	if ch in (curses.KEY_HOME, 1):
+		app.edit_cur = 0
+		return
+	if ch in (curses.KEY_END, 5):
+		app.edit_cur = len(val)
+		return
+	if 32 <= ch <= 126:
+		app.form[key] = val[:cur] + chr(ch) + val[cur:]
+		app.edit_cur = cur + 1
+
+
+def cycle_combo(app: App, key: str, step: int) -> None:
+	if key == "comp":
+		opts = [str(i) for i in range(13)]
+	elif key == "spc":
+		opts = list(SPC)
+	elif key == "media":
+		opts = list(MEDIA)
+	elif key == "flags":
+		opts = list(FLAGS)
+	else:
+		return
+	cur = app.form[key]
+	try:
+		i = opts.index(cur)
+	except ValueError:
+		i = 0
+	app.form[key] = opts[(i + step) % len(opts)]
+
+
+def modal_text(stdscr, title: str, prompt: str, initial: str = "") -> str | None:
+	buf = initial
+	cur = len(buf)
+	while True:
+		h, w = stdscr.getmaxyx()
+		bw = min(w - 4, max(40, len(prompt) + 8, 56))
+		bh = 8
+		y = max(0, (h - bh) // 2)
+		x = max(0, (w - bw) // 2)
+		win = stdscr.derwin(bh, bw, y, x)
+		win.erase()
+		win.box()
+		addclip(win, 0, 2, " " + title + " ", curses.A_BOLD)
+		addclip(win, 2, 2, prompt)
+		shown = buf
+		inner = bw - 6
+		if len(shown) > inner:
+			shown = shown[-inner:]
+		addclip(win, 3, 2, shown.ljust(inner), curses.A_REVERSE)
+		addclip(win, 5, 2, "Enter=OK  Esc=Cancel")
+		win.move(3, 2 + min(cur, inner - 1))
+		win.noutrefresh()
+		curses.doupdate()
+		ch = stdscr.getch()
+		if ch in (27,):
+			return None
+		if ch in (10, 13, curses.KEY_ENTER):
+			return buf.strip()
+		if ch in (curses.KEY_BACKSPACE, 127, 8):
+			if cur:
+				buf = buf[: cur - 1] + buf[cur:]
+				cur -= 1
+		elif ch == curses.KEY_DC:
+			buf = buf[:cur] + buf[cur + 1:]
+		elif ch == curses.KEY_LEFT:
+			cur = max(0, cur - 1)
+		elif ch == curses.KEY_RIGHT:
+			cur = min(len(buf), cur + 1)
+		elif 32 <= ch <= 126:
+			buf = buf[:cur] + chr(ch) + buf[cur:]
+			cur += 1
+
+
+def modal_choice(stdscr, title: str, body: str, options: tuple[str, ...]) -> str | None:
+	sel = 0
+	lines = body.split("\n")
+	while True:
+		h, w = stdscr.getmaxyx()
+		opt = "   ".join(
+			("[ %s ]" % o if i == sel else "  %s  " % o)
+			for i, o in enumerate(options)
+		)
+		bw = min(w - 4, max(len(title) + 4, max((len(x) for x in lines), default=8), len(opt) + 4, 40))
+		bh = min(h - 2, len(lines) + 6)
+		y = max(0, (h - bh) // 2)
+		x = max(0, (w - bw) // 2)
+		win = stdscr.derwin(bh, bw, y, x)
+		win.erase()
+		win.box()
+		addclip(win, 0, 2, " " + title + " ", curses.A_BOLD)
+		for i, line in enumerate(lines[: bh - 5]):
+			addclip(win, i + 2, 2, line)
+		addclip(win, bh - 2, 2, opt, curses.A_BOLD)
+		win.noutrefresh()
+		curses.doupdate()
+		ch = stdscr.getch()
+		if ch in (27, ord("q")):
+			return None
+		if ch in (curses.KEY_LEFT, curses.KEY_BTAB, 9) and ch != 9:
+			sel = (sel - 1) % len(options)
+		elif ch in (curses.KEY_RIGHT, 9):
+			sel = (sel + 1) % len(options)
+		elif ch in (10, 13, curses.KEY_ENTER, 32):
+			return options[sel]
+
+
+def browse_path(stdscr, start: str, want_dir: bool, ewf_only: bool = False) -> str | None:
+	cur = Path(start).expanduser() if start else Path.cwd()
+	if cur.is_file():
+		cur = cur.parent
+	if not cur.is_dir():
+		cur = Path.cwd()
+	sel = 0
+	top = 0
+	while True:
+		try:
+			names = sorted(cur.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
+		except OSError:
+			names = []
+		if ewf_only:
+			names = [p for p in names if p.is_dir() or p.suffix.lower() in (".e01", ".e02", ".ex01")]
+		entries = [Path("..")] + names
+		h, w = stdscr.getmaxyx()
+		bh = min(h - 2, max(10, h - 6))
+		bw = min(w - 2, max(40, w - 6))
+		y = max(0, (h - bh) // 2)
+		x = max(0, (w - bw) // 2)
+		win = stdscr.derwin(bh, bw, y, x)
+		win.erase()
+		win.box()
+		addclip(win, 0, 2, " Browse ", curses.A_BOLD)
+		addclip(win, 1, 2, str(cur), curses.A_DIM)
+		view_h = bh - 5
+		if sel < top:
+			top = sel
+		if sel >= top + view_h:
+			top = sel - view_h + 1
+		for i, p in enumerate(entries[top: top + view_h]):
+			idx = top + i
+			label = "../" if p.name == ".." else (p.name + ("/" if p.is_dir() else ""))
+			attr = curses.A_REVERSE if idx == sel else 0
+			addclip(win, 2 + i, 2, label, attr)
+		hint = "Enter open/select  Esc cancel"
+		if want_dir:
+			hint += "  Space use this folder"
+		addclip(win, bh - 2, 2, hint)
+		win.noutrefresh()
+		curses.doupdate()
+		ch = stdscr.getch()
+		if ch in (27,):
+			return None
+		if ch in (curses.KEY_UP, ord("k")):
+			sel = max(0, sel - 1)
+		elif ch in (curses.KEY_DOWN, ord("j")):
+			sel = min(len(entries) - 1, sel + 1)
+		elif ch == curses.KEY_PPAGE:
+			sel = max(0, sel - view_h)
+		elif ch == curses.KEY_NPAGE:
+			sel = min(len(entries) - 1, sel + view_h)
+		elif ch == 32 and want_dir:
+			return str(cur)
+		elif ch in (10, 13, curses.KEY_ENTER):
+			if not entries:
+				continue
+			p = entries[sel]
+			if p.name == "..":
+				cur = cur.parent
+				sel = top = 0
+			elif p.is_dir():
+				cur = p
+				sel = top = 0
+			elif not want_dir:
+				return str(p)
+
+
+def show_help(stdscr) -> None:
+	lines = HELP.splitlines()
+	top = 0
+	while True:
+		h, w = stdscr.getmaxyx()
+		stdscr.erase()
+		addclip(stdscr, 0, 1, "Help  (q or Esc to close)", curses.A_BOLD)
+		view = h - 3
+		for i, line in enumerate(lines[top: top + view]):
+			addclip(stdscr, 2 + i, 1, line)
+		addclip(stdscr, h - 1, 1, "Up/Down scroll", curses.A_DIM)
+		stdscr.noutrefresh()
+		curses.doupdate()
+		ch = stdscr.getch()
+		if ch in (27, ord("q"), 10, 13):
+			return
+		if ch in (curses.KEY_UP, ord("k")):
+			top = max(0, top - 1)
+		elif ch in (curses.KEY_DOWN, ord("j")):
+			top = min(max(0, len(lines) - view), top + 1)
+		elif ch == curses.KEY_PPAGE:
+			top = max(0, top - view)
+		elif ch == curses.KEY_NPAGE:
+			top = min(max(0, len(lines) - view), top + view)
+
+
+def delete_if_new(path: Path, started: float) -> None:
+	try:
+		if path.is_file() and path.stat().st_mtime >= started - 1:
+			path.unlink()
+	except OSError:
+		pass
+
+
+def delete_abort_reports(target: str, started: float) -> None:
+	if not target:
+		return
+	base = Path(strip_ewf_ext(target))
+	for ext in (".txt", ".json", ".chck.txt", ".chck.json"):
+		delete_if_new(Path(str(base) + ext), started)
+
+
+def run_job(stdscr, app: App, phases: list[tuple[str, list[str]]], verify_only: bool) -> None:
+	started = time.time()
+	target = app.form.get("target", "")
+	out_lines: list[str] = []
+	status = "Verifying..." if verify_only else "Acquiring..."
+	phase_i = 0
+	proc: subprocess.Popen | None = None
+	buf = ""
+	user_abort = False
+	finished = False
+	exit_code = 0
+
+	def start_phase(i: int) -> None:
+		nonlocal proc, status, buf
+		title, cmd = phases[i]
+		status = title
+		out_lines.append(" ".join(cmd))
+		try:
+			proc = subprocess.Popen(
+				cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+				text=True, encoding="utf-8", errors="replace",
+				bufsize=1,
+			)
+		except OSError as e:
+			out_lines.append("linfi: cannot start: %s" % e)
+			proc = None
+		buf = ""
+
+	start_phase(0)
+	stdscr.nodelay(True)
+	try:
+		while True:
+			h, w = stdscr.getmaxyx()
+			stdscr.erase()
+			addclip(stdscr, 0, 1, status, curses.A_BOLD | curses.A_REVERSE)
+			view_h = max(3, h - 3)
+			shown = out_lines[-view_h:]
+			for i, line in enumerate(shown):
+				addclip(stdscr, 2 + i, 1, line)
+			if finished:
+				addclip(stdscr, h - 1, 1, "Enter/q: Close", curses.A_DIM)
+			else:
+				addclip(stdscr, h - 1, 1, "s/Esc: Stop", curses.A_DIM)
+			stdscr.noutrefresh()
+			curses.doupdate()
+
+			if proc and proc.stdout:
+				try:
+					r, _, _ = select.select([proc.stdout], [], [], 0.05)
+				except (ValueError, OSError):
+					r = []
+				if r:
+					chunk = proc.stdout.read(4096)
+					if chunk:
+						chunk = strip_ansi(chunk.replace("\r\n", "\n"))
+						buf += chunk
+						while "\n" in buf or "\r" in buf:
+							nl = buf.find("\n")
+							cr = buf.find("\r")
+							if nl < 0:
+								cut, sep = cr, "\r"
+							elif cr < 0 or nl < cr:
+								cut, sep = nl, "\n"
+							else:
+								cut, sep = cr, "\r"
+							line = buf[:cut]
+							buf = buf[cut + 1:]
+							if not line:
+								continue
+							if sep == "\r" or line.startswith("..."):
+								if out_lines and (out_lines[-1].startswith("...") or out_lines[-1].startswith("Writing ") or out_lines[-1].startswith("Verifying ")):
+									if line.startswith("...") or line.startswith("Writing ") or line.startswith("Verifying "):
+										out_lines[-1] = line
+										continue
+								out_lines.append(line)
+							else:
+								out_lines.append(line)
+					elif proc.poll() is not None:
+						if buf.strip():
+							out_lines.append(buf.strip())
+							buf = ""
+			if proc and proc.poll() is not None and not finished:
+				exit_code = proc.returncode if proc.returncode is not None else 1
+				proc = None
+				if user_abort:
+					delete_abort_reports(target, started)
+					status = "Stopped"
+					finished = True
+				elif exit_code != 0:
+					status = "ERROR - exit %d" % exit_code
+					finished = True
+				else:
+					phase_i += 1
+					if phase_i < len(phases):
+						start_phase(phase_i)
+					else:
+						status = "SUCCESS"
+						finished = True
+
+			ch = stdscr.getch()
+			if ch == curses.ERR:
+				if not proc and not finished:
+					finished = True
+				continue
+			if finished and ch in (10, 13, 27, ord("q"), curses.KEY_ENTER):
+				break
+			if (not finished) and ch in (27, ord("s"), ord("q")):
+				q = "Are you sure you want to abort the %s?" % (
+					"verification" if (verify_only or phase_i > 0) else "acquisition")
+				ans = modal_choice(stdscr, "linfi", q, ("Yes", "No"))
+				if ans == "Yes":
+					user_abort = True
+					if proc:
+						proc.send_signal(signal.SIGINT)
+						try:
+							proc.wait(timeout=2)
+						except subprocess.TimeoutExpired:
+							proc.kill()
+					delete_abort_reports(target, started)
+					status = "Stopped"
+					finished = True
+	finally:
+		stdscr.nodelay(False)
+		if proc and proc.poll() is None:
+			proc.send_signal(signal.SIGINT)
+			try:
+				proc.wait(timeout=1)
+			except subprocess.TimeoutExpired:
+				proc.kill()
+
+
+def validate_acquire(app: App) -> str | None:
+	if not app.form["source"].strip():
+		return "Select a disk or source file."
+	if not app.form["case"].strip() or not app.form["examiner"].strip() or not app.form["desc"].strip():
+		return "Case number, description and examiner name are required."
+	if not app.form["target"].strip():
+		return "Set a target path (without extension)."
+	src = Path(app.form["source"])
+	if not src.exists():
+		return "Source does not exist."
+	if src.is_block_device() and not os.access(src, os.R_OK):
+		return "Source is not readable (try sudo)."
+	if not which_tool("mkewf"):
+		return "mkewf not found next to linfi or in PATH."
+	return None
+
+
+def start_acquire(stdscr, app: App, verify_after: bool) -> None:
+	err = validate_acquire(app)
+	if err:
+		app.set_msg(err, True)
+		return
+	mk = which_tool("mkewf")
+	ck = which_tool("chckewf")
+	if verify_after and not ck:
+		app.set_msg("chckewf not found next to linfi or in PATH.", True)
+		return
+	app.settings.save(app.form)
+	phases = [("Acquiring...", build_mkewf_cmd(mk, app.form))]
+	if verify_after:
+		phases.append(("Verifying...", build_chckewf_cmd(ck, app.form, False)))
+	run_job(stdscr, app, phases, False)
+	app.set_msg("Job finished")
+
+
+def start_verify(stdscr, app: App) -> None:
+	ck = which_tool("chckewf")
+	if not ck:
+		app.set_msg("chckewf not found next to linfi or in PATH.", True)
+		return
+	target = app.form["target"].strip()
+	if not target:
+		picked = browse_path(stdscr, str(Path.cwd()), False, ewf_only=True)
+		if not picked:
+			return
+		app.form["target"] = strip_ewf_ext(picked)
+		target = app.form["target"]
+	ans = modal_choice(
+		stdscr, "Verify",
+		"Write chckewf report files (.chck.txt and .chck.json) using -w?\n"
+		"Yes: verify and write reports\n"
+		"No: verify only, no report files",
+		("Yes", "No", "Cancel"),
+	)
+	if ans in (None, "Cancel"):
+		return
+	app.settings.save(app.form)
+	run_job(stdscr, app, [("Verifying...", build_chckewf_cmd(ck, app.form, ans == "Yes"))], True)
+	app.set_msg("Job finished")
+
+
+def apply_parent(stdscr, app: App) -> None:
+	start = app.form["target"] or str(Path.cwd())
+	folder = browse_path(stdscr, start, True)
+	if not folder:
+		return
+	case = Path(folder).name
+	if not case:
+		return
+	ev = app.form["evidence"]
+	desc = app.form["desc"]
+	exam = app.form["examiner"]
+	if not ev.strip() or not desc.strip():
+		ev2 = modal_text(stdscr, "Evidence and description", "Evidence number (-E)", ev)
+		if ev2 is None:
+			return
+		desc2 = modal_text(stdscr, "Evidence and description", "Description (-D)", desc)
+		if desc2 is None:
+			return
+		ev, desc = ev2, desc2
+	if not exam.strip():
+		ex2 = modal_text(stdscr, "Examiner", "Examiner name (-e)", exam)
+		if ex2 is None:
+			return
+		exam = ex2
+	app.form["case"] = case
+	app.form["evidence"] = ev
+	app.form["desc"] = desc
+	app.form["examiner"] = exam
+	name = format_image_name(app.settings.filename, case, ev, desc)
+	app.form["target"] = str(Path(folder) / name)
+	app.set_msg("Target set to %s" % app.form["target"])
+
+
+def handle_activate(stdscr, app: App) -> bool:
+	f = app.focus
+	if f == "disks":
+		app.apply_disk()
+	elif f == "refresh":
+		app.refresh_disks()
+	elif f == "file":
+		picked = browse_path(stdscr, app.form["source"] or str(Path.cwd()), False)
+		if picked:
+			app.form["source"] = picked
+	elif f == "browse":
+		picked = browse_path(stdscr, app.form["target"] or str(Path.cwd()), False)
+		if picked:
+			app.form["target"] = strip_ewf_ext(picked)
+	elif f == "parent":
+		apply_parent(stdscr, app)
+	elif f == "acquire":
+		start_acquire(stdscr, app, False)
+	elif f == "acqver":
+		start_acquire(stdscr, app, True)
+	elif f == "verify":
+		start_verify(stdscr, app)
+	elif f == "help":
+		show_help(stdscr)
+	elif f == "quit":
+		return True
+	return False
+
+
+def main_loop(stdscr) -> None:
+	curses.curs_set(0)
+	curses.use_default_colors()
+	stdscr.keypad(True)
+	stdscr.timeout(200)
+	app = App()
+	app.refresh_disks()
+	while True:
+		h, w = stdscr.getmaxyx()
+		if w < MIN_W or h < MIN_H:
+			stdscr.erase()
+			addclip(stdscr, 0, 1, "Terminal too small (need %dx%d). Resize or q to quit." % (MIN_W, MIN_H))
+			stdscr.noutrefresh()
+			curses.doupdate()
+			ch = stdscr.getch()
+			if ch in (ord("q"), 27):
+				return
+			continue
+		draw_main(stdscr, app)
+		ch = stdscr.getch()
+		if ch in (curses.ERR, curses.KEY_RESIZE):
+			continue
+		if ch in (ord("q"),) and app.focus not in app.FIELDS:
+			if modal_choice(stdscr, "linfi", "Quit linfi?", ("Yes", "No")) == "Yes":
+				app.settings.save(app.form)
+				return
+			continue
+		if ch in (ord("?"), curses.KEY_F1):
+			show_help(stdscr)
+			continue
+		if ch in (ord("r"),) and app.focus not in app.FIELDS:
+			app.refresh_disks()
+			continue
+		if ch in (9,):
+			app.cycle_focus(1)
+			continue
+		if ch == curses.KEY_BTAB:
+			app.cycle_focus(-1)
+			continue
+		if ch in (10, 13, curses.KEY_ENTER):
+			if handle_activate(stdscr, app):
+				app.settings.save(app.form)
+				return
+			continue
+		if app.focus == "disks":
+			if ch in (curses.KEY_UP, ord("k")):
+				app.disk_sel = max(0, app.disk_sel - 1)
+			elif ch in (curses.KEY_DOWN, ord("j")):
+				app.disk_sel = min(max(0, len(app.disks) - 1), app.disk_sel + 1)
+			elif ch == curses.KEY_PPAGE:
+				app.disk_sel = max(0, app.disk_sel - 8)
+			elif ch == curses.KEY_NPAGE:
+				app.disk_sel = min(max(0, len(app.disks) - 1), app.disk_sel + 8)
+			continue
+		if app.focus in ("comp", "spc", "media", "flags"):
+			if ch in (curses.KEY_LEFT,):
+				cycle_combo(app, app.focus, -1)
+			elif ch in (curses.KEY_RIGHT,):
+				cycle_combo(app, app.focus, 1)
+			elif 32 <= ch <= 126:
+				edit_field(app, app.focus, ch)
+			continue
+		if app.focus in app.FIELDS:
+			if ch in (curses.KEY_UP,):
+				app.cycle_focus(-1)
+			elif ch in (curses.KEY_DOWN,):
+				app.cycle_focus(1)
+			else:
+				edit_field(app, app.focus, ch)
+			continue
+		if ch in (curses.KEY_LEFT, curses.KEY_UP):
+			app.cycle_focus(-1)
+		elif ch in (curses.KEY_RIGHT, curses.KEY_DOWN):
+			app.cycle_focus(1)
+
+
+def cli_help() -> None:
+	print("linfi %s" % VERSION)
+	print()
+	print("Linux terminal UI for mkewf / chckewf. Stdlib only.")
+	print("Run in a UTF-8 terminal (local or SSH).")
+	print()
+	print("Usage: linfi [-h] [-V]")
+	print("  -h, --help     this help")
+	print("  -V             version")
+	print()
+	print("Looks for mkewf and chckewf next to this script, then in PATH.")
+	print("Settings: %s" % (app_dir() / "linfi.config.toml"))
+
+
+def main(argv: list[str] | None = None) -> int:
+	argv = list(sys.argv[1:] if argv is None else argv)
+	if argv and argv[0] in ("-h", "--help"):
+		cli_help()
+		return 0
+	if argv and argv[0] in ("-V", "--version"):
+		print("linfi %s" % VERSION)
+		return 0
+	os.environ.setdefault("TERM", "xterm")
+	try:
+		locale.setlocale(locale.LC_ALL, "")
+	except locale.Error:
+		try:
+			locale.setlocale(locale.LC_ALL, "C.UTF-8")
+		except locale.Error:
+			pass
+	if not sys.stdin.isatty() or not sys.stdout.isatty():
+		print("linfi needs a terminal (local or SSH).", file=sys.stderr)
+		return 1
+	try:
+		curses.wrapper(main_loop)
+	except curses.error as e:
+		print("linfi: terminal UI failed (%s)." % e, file=sys.stderr)
+		print("Set TERM=xterm or TERM=xterm-256color and retry.", file=sys.stderr)
+		return 1
+	return 0
+
+
+if __name__ == "__main__":
+	sys.exit(main())
