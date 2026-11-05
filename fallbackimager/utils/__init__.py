@@ -9,7 +9,7 @@ __description__ = "Basic utilities for FallbackImager"
 from subprocess import Popen, PIPE, run
 from platform import node, system, release, machine
 from threading import Thread
-from os import getuid, getlogin, getpid
+from os import environ, getuid, getlogin, getpid
 from time import time
 from hashlib import md5
 from base64 import b32encode
@@ -47,6 +47,23 @@ class CoreUtils:
 			if not access(path, R_OK):
 				return False
 		return True
+
+	@staticmethod
+	def login_user() -> str:
+		"""Login / sudo user, not root when the TUI was started with sudo."""
+		try:
+			name = getlogin()
+			if name:
+				return name
+		except OSError:
+			pass
+		if env := environ.get("SUDO_USER"):
+			return env
+		try:
+			from pwd import getpwuid
+			return getpwuid(getuid()).pw_name
+		except Exception:
+			return "root" if CoreUtils.i_am_root() else "nobody"
 
 	@staticmethod
 	def get_pid(name: str) -> Generator[int, ...]:
@@ -316,39 +333,89 @@ class CoreUtils:
 
 	### root / sudo required ###
 
-	def __init__(self, password: str | None = None):
-		"""Generate object to use shell commands that need root privileges"""
-		self._sudo = True
+	def __init__(self, password: str | None = None, sudo: bool = True):
+		"""Generate object to use shell commands that may need root privileges.
+
+		sudo=False keeps every command as the current user. sudo=True uses sudo
+		when the process is not already root (password unless NOPASSWD).
+		The TUI password is taken at most once; later sudo uses a cached ticket.
+		"""
+		self._sudo = False
 		self._password = None
+		self._sudo_cached = False
 		if self.i_am_root():
-			self._sudo = False
 			return
+		if not sudo:
+			return
+		self._sudo = True
 		if self._sudo_works():
 			self._password = None
+			self._sudo_cached = True
 			return
 		if not password:
 			raise OSError("Password for sudo is required")
 		self._password = password
 		if self._sudo_works():
+			self._sudo_cached = True
 			return
 		raise OSError("Password for sudo does not work")
 
-	def _gen_cmd(self, cmd: list[str, ...]) -> list[str, ...]:
-		"""Build a command to run as subprocess from args"""
-		popen_cmd = list()
-		if self._sudo:
-			popen_cmd.append("sudo")
-			if self._password:
-				popen_cmd.extend(["-S", "-k"])
-			else:
-				popen_cmd.append("-n")
-		for arg in cmd:
-			popen_cmd.append(f"{arg}")
-		return popen_cmd
+	def has_sudo(self) -> bool:
+		"""True if commands can run as root (already root, or sudo is enabled)."""
+		return self.i_am_root() or bool(self._sudo)
 
-	def gen_repr(self, cmd: list[str, ...]) -> str:
+	def set_sudo(self, password: str | None = None) -> None:
+		"""Enable sudo. Raises OSError if a password is required and wrong."""
+		if self.i_am_root():
+			self._sudo = False
+			self._password = None
+			self._sudo_cached = False
+			return
+		prev = (self._sudo, self._password, self._sudo_cached)
+		self._sudo = True
+		self._password = password
+		self._sudo_cached = False
+		if self._sudo_works():
+			self._sudo_cached = True
+			if not password:
+				self._password = None
+			return
+		self._sudo, self._password, self._sudo_cached = prev
+		if not password:
+			raise OSError("Password for sudo is required")
+		raise OSError("Password for sudo does not work")
+
+	def _use_root(self, as_root: bool | None) -> bool:
+		"""Whether to prefix sudo. Already-root never uses a sudo wrapper."""
+		if self.i_am_root():
+			return False
+		if as_root is False:
+			return False
+		if as_root is True:
+			return True
+		return bool(self._sudo)
+
+	def _root_argv(self, cmd: list[str, ...], feed_password: bool) -> list[str, ...]:
+		"""sudo argv. Cached ticket uses -n. Password is fed with -S, never -k."""
+		argv = ["sudo"]
+		if feed_password and self._password:
+			argv.append("-S")
+		else:
+			argv.append("-n")
+		argv.extend(f"{arg}" for arg in cmd)
+		return argv
+
+	def _gen_cmd(self, cmd: list[str, ...], as_root: bool | None = None) -> list[str, ...]:
+		"""Build a command to run as subprocess from args"""
+		plain = [f"{arg}" for arg in cmd]
+		if not self._use_root(as_root):
+			return plain
+		feed = bool(self._password) and not self._sudo_cached
+		return self._root_argv(plain, feed)
+
+	def gen_repr(self, cmd: list[str, ...], as_root: bool | None = None) -> str:
 		"""Generate readable command from args"""
-		repr = ['sudo'] if self._sudo else []
+		repr = ['sudo'] if self._use_root(as_root) else []
 		repr.extend(f"{arg}" for arg in cmd)
 		return join_cmd(repr)
 
@@ -356,35 +423,62 @@ class CoreUtils:
 			stdout: int | None = PIPE,
 			stderr: int | None = PIPE,
 			text: bool = True,
-			start_new_session: bool = False
+			start_new_session: bool = False,
+			as_root: bool | None = None
 		) -> Popen:
-		"""Launch process"""
-		proc = Popen(self._gen_cmd(cmd),
-			stdin = PIPE if self._password else None,
+		"""Launch process. as_root=False never uses sudo."""
+		plain = [f"{arg}" for arg in cmd]
+		use_root = self._use_root(as_root)
+		feed = bool(use_root and self._password and not self._sudo_cached)
+		argv = self._root_argv(plain, feed) if use_root else plain
+		proc = Popen(
+			argv,
+			stdin = PIPE if feed else None,
 			stdout = stdout,
 			stderr = stderr,
 			text = text,
 			start_new_session = start_new_session
 		)
-		if self._password:
+		if feed:
 			secret = f"{self._password}\n"
 			proc.stdin.write(secret if text else secret.encode())
 			proc.stdin.flush()
 			proc.stdin.close()
+			self._sudo_cached = True
 		return proc
 
-	def run(self, cmd: list[str, ...]) -> tuple[str, str]:
-		"""Run command using sudo if password was given"""
-		cmd = self._gen_cmd(cmd)
-		if self._password:
-			ret = run(cmd, input=f"{self._password}\n", capture_output=True, text=True)
-		else:
-			ret = run(cmd, capture_output=True, text=True)
+	def run(self, cmd: list[str, ...], as_root: bool | None = None) -> tuple[str, str]:
+		"""Run command. as_root=False never uses sudo."""
+		plain = [f"{arg}" for arg in cmd]
+		if not self._use_root(as_root):
+			ret = run(plain, capture_output=True, text=True)
+			return ret.stdout, ret.stderr
+		feed = bool(self._password) and not self._sudo_cached
+		if feed:
+			ret = run(
+				self._root_argv(plain, True),
+				input=f"{self._password}\n",
+				capture_output=True,
+				text=True,
+			)
+			if ret.returncode == 0:
+				self._sudo_cached = True
+			return ret.stdout, ret.stderr
+		ret = run(self._root_argv(plain, False), capture_output=True, text=True)
+		if ret.returncode != 0 and self._password:
+			ret = run(
+				self._root_argv(plain, True),
+				input=f"{self._password}\n",
+				capture_output=True,
+				text=True,
+			)
+			if ret.returncode == 0:
+				self._sudo_cached = True
 		return ret.stdout, ret.stderr
 
 	def _sudo_works(self) -> bool:
 		"""Return True if given sudo password is correct"""
-		stdout, _ = self.run(["whoami"])
+		stdout, _ = self.run(["whoami"], as_root=True)
 		return stdout.strip() == "root"
 
 	def poweroff(self) -> tuple[str, str]:
@@ -454,10 +548,10 @@ class CoreUtils:
 		stdout, stderr = self.run(cmd)
 		return stdout + stderr
 
-	def chown(self, path: Path | str) -> None:
-		"""Set current user as owner of given file or directory"""
-		user = getlogin()
-		stdout, stderr = self.run(["chown", f"{user}:{user}", f"{path}"])
+	def chown(self, path: Path | str, as_root: bool | None = None) -> None:
+		"""Set the login user as owner of given file or directory"""
+		user = self.login_user()
+		stdout, stderr = self.run(["chown", f"{user}:{user}", f"{path}"], as_root=as_root)
 		if stderr:
 			raise ChildProcessError(stderr)
 
@@ -560,23 +654,26 @@ class CoreUtils:
 		dev = Path(dev)
 		parent = self.get_rootdev_of(dev)
 		if parent and parent != dev:
-			stdout, stderr = self.run(["blockdev", "--setro", f"{parent}"])
+			stdout, stderr = self.run(["blockdev", "--setro", f"{parent}"], as_root=True)
 			if stderr:
 				raise ChildProcessError(stderr)
-		stdout, stderr = self.run(["blockdev", "--setro", f"{dev}"])
+		stdout, stderr = self.run(["blockdev", "--setro", f"{dev}"], as_root=True)
 		if stderr:
 			raise ChildProcessError(stderr)
 		return dev
 
 	def set_rw(self, dev: Path | str) -> Path:
-		"""Set block device to read and write access"""
+		"""Set block device to read and write access.
+
+		A partition also sets its parent disk RW first.
+		"""
 		dev = Path(dev)
 		parent = self.get_rootdev_of(dev)
 		if parent and parent != dev:
-			stdout, stderr = self.run(["blockdev", "--setrw", f"{parent}"])
+			stdout, stderr = self.run(["blockdev", "--setrw", f"{parent}"], as_root=True)
 			if stderr:
 				raise ChildProcessError(stderr)
-		stdout, stderr = self.run(["blockdev", "--setrw", f"{dev}"])
+		stdout, stderr = self.run(["blockdev", "--setrw", f"{dev}"], as_root=True)
 		if stderr:
 			raise ChildProcessError(stderr)
 		return dev

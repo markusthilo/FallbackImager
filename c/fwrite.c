@@ -3,6 +3,11 @@
 /* Author: Markus Thilo */
 /* E-mail: markus.thilo@proton.me */
 /* License: MIT */
+/*
+ * Tiny helper: write TEXT to FILE, then echo TEXT to stdout.
+ * Not the EWF writer (that is mkewf). Used by scripts that need a
+ * simple overwrite of a text file.
+ */
 
 /* Version */
 const char *VERSION = "1.0.0_2026-10-31";
@@ -21,15 +26,18 @@ static void help(void) {
 		"\n"
 		"v%s\n"
 		"\n"
-		"Write to file\n"
+		"Write TEXT to FILE (overwrite), then print TEXT to stdout.\n"
+		"Not the EWF writer. Use mkewf to acquire an EnCase 6 image.\n"
 		"\n"
 		"Usage:\n"
 		"fwrite [-h|--help] | TEXT FILE\n"
 		"\n"
 		"OPTIONS:\n"
-		"    -h / --help  : print this help\n"
-		"    TEXT         : text to write\n"
-		"    FILE         : file to write\n"
+		"    -h, --help               show this help\n"
+		"    TEXT                     text to write\n"
+		"    FILE                     file to overwrite\n"
+		"\n"
+		"Build: ./make-c.sh\n"
 		"\n"
 		"Disclaimer:\n"
 		"The author is not responsible for any loss of data.\n"
@@ -38,11 +46,12 @@ static void help(void) {
 		"License: MIT\n"
 		"This CLI tool is part of the FallbackImager project:\n"
 		"https://codeberg.org/markusthilo/FallbackImager\n"
+		"See README.md in the project tree.\n"
 		"\n", VERSION
 	);
 }
 
-/* Main function */
+/* argv[1] = TEXT, argv[2] = FILE. Overwrites FILE. */
 int main(const int argc, const char **argv) {
 	FILE *fh;
 	size_t len, nw;

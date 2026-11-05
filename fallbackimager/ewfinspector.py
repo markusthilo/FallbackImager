@@ -3,13 +3,18 @@
 
 from argparse import ArgumentParser
 from pathlib import Path
-from termcolor import colored
 from sys import exit
 from utils.ewf import EWFInspector
 from utils.config import Config
 
 if __name__ == "__main__":
-	arg_parser = ArgumentParser(description="CLI for EWFInspector")
+	arg_parser = ArgumentParser(
+		description="CLI for EWFInspector (chckewf, no libewf)",
+		epilog=(
+			"Verifies an EnCase 6 E01. Every run writes chckewf, its C source "
+			"and LICENSE into <target>.progs.zip."
+		),
+	)
 	arg_parser.add_argument("-c", "--config", type=Path, help="Path to config file", metavar="FILE")
 	arg_parser.add_argument("-l", "--log", type=Path, help="Write infos to log file", metavar="FILE")
 	arg_parser.add_argument("-j", "--json", type=Path, help="Write infos to JSON file", metavar="FILE")
@@ -20,7 +25,7 @@ if __name__ == "__main__":
 	print(inspector.ewfinfo())
 	for line in inspector.ewfverify():
 		if line.startswith("... "):
-			print(colored(line, "yellow"), end="\r")
+			print(line, end="\r")
 		else:
 			print(line)
 	if inspector.stderr:

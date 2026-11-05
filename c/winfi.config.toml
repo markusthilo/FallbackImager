@@ -1,22 +1,26 @@
 # Settings for FallbackImager (winfi)
 # Portable: this file lives next to winfi.exe.
-# Updated when a task starts and when the app closes.
-# filename: %C = case (-C), %E = evidence (-E), %D or %d = description (-D)
+#
+# [definitions] is not changed by the application.
+#   min_window: smallest resizable size, e.g. 640x640
+#   target_path: used when Browse parent is selected.
+#     %C = case (-C), %E = evidence (-E), %D or %d = description (-D)
+#     Slashes in the template create extra directories under the parent.
+#
+# [settings] is updated when a task starts and when the app closes.
 # Case number, evidence number, source and target paths are not stored.
-# min_window: smallest resizable size
+
+[definitions]
+min_window = "640x640"
+target_path = "%E_%D_backup/%E_%D"
 
 [settings]
-filename = "%E_%D"
-min_window = "640x640"
 examiner_name = ""
 description = ""
 notes = ""
 compression = 6
-jobs = "0"
-sectors_per_chunk = "64"
-bytes_per_sector = ""
+jobs = 0
+sectors_per_chunk = 64
+bytes_per_sector = 512
 segment_size = "/40"
-read_error_retries = "2"
-media = "fixed"
-flags = "physical"
-verify = true
+read_error_retries = 2

@@ -1,190 +1,123 @@
-## --- Under construction!!! ---
-
-#### Major rewrites for Version 0.7. Download old release from github.com/markusthilo/FallbackImager if you want to use this tool. This README is for the old Version 0.6.
-
 # FallbackImager
-This is a modular utility for forensic work as a complement or fallback to the commercial and/or established tools. The modules write log files into given output directories, calculate hashes and/or lists of copied files etc. Multiple jobs can be generated and executed sequentially.
 
-The tool is currently developed for Linux based OS and Windows (>=10). It is work in progress.
+Forensic acquire and verify for EnCase 6 EWF/E01. A fallback when commercial
+tools are missing, broken, or not allowed.
 
-## Installation
+Version 0.7. Linux TUI and Windows GUI. Does not use libewf. Chunks use
+libdeflate zlib only. MD5 is stored in the image. SHA-256 is always computed
+and written next to the image (EnCase 6 has no SHA-256 field).
 
-### Linux
+Work in progress. Use at your own risk.
 
-#### Python
-To use the python sources you need Python (3.11 or newer). To use the GUI, tk is needed. The installation depends on your distro, e.g.:
-```
-$ sudo apt install python3 python3-tk
-```
-```
-$ sudo pacman install python tk
-```
-```
-$ sudo dnf install python3 python3-tkinter
-```
-```
-$ sudo zypper install python3 python3-tk
-```
+## Tools
 
-#### C
-Pre-compiled versions of the wipe tool zd are included in the releases, so on64-bit Intel CPUs / AMD64 there is no need to compile.
+| Tool | Platform | Role |
+| --- | --- | --- |
+| `mkewf` / `mkewf.exe` | Linux / Windows | Acquire a file or device as EnCase 6 E01 |
+| `chckewf` / `chckewf.exe` | Linux / Windows | Verify an E01 (structure, zlib, MD5) |
+| `blckd` | Linux | Background software write-blocker for newly attached disks |
+| `blockdevsro` | Linux | One-shot: set unmounted block devices read-only |
+| Linux TUI (`./fbtui.sh`) | Linux | Disks, options, acquire / verify |
+| `winfi.exe` | Windows 10/11 | Same job from a portable GUI folder |
 
-To compile the source *gcc* is needed. You might use my make script:
-```
-$ cd FallbackImager
-$ ./make-bin.sh
-```
-This is also executed when running:
-```
-$ ./make-dist-lin.sh
-```
+`blckd` and `blockdevsro` are not hardware write-blockers. Do not mount
+evidence disks.
 
-#### libewf
-Install *libewf* (https://github.com/libyal/libewf) from your distro repos using something like:
-```
-$ sudo apt install lib-ewf
-```
-```
-$ sudo pacman install libewf
-```
-```
-$ sudo dnf install libewf
-```
-```
-$ sudo zypper install libewf
-```
-FallbackImager tries to locate *ewfacquire*, *ewfmount*, *ewfinfo* and *ewfverify* in the (sub-) folder *bin*. Alternatively it tries to find the binaries in usual system paths (e.g. */usr/bin*).
+## Forensic proof next to the image
 
-### Windows
+Every `mkewf` or `chckewf` run writes the running tool, its C source and
+`LICENSE` into `<target>.progs.zip` next to the E?? files. Names inside
+the zip are the originals (`mkewf` / `mkewf.c` / `LICENSE` on Linux,
+`mkewf_win.exe` / `mkewf_win.c` / `LICENSE` on Windows; `chckewf` the
+same way). Acquire then verify add to the same zip. Source is linked
+into the binary, so this works wherever the tool is copied or launched.
+`LICENSE` is taken from next to the tool, or from the copy built into
+the binary.
 
-#### Out of the box
-The easiest way is to download the latest release and unpack the ZIP-file anywhere. To use the compiled executables no Python or other dependencies are needed. Of course, you still might need the Microsoft tools (see below).
+The zip stays if the run fails or is cancelled. `.txt` / `.json` /
+`.chck` reports from an aborted job are not kept. `chckewf -w` writes
+`<image>.chck.txt` and `<image>.chck.json` only.
 
-#### Python
-To use the python sources you need Python (3.11 or newer), the cloned git and the libraries *pyinstaller*, *pywin32* and *WMI*. You might want to use
-```
-$ pip install -r requirements.txt
-```
-to install them. The scripts *make-FallbackImager-exe.py*, *make-WimMount-exe.py* and *make-win-cli-apps-exe.py* use *PyInstaller* to generate the executables if needed.
+## Linux
 
-#### C
-To compile zd-win.c you can use e.g. ArchLinux in WSL with MinGW-w64:
-```
-$ pacman -Syu
-$ pacman -S mingw-w64-ucrt-x86_64-gcc
-$ cd FalbackImager
-$ ./make-zd-win.sh
-```
-The executable will be in */dist-win/bin/*.
+Needs Python 3.11+ (Debian stable: python3 / 3.13), `python3-curses`,
+`gcc`, and `libdeflate`. No pip packages.
 
-#### PyInstaller
-Windows Defender Realtime Protection needs to be turned off to run:
 ```
-$ python.exe make-exe.py
-```
-The executables will be in */dist-win/*.
-
-
-#### Microsoft tools
-DismImager should come with your Windows but some Editions might not include it ("Home"?).
-For OscdImager you need to install the Windows Assessment and Deployment Kit (Windows ADK) which is freely available from https://learn.microsoft.com/en-us/windows-hardware/get-started/adk-install. It is possible to put the tools in the *bin* subdirectory or just leave them at *C:\Program Files (x86)\Windows Kits\10\Assessment and Deployment Kit\Deployment Tools\amd64*. Windows ADK also includes a version of DismImager.
-
-## Usage of the GUI
-
-### Start
-On Windows the executable *fallbackimager.exe* can be lauched by double clicking.
-When used without admin privileges most features are not available.
-If you have Python istalled, you can also open a PowerShell (as Administartor), go to the FallbackImager directory
-and run:
-```
-$ python.exe FallbackImager.py
-```
-On Linux based Systems run from the terminal:
-```
-$ ./fallbackimager.sh
-```
-Shure, you can run directly with *python* or *python3*:
-```
-$ python fallbackimager.py
+sudo apt install python3 python3-curses gcc libdeflate-dev
+./make-c.sh
+./fbtui.sh
 ```
 
-### Tabs
-Each module is represented by a tab in the upper part of the window.
+`./fbtui.sh` runs `python3 fallbackimager/`. On first launch the bundled
+`fallbackimager/config.toml` is copied to
+`~/.config/fallbackimager/config.toml`. `[definitions]` (including
+`target_path` for an existing Target directory and `start_writeblocker` for whether
+the TUI starts with blckd on) is not rewritten. `[settings]` is
+updated when a task starts and when the TUI closes. Case number,
+evidence number, source and target paths are not stored. Leaving the
+TUI always stops blckd.
 
-Most modules have a button and field "Source" to select the source for the operation (e.g. directory or logical drive). Fields can be edited directly. In most cases the buttons let you choose a folder or file.
+CLI (see `./mkewf -h` and `./chckewf -h`):
 
-The modules need a "Destination" (or "Logging") to be set. "Filename" sets the name base part for generated files. The related button gives a default proposal in most modules (sometimes dependent on the source).
-
-### Add job
-When the usage of a module is defined in the tab above, a command can be added to the task list ("Jobs"). It is possible to edit the command directly or to write one completely from scratch. A command has to end with a semicolon. The last entry can be removed withe button "Remove last" on the right.
-
-### Start jobs
-The execution job after job is started with the button "Start jobs" on the left above the info field. The jobs will show infos and progress.
-
-## Modules
-
-### EwfImager
-This is a conveniant interface for *ewfacquire* from libewf. This module is not available on Windows.
-
-### EwfChecker
-The module simply uses *ewfinfo*. *ewfexport* and *ewfewfverify* to check an EWF/E01 image file. It is used by EwfImager. This is not available on Windows.
-
-### OscdImager
-The module uses *oscdimg.exe* (from the Windows ADK Package) to generate an ISO file (UDF file system). Obviously this module is only available on Windows.
-
-### DismImager
-This module is only availible on Windows with Admin privileges. It generates an image in the WIM format using DISM/*dism.exe*. The CLI tool is built into Windows. You can either generate and verify a WIM image or just verify an existing. When "Copy WimMount.exe to destination directory" is selected the little GUI tool *WimMount.exe* is copied from *bin* to the destination. *WimMount.exe* needs to be run as Admin and can mount and dismount WIM image files.
-
-### ZipImager
-Using the Python library *zipfile* this module generates an ZIP archive from a source file structure. The process is robust to unreadable paths and a TSV path list is generated.
-
-### HashedCopy
-Copies files and verifies by md5 and sha256. Paths and hashes are stored as TSV.
-
-### Sqlite
-The Sqlite module uses the Python library *sqlite3*. It can show the structure of a *.db* file ("Dump schema") or dump the content as CSV/TSV ("Dump content"). In addition SQL code can be executed ("Execute SQL") by the library. An alternative method is implemented ("Alternative") that is designed to generate a *.db* file from a MySQL dump file in case *sqlite3* fails.
-
-### Reporter
-The tool parses a template and replaces "%jinsert{}{}" or "\jinsert{}{}" by values from a JSON file.
-Example: reporter-example-template.txt
-
-### AxChecker
-As Magnet's AXIOM has proven to be unreliable in the past, this module compares the files in an AXIOM *Case.mfdb* to a file list (CSV/TSV e.g. created with X-Ways) or a local file structure. Only one partition or subtree of the case file can be compared at a time.
-
-Hits are files, that are represented in the artifacts. Obviously this tool can only support to find missing files. You will (nearly) never have the identical file lists. In detail AxChecker takes the file paths of the AXIOM case and tries to subtract normalized paths from the list or file system.
-
-### WipeR/WipeW
-This is a wipe tool designed for SSDs and HDDs. There is also the possibility to overwrite files but without erasing file system metadata.
-
-By default only unwiped blocks (or SSD pages) are overwritten though it is possible to force the overwriting of every block or even use a two pass wipe (1st pass writes random values). Instead of zeros you can choose to overwrite with any other Byte given in hex (0 - ff).
-
-Whe the target is a physical drive, you can create a partition where (after a successful wipe) the log is copied into. A custom head for this log can be defined in a text file ("Head of log file", *log_head.txt* by default).
-
-Be aware that this module is extremely dangerous as it is designed to erase data! There will be no "Are you really really sure questions" as Windows users might be used to.
-
-### Settings
-The Linux version has an additional settings tab. The sudo password can be set for operations needing root previliges. Make sure your user account is configured for sudo. A GUI for *blockdev --setro/--setrw* is provided and a software writeblocker can be enabled ord disabled. Be aware that setting blockdevices to read-only is not 100% safe. Make sure you do not mount devices you want to keep untouched. Disable all auto-mounting as provided e.g. by graphical file managers. Best idea might be to use a pure window manager instead of full desktop environments for forensic work.
-
-## Cli
-Every module is executable from the Terminal. Use the parameter *-h* to get the command line arguments, e.g.:
 ```
-$ python zipimager.py -h
-```
-On Windows use PowerShell or CMD:
-```
-$ python.exe zipimager.py -h
-```
-If you have the Windows executables you can run e.g.:
-```
-$ zipimager.exe -h
+./mkewf -t case/image /dev/sdX
+./chckewf -w case/image
+./blckd
 ```
 
-## Legal Notice
+Acquire needs case number, examiner and description in the TUI. Evidence
+and notes are optional.
 
-### License
-MIT License. See [LICENSE](LICENSE).
+Esc and Ctrl+C ask to quit. A second press confirms. During a job they
+abort the tool, then leave. Mouse works when the terminal supports it.
 
-### Disclaimer
-Use the software on your own risk.
+## Windows
 
-This is not a commercial product with an army of developers and a department for quality control behind it.
+Build on Linux with MinGW-w64:
+
+```
+./make-exe.sh
+```
+
+That writes a static portable folder `winfi/` and `winfi_v<VERSION>.zip`.
+The zip unpacks to a `winfi/` folder with a flat layout:
+`winfi.exe`, `mkewf_win.exe`, `chckewf_win.exe`, `mkewf_win.c`,
+`chckewf_win.c`, `README.md`, `LICENSE`. No MinGW DLLs. Run `winfi.exe`
+as Administrator.
+
+`winfi.exe` launches `mkewf_win.exe` and `chckewf_win.exe` from the same
+folder. Source may be a file, `\\.\PhysicalDriveN`, `\\.\X:` or a volume.
+
+## Hashes and format
+
+- EnCase 6 E01 only. Segment names `.E01` .. `.E99`, then `.EAA`, ...
+- Default segment split is `/40` (image size divided by 40, rounded to
+  1 GiB). `/1` writes one segment.
+- Compression `-c` is libdeflate 0..12 (default 6). Level 0 stores raw.
+- Jobs `-j` is the total thread count. `0` or `auto` is max(3, CPUs/2).
+- MD5 of the acquired bytes is stored in the EWF hash and digest
+  sections. SHA-256 of the same bytes is in `<target>.txt` and, on
+  success, `<target>.json`.
+
+## Help
+
+```
+./mkewf -h
+./chckewf -h
+./blckd -h
+./blockdevsro -h
+./fwrite -h
+./fbtui.sh -h
+```
+
+On Windows: Help in `winfi.exe`, or `mkewf_win.exe -h` / `chckewf_win.exe -h`
+from a console.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+
+Author: Markus Thilo, markus.thilo@proton.me
+
+https://codeberg.org/markusthilo/FallbackImager

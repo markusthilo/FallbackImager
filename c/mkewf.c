@@ -4,12 +4,63 @@
 /* E-mail: markus.thilo@proton.me */
 /* License: MIT */
 /*
- * Replacement for ewfacquire (libewf) that writes EnCase 6 EWF/E01.
- * -j is the total thread count (reader + compressors + writer). Default is
- * max(3, nproc/2); -j 0 selects that. Pipeline buffers are RAM-capped.
- * MD5 and SHA-256 are always computed. Chunks use libdeflate only.
+ * Acquire a file or block device as EnCase 6 EWF/E01.
  *
- * Compile:
+ * This file is the acquire tool and, when deposited next to an image,
+ * the forensic proof of how that image was written. It does not link
+ * libewf. Chunks are zlib-wrapped with libdeflate. A chunk that does
+ * not shrink is stored raw. MD5 of the acquired bytes is written into
+ * the EWF hash and digest sections. SHA-256 of the same bytes is
+ * always computed and recorded in <target>.txt / <target>.json
+ * (EnCase 6 has no SHA-256 field).
+ *
+ * Pipeline: reader -> compressors -> writer. -j is the total thread
+ * count (default max(3, nproc/2); -j 0 selects that). Slot RAM is
+ * capped at 1/4 of MemAvailable. A 4 MiB prefetch window overlaps the
+ * next read with compression.
+ *
+ * Every run writes this running binary, this source and LICENSE into
+ * <target>.progs.zip next to the E?? files, using the original names
+ * (mkewf, mkewf.c, LICENSE). Source is linked into the binary
+ * (see make-c.sh / embed-proof.py). LICENSE is taken from next to
+ * this binary, or from the built-in copy if that file is missing.
+ *
+ * EnCase 6 on-disk layout (one segment file):
+ *   13-byte file header
+ *     bytes 0-7  signature EVF 0x09 0x0d 0x0a 0xff 0x00
+ *     byte  8    0x01
+ *     bytes 9-10 little-endian segment number (1 = .E01)
+ *     bytes 11-12 0
+ *   then a chain of 76-byte section descriptors:
+ *     bytes 0-15  type, NUL padded (header, volume, sectors, table,
+ *                 table2, hash, digest, error2, next, done)
+ *     bytes 16-23 little-endian offset of the next descriptor
+ *     bytes 24-31 little-endian size of this section including the
+ *                 descriptor
+ *     bytes 72-75 Adler-32 of the first 72 bytes
+ *   header / header2  zlib-compressed UTF-16LE case text
+ *   volume / data     1052-byte media description (chunk size, sector
+ *                     size, sector count, GUID, media type/flags)
+ *   sectors           concatenated chunks (zlib or raw)
+ *   table / table2    chunk count, base offset, then one LE32 per
+ *                     chunk: bits 0-30 = offset from first chunk,
+ *                     bit 31 set = zlib. table2 is a copy of table.
+ *   hash              16-byte MD5, padding, signature, Adler-32
+ *   digest            16-byte MD5 again (EnCase 6 stores MD5 only)
+ *   error2            optional read-error ranges in sector units
+ *   next              more segments follow; done = last segment
+ *
+ * Segment names: 1..99 -> .E01 .. .E99, then .EAA, .EAB, ...
+ *
+ * This file:
+ *   cancel / forensic proof zip
+ *   built-in MD5 and SHA-256 (no OpenSSL)
+ *   CLI
+ *   EWF section writers
+ *   read / compress / write pipeline
+ *   sidecar log/json and main()
+ *
+ * Build with ./make-c.sh (embeds this source).
  *   gcc -O2 -pthread -o mkewf mkewf.c -ldeflate
  */
 
@@ -40,6 +91,7 @@ const char *VERSION = "1.0.0_2026-10-31";
 #include <time.h>
 #include <unistd.h>
 
+/* EnCase 6 on-disk sizes. Segment names are <target>.E01, .E02, ... */
 #define EWF_SIG			"EVF\x09\x0d\x0a\xff\x00"
 #define EWF_SIG_LEN		8
 #define SECTION_DESC_SIZE	76
@@ -48,19 +100,20 @@ const char *VERSION = "1.0.0_2026-10-31";
 #define DIGEST_SIZE		80
 #define ERROR2_HEADER_SIZE	520
 #define FILE_HEADER_SIZE	13
-#define MAX_TABLE_ENTRIES	16375
+#define MAX_TABLE_ENTRIES	16375	/* EnCase 6 table section limit */
 #define MAX_JOBS		256
 #define MAX_SLOTS		256
 #define RAM_SLOT_FRACTION	4	/* use at most 1/4 of MemAvailable for chunk buffers */
 #define MAX_ERRORS		65536
 #define STRLEN			4096
 #define IO_BUF_SIZE		(2u << 20)
-#define READ_WINDOW		(4u << 20)
+#define READ_WINDOW		(4u << 20)	/* prefetch window; next 4 MiB while this one compresses */
 #define ADVISE_CHUNKS		64
 #define BLK_READAHEAD_SECT	16384	/* 8 MiB kernel readahead on block devices */
 #define PROGRESS_INTERVAL	1	/* seconds between progress flushes */
 #define SPIN_FRAMES		"-/|\\"
 
+/* Pipeline slot: empty -> raw (read) -> busy (compress) -> done (write) */
 #define SLOT_EMPTY	0
 #define SLOT_RAW	1
 #define SLOT_BUSY	2
@@ -78,16 +131,29 @@ const char *VERSION = "1.0.0_2026-10-31";
 #define EWF_TABLE_COMPRESSED	0x80000000u
 #define EWF_TABLE_OFFSET_MASK	0x7fffffffu
 
-static volatile sig_atomic_t g_stop = 0;
-static volatile sig_atomic_t g_sig = 0;
-static int g_cancel_r = -1, g_cancel_w = -1;
+/* Ctrl+C / SIGTERM: set g_stop and wake threads blocked on cond/pipe. */
+static volatile sig_atomic_t g_stop = 0;	/* Ctrl+C / SIGTERM: stop the pipeline */
+static volatile sig_atomic_t g_sig = 0;	/* signal number for the exit code */
+static int g_cancel_r = -1, g_cancel_w = -1;	/* pipe to wake blocking reads */
+static char g_argv0[PATH_MAX];		/* argv[0] if /proc/self/exe is missing */
+static char g_proof_target[PATH_MAX];	/* image base; die() writes proof here */
+static int g_in_die;			/* stop die() from recursing into proof copy */
 
+extern const unsigned char g_proof_src[];
+extern const unsigned int g_proof_src_len;
+extern const unsigned char g_proof_license[];
+extern const unsigned int g_proof_license_len;
+
+static int write_proof_files(const char *target, int speak);
+
+/* Wake threads blocked in poll() so they see g_stop. */
 static void cancel_kick(void) {
 	char c = 1;
 	if (g_cancel_w >= 0)
 		(void)write(g_cancel_w, &c, 1);
 }
 
+/* First SIGINT/SIGTERM: request a clean stop. A second hit uses the default. */
 static void on_signal(int sig) {
 	g_stop = 1;
 	g_sig = (sig_atomic_t)sig;
@@ -95,6 +161,7 @@ static void on_signal(int sig) {
 	signal(sig, SIG_DFL);
 }
 
+/* Print the error, leave proof files next to the target, then exit. */
 static void die(const char *fmt, ...) {
 	va_list ap;
 	fputs("mkewf: ", stdout);
@@ -103,9 +170,75 @@ static void die(const char *fmt, ...) {
 	va_end(ap);
 	fputc('\n', stdout);
 	fflush(stdout);
+	if (!g_in_die && g_proof_target[0]) {
+		g_in_die = 1;
+		write_proof_files(g_proof_target, 0);
+	}
 	exit(1);
 }
 
+/* Resolve this process image: /proc/self/exe, then argv[0] / PATH. */
+static int self_exe(char *dst, size_t n) {
+	ssize_t r = readlink("/proc/self/exe", dst, n - 1);
+	if (r > 0 && (size_t)r < n - 1) {
+		char *gone;
+		dst[r] = '\0';
+		gone = strstr(dst, " (deleted)");
+		if (gone)
+			*gone = '\0';
+		if (access(dst, R_OK) == 0)
+			return 0;
+	}
+	if (g_argv0[0] && realpath(g_argv0, dst))
+		return 0;
+	if (g_argv0[0] && !strchr(g_argv0, '/')) {
+		const char *path = getenv("PATH");
+		char buf[PATH_MAX], resolved[PATH_MAX];
+		while (path && *path) {
+			const char *colon = strchr(path, ':');
+			size_t len = colon ? (size_t)(colon - path) : strlen(path);
+			if (len && len < sizeof(buf) - 2) {
+				snprintf(buf, sizeof(buf), "%.*s/%s", (int)len, path, g_argv0);
+				if (access(buf, R_OK) == 0 && realpath(buf, resolved)) {
+					snprintf(dst, n, "%s", resolved);
+					return 0;
+				}
+			}
+			path = colon ? colon + 1 : NULL;
+		}
+	}
+	if (g_argv0[0] && access(g_argv0, R_OK) == 0) {
+		snprintf(dst, n, "%s", g_argv0);
+		return 0;
+	}
+	return -1;
+}
+
+#include "proofzip.h"
+
+/* Write mkewf, mkewf.c and LICENSE into <target>.progs.zip. */
+static int write_proof_files(const char *target, int speak) {
+	char exe[PATH_MAX], zip[PATH_MAX];
+	const char *base = (target && target[0]) ? target : "image";
+	const char *exe_name;
+
+	if (base[0])
+		snprintf(g_proof_target, sizeof(g_proof_target), "%s", base);
+	if (snprintf(zip, sizeof(zip), "%s.progs.zip", base) >= (int)sizeof(zip))
+		return -1;
+	if (self_exe(exe, sizeof(exe)) != 0)
+		snprintf(exe, sizeof(exe), "/proc/self/exe");
+	exe_name = proof_zip_basename(exe, "mkewf");
+	return write_progs_zip(zip, exe, exe_name, "mkewf.c",
+		g_proof_src, g_proof_src_len, speak);
+}
+
+static void deposit_source_proof(const char *target) {
+	if (write_proof_files(target, 1) != 0)
+		die("cannot write %s.progs.zip", (target && target[0]) ? target : "image");
+}
+
+/* malloc that exits on failure. Forensic runs must not continue half-done. */
 static void *xmalloc(size_t n) {
 	void *p = malloc(n);
 	if (!p) die("out of memory");
@@ -126,12 +259,14 @@ static char *xstrdup(const char *s) {
 	return p;
 }
 
+/* EWF header text is one line: turn tab/CR/LF into spaces. */
 static void sanitize(char *s) {
 	if (!s) return;
 	for (; *s; s++)
 		if (*s == '\t' || *s == '\n' || *s == '\r') *s = ' ';
 }
 
+/* EnCase 6 integers are little-endian. */
 static void store_le16(unsigned char *p, uint16_t v) {
 	p[0] = (unsigned char)(v);
 	p[1] = (unsigned char)(v >> 8);
@@ -149,6 +284,7 @@ static void store_le64(unsigned char *p, uint64_t v) {
 	store_le32(p + 4, (uint32_t)(v >> 32));
 }
 
+/* Adler-32 as used on EWF section descriptors, tables and raw chunks. */
 static uint32_t adler32(const void *data, size_t n) {
 	return libdeflate_adler32(1, data, n);
 }
@@ -171,6 +307,7 @@ static void store_be32_bytes(unsigned char *p, uint32_t v) {
 	p[3] = (unsigned char)v;
 }
 
+/* Built-in RFC 1321 MD5 and FIPS 180-4 SHA-256. No OpenSSL. */
 typedef struct { uint32_t s[4]; uint64_t bits; unsigned char buf[64]; size_t n; } md5_ctx;
 typedef struct { uint32_t s[8]; uint64_t bits; unsigned char buf[64]; size_t n; } sha256_ctx;
 
@@ -299,6 +436,7 @@ static void sha256_final(sha256_ctx *c, unsigned char out[32]) {
 	for (i = 0; i < 8; i++) store_be32_bytes(out + i * 4, c->s[i]);
 }
 
+/* Progress / log: 16384 -> "16.0 KiB". */
 static void human_bytes(char *dst, size_t dstsz, uint64_t n) {
 	static const char *u[] = { "B", "KiB", "MiB", "GiB", "TiB", "PiB" };
 	double v = (double)n;
@@ -327,6 +465,7 @@ static const char *media_type_name(int t) {
 	}
 }
 
+/* Parse -S: bytes, KiB/MiB/GiB/TiB, or KB/MB/GB/TB. */
 static uint64_t parse_size(const char *s) {
 	char *end = NULL;
 	char unit[8];
@@ -358,6 +497,7 @@ static int cpu_count(void) {
 	return n < 1 ? 1 : (int)n;
 }
 
+/* Default -j: half the CPUs, at least 3 (reader + worker + writer). */
 static int default_jobs(void) {
 	int n = cpu_count() / 2;
 	if (n < 3) n = 3;
@@ -365,6 +505,7 @@ static int default_jobs(void) {
 	return n;
 }
 
+/* -j N, -j 0 (auto), or -j /n (CPUs divided by n). */
 static int parse_jobs(const char *s) {
 	int nproc = cpu_count();
 	long j;
@@ -385,6 +526,7 @@ static int parse_jobs(const char *s) {
 	return (int)j;
 }
 
+/* Linux MemAvailable, else half of MemTotal. Caps pipeline RAM. */
 static uint64_t mem_available(void) {
 	FILE *f = fopen("/proc/meminfo", "r");
 	char line[256];
@@ -427,6 +569,7 @@ static int choose_nslots(uint64_t chunk_size, int n_compress, int serial, int ne
 	return n;
 }
 
+/* EWF hash section padding: 8 random bytes (EnCase 6 layout). */
 static void fill_random(void *buf, size_t n) {
 	int fd = open("/dev/urandom", O_RDONLY);
 	if (fd < 0) die("cannot open /dev/urandom: %s", strerror(errno));
@@ -439,12 +582,14 @@ static void fill_random(void *buf, size_t n) {
 	close(fd);
 }
 
+/* Random 16-byte volume GUID stored in the EWF volume section. */
 static void make_guid(unsigned char guid[16]) {
 	fill_random(guid, 16);
 	guid[6] = (unsigned char)((guid[6] & 0x0f) | 0x40);
 	guid[8] = (unsigned char)((guid[8] & 0x3f) | 0x80);
 }
 
+/* EWF header/header2 body is UTF-16LE. Input is ASCII case text. */
 static size_t utf16le_from_ascii(unsigned char *dst, size_t dstsz, const char *src) {
 	size_t n = 0;
 	if (dstsz < 4) return 0;
@@ -461,11 +606,13 @@ static size_t utf16le_from_ascii(unsigned char *dst, size_t dstsz, const char *s
 	return n;
 }
 
+/* One read-error range stored in the EWF error2 section (sector units). */
 typedef struct {
 	uint32_t start_sector;
 	uint32_t number_of_sectors;
 } ewf_error_t;
 
+/* One chunk in the pipeline ring. raw is source data; out is zlib if smaller. */
 typedef struct {
 	int state;
 	size_t raw_len;
@@ -473,9 +620,10 @@ typedef struct {
 	unsigned char *out;
 	size_t out_len;
 	int compressed;
-	uint32_t raw_adler;
+	uint32_t raw_adler;	/* for uncompressed chunks (EWF stores Adler-32) */
 } slot_t;
 
+/* CLI / header fields. target is the path without .E01. */
 typedef struct {
 	char *source;
 	char *target;
@@ -484,20 +632,21 @@ typedef struct {
 	char *description;
 	char *examiner;
 	char *notes;
-	int compression;
-	int jobs;
+	int compression;	/* libdeflate 0..12; 0 = store raw */
+	int jobs;		/* total threads; 0 = auto */
 	int media_type;
 	int media_flags;
 	int media_flags_set;
 	int retries;
 	uint32_t sectors_per_chunk;
 	uint32_t bytes_per_sector;
-	int segment_div;
+	int segment_div;	/* -S /n: split image into n segments */
 	uint64_t segment_size;
 	char *model;
 	char *serial;
 } opts_t;
 
+/* Live acquire state: source, pipeline ring, current segment, hashes. */
 typedef struct {
 	opts_t o;
 	int src_fd;
@@ -573,6 +722,9 @@ typedef struct {
 	unsigned long old_ra;
 } mkewf_t;
 
+/* --- CLI, cancel, and EWF writers --- */
+
+/* SIGINT/SIGTERM plus a self-pipe so blocking reads wake up. */
 static void setup_cancel(void) {
 	int p[2];
 	struct sigaction sa;
@@ -687,9 +839,17 @@ static void help(void) {
 		"\n"
 		"v%s\n"
 		"\n"
-		"This tool acquires a file or block device and stores it as EnCase 6 EWF/E01.\n"
-		"MD5 and SHA-256 are computed. An info and a JSON file are written.\n"
-		"Writes <target>.json on successful completion only.\n"
+		"Acquire a file or block device as EnCase 6 EWF/E01. Does not use libewf.\n"
+		"Chunks use libdeflate zlib. Incompressible chunks are stored raw.\n"
+		"MD5 is stored in the image. SHA-256 is written to <target>.txt and,\n"
+		"on success, <target>.json (EnCase 6 has no SHA-256 field).\n"
+		"\n"
+		"Every run writes this running binary, mkewf.c and LICENSE into\n"
+		"<target>.progs.zip next to the E?? files, using those original\n"
+		"names inside the zip. The zip stays if the run fails or is cancelled.\n"
+		"Source is linked into the binary.\n"
+		"\n"
+		"Ctrl+C / SIGTERM stop the acquire. A second signal kills the process.\n"
 		"\n"
 		"Usage:\n"
 		"mkewf [ -b number_of_sectors ] [ -c compression_level ]\n"
@@ -732,13 +892,14 @@ static void help(void) {
 		"                             is smaller.\n"
 		"    -t target                specify the target file (without extension) to\n"
 		"                             write to (default is image). also writes target.txt\n"
-		"                             and, on success, target.json\n"
+		"                             and, on success, target.json. always writes\n"
+		"                             <target>.progs.zip (mkewf, mkewf.c, LICENSE)\n"
 		"    -V                       print version\n"
 		"\n"
 		"Sizes for -S may be /n, bytes, or a unit: KiB, MiB, GiB, TiB\n"
 		"or KB, MB, GB, TB.\n"
 		"\n"
-		"Compile: gcc -O2 -pthread -o mkewf mkewf.c -ldeflate\n"
+		"Build: ./make-c.sh  (embeds mkewf.c into the binary)\n"
 		"\n"
 		"Disclaimer:\n"
 		"The author is not responsible for any loss of data.\n"
@@ -747,6 +908,7 @@ static void help(void) {
 		"License: MIT\n"
 		"This CLI tool is part of the FallbackImager project:\n"
 		"https://codeberg.org/markusthilo/FallbackImager\n"
+		"See README.md in the project tree.\n"
 		"\n", VERSION
 	);
 }
@@ -778,6 +940,7 @@ static int valid_spc(uint32_t n) {
 		|| n == 16384 || n == 32768;
 }
 
+/* Last non-option argument is the source. -t default is "image". */
 static void parse_args(opts_t *o, int argc, char **argv) {
 	int i;
 	defaults(o);
@@ -883,6 +1046,7 @@ static uint64_t round_segment_gib(uint64_t sz, uint64_t acquire_size) {
 	return sz;
 }
 
+/* -S /n splits the image into n parts, min 1 GiB, except /1 = one segment. */
 static void resolve_segment_size(opts_t *o, uint64_t acquire_size) {
 	uint64_t sz;
 	if (acquire_size == 0) die("nothing to acquire");
@@ -897,6 +1061,7 @@ static void resolve_segment_size(opts_t *o, uint64_t acquire_size) {
 	o->segment_size = round_segment_gib(sz, acquire_size);
 }
 
+/* BLKGETSIZE64 for a block device, else fstat. That is the acquire size. */
 static uint64_t source_size(int fd, const char *path, int *is_blk) {
 	struct stat st;
 	uint64_t sz = 0;
@@ -972,6 +1137,7 @@ static void wr(mkewf_t *m, const void *buf, size_t n) {
 	m->pos += n;
 }
 
+/* 13-byte EVF header: signature, 0x01, little-endian segment number. */
 static void write_file_header(mkewf_t *m) {
 	unsigned char hdr[FILE_HEADER_SIZE];
 	memcpy(hdr, EWF_SIG, EWF_SIG_LEN);
@@ -981,6 +1147,7 @@ static void write_file_header(mkewf_t *m) {
 	wr(m, hdr, FILE_HEADER_SIZE);
 }
 
+/* 76-byte section descriptor. next/size are filled when the section ends. */
 static void write_section_desc(mkewf_t *m, const char *type, uint64_t next, uint64_t size) {
 	unsigned char d[SECTION_DESC_SIZE];
 	memset(d, 0, sizeof(d));
@@ -991,6 +1158,7 @@ static void write_section_desc(mkewf_t *m, const char *type, uint64_t next, uint
 	wr(m, d, SECTION_DESC_SIZE);
 }
 
+/* Seek back and write the real next/size after the section body is known. */
 static void patch_section_desc(mkewf_t *m, uint64_t off, const char *type, uint64_t next, uint64_t size) {
 	unsigned char d[SECTION_DESC_SIZE];
 	uint64_t save = m->pos;
@@ -1004,6 +1172,7 @@ static void patch_section_desc(mkewf_t *m, uint64_t off, const char *type, uint6
 	if (fseeko(m->fp, (off_t)save, SEEK_SET) != 0) die("fseeko failed");
 }
 
+/* libdeflate zlib (RFC 1950). Used for header/header2 and volume. */
 static unsigned char *zlib_compress_buf(const void *in, size_t in_len, size_t *out_len, int level) {
 	struct libdeflate_compressor *c = libdeflate_alloc_compressor(level);
 	size_t bound, n;
@@ -1018,6 +1187,7 @@ static unsigned char *zlib_compress_buf(const void *in, size_t in_len, size_t *o
 	return out;
 }
 
+/* Descriptor placeholder, zlib body, then patch the descriptor. */
 static void write_compressed_section(mkewf_t *m, const char *type, const void *plain, size_t plain_len) {
 	size_t zlen = 0;
 	unsigned char *z = zlib_compress_buf(plain, plain_len, &zlen, 9);
@@ -1030,6 +1200,7 @@ static void write_compressed_section(mkewf_t *m, const char *type, const void *p
 	patch_section_desc(m, desc, type, m->pos, m->pos - desc);
 }
 
+/* EnCase header date: "YYYY M D h m s" in local time. */
 static void date_encase(char *dst, size_t n, time_t t) {
 	struct tm tm;
 	localtime_r(&t, &tm);
@@ -1037,6 +1208,7 @@ static void date_encase(char *dst, size_t n, time_t t) {
 		tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
 }
 
+/* ISO-8601 with offset for the sidecar .txt/.json. */
 static void iso_time(char *dst, size_t dstsz, time_t t) {
 	struct tm tm;
 	int off, sign, oh, om;
@@ -1051,6 +1223,7 @@ static void iso_time(char *dst, size_t dstsz, time_t t) {
 		tm.tm_hour, tm.tm_min, tm.tm_sec, sign, oh, om);
 }
 
+/* header and header2: same UTF-16LE case text, zlib, written twice. */
 static void build_and_write_headers(mkewf_t *m) {
 	char ascii[STRLEN * 2];
 	char utf8[STRLEN * 4];
@@ -1095,6 +1268,7 @@ static void build_and_write_headers(mkewf_t *m) {
 	write_compressed_section(m, "header", ascii, strlen(ascii));
 }
 
+/* 1052-byte volume: chunk size, sector size, counts, GUID, media flags. */
 static void build_volume(mkewf_t *m) {
 	unsigned char *v = m->volume;
 	int cl = 0;
@@ -1157,6 +1331,7 @@ static void commit_acquired_size(mkewf_t *m, uint64_t done_bytes) {
 	patch_volume_section(m);
 }
 
+/* EnCase 6 names: 1..99 -> E01..E99, then EAA, EAB, ... */
 static void segment_extension(char *ext, int seg) {
 	if (seg < 100) {
 		ext[0] = 'E';
@@ -1195,6 +1370,7 @@ static void keep_status(const mkewf_t *m, const char *msg) {
 	fflush(stdout);
 }
 
+/* Create <target>.E0n, write file header, header/header2, volume. */
 static void open_segment(mkewf_t *m, int number) {
 	char path[PATH_MAX];
 	segment_path(path, sizeof(path), m->o.target, number);
@@ -1250,6 +1426,7 @@ static void end_sectors(mkewf_t *m) {
 	m->sectors_open = 0;
 }
 
+/* table / table2: count, first-chunk offset, LE32 entries, Adler-32. */
 static void write_table_section(mkewf_t *m, const char *type) {
 	unsigned char hdr[24], foot[4];
 	uint64_t desc = m->pos;
@@ -1280,11 +1457,13 @@ static void write_table_section(mkewf_t *m, const char *type) {
 	patch_section_desc(m, desc, type, m->pos, m->pos - desc);
 }
 
+/* EnCase 6 stores table twice (table + table2). Both must match. */
 static void write_tables(mkewf_t *m) {
 	write_table_section(m, "table");
 	write_table_section(m, "table2");
 }
 
+/* hash + digest: MD5 of acquired bytes. SHA-256 is sidecar only. */
 static void write_hash_digest(mkewf_t *m) {
 	unsigned char hash[HASH_SIZE], digest[DIGEST_SIZE];
 	uint64_t desc;
@@ -1308,6 +1487,7 @@ static void write_hash_digest(mkewf_t *m) {
 	patch_section_desc(m, desc, "digest", m->pos, m->pos - desc);
 }
 
+/* Optional error2: read-error ranges as start sector + count. */
 static void write_error2(mkewf_t *m) {
 	unsigned char hdr[ERROR2_HEADER_SIZE], foot[4];
 	uint64_t desc;
@@ -1369,6 +1549,7 @@ static void finish_chunk_run(mkewf_t *m) {
 	write_terminator(m, "done");
 }
 
+/* Write one chunk into sectors and append its table entry (bit 31 = zlib). */
 static void emit_chunk(mkewf_t *m, const slot_t *s) {
 	uint32_t rel, entry;
 	if (need_rotate(m, s->out_len)) {
@@ -1398,6 +1579,7 @@ static void emit_chunk(mkewf_t *m, const slot_t *s) {
 	}
 }
 
+/* Record a zero-filled read-error range for the error2 section. */
 static void add_error(mkewf_t *m, uint64_t off, uint64_t len) {
 	uint64_t start = off / m->o.bytes_per_sector;
 	uint64_t nsec = (len + m->o.bytes_per_sector - 1) / m->o.bytes_per_sector;
@@ -1411,6 +1593,7 @@ static void add_error(mkewf_t *m, uint64_t off, uint64_t len) {
 	m->nerrors++;
 }
 
+/* Pread with -r retries. Failed ranges are zero-filled and logged. */
 static ssize_t pread_retry(mkewf_t *m, unsigned char *buf, size_t n, uint64_t off) {
 	int attempt;
 	size_t done = 0;
@@ -1458,6 +1641,7 @@ static ssize_t pread_retry(mkewf_t *m, unsigned char *buf, size_t n, uint64_t of
 	return (ssize_t)done;
 }
 
+/* Hash acquired bytes (including zero-fill). Same stream as EnCase MD5. */
 static void hash_bytes(mkewf_t *m, const void *data, size_t n) {
 	md5_update(&m->md5, data, n);
 	sha256_update(&m->sha256, data, n);
@@ -1471,6 +1655,8 @@ static void advise_readahead(mkewf_t *m, uint64_t off) {
 	posix_fadvise(m->src_fd, (off_t)off, (off_t)len, POSIX_FADV_WILLNEED);
 	readahead(m->src_fd, (off_t)off, (size_t)len);
 }
+
+/* --- Read window: keep the next 4 MiB in flight while this window compresses --- */
 
 static void *prefetch_main(void *arg) {
 	mkewf_t *m = arg;
@@ -1578,6 +1764,7 @@ static int read_chunk(mkewf_t *m, unsigned char *dst, size_t want, uint64_t off)
 	return 0;
 }
 
+/* zlib if smaller; else raw + Adler-32 (EnCase uncompressed chunk). */
 static void compress_slot(slot_t *s, struct libdeflate_compressor *c, int level) {
 	s->compressed = 0;
 	s->out_len = 0;
@@ -1599,6 +1786,7 @@ static void compress_slot(slot_t *s, struct libdeflate_compressor *c, int level)
 	s->out_len = s->raw_len + 4;
 }
 
+/* Reader fills empty slots; workers compress; the writer thread emits EWF chunks. */
 static void *reader_main(void *arg) {
 	mkewf_t *m = arg;
 	uint64_t idx;
@@ -1683,6 +1871,8 @@ static void hex_digest(char *dst, size_t dstsz, const unsigned char *p, size_t n
 	for (i = 0; i < n; i++) sprintf(dst + i * 2, "%02x", p[i]);
 }
 
+/* --- Sidecar log/json (written only if acquire finishes) --- */
+
 static void write_json(mkewf_t *m, const char *clvl, const char *sizeh, const char *acqh,
 	const char *segh, const char *t0, const char *t1, const char *dur,
 	const char *md5, const char *sha)
@@ -1752,6 +1942,7 @@ static void write_json(mkewf_t *m, const char *clvl, const char *sizeh, const ch
 	fflush(f);
 }
 
+/* <target>.txt and <target>.json: hashes, sizes, case fields, command. */
 static void write_log(mkewf_t *m, time_t ended, double elapsed) {
 	char sizeh[64], acqh[64], segh[64], t0[64], t1[64], dur[64], clvl[64];
 	char md5[40], sha[80], path[PATH_MAX];
@@ -1865,7 +2056,7 @@ static void print_status(mkewf_t *m, uint64_t done_bytes, int force) {
 
 static void clear_progress(int tty) {
 	if (!tty) return;
-	fputs("\r\033[K", stdout);
+	fputs("\r                                                                                \r\033[K", stdout);
 	fflush(stdout);
 }
 
@@ -1926,6 +2117,7 @@ static void stop_progress(mkewf_t *m, pthread_t th, int running) {
 	clear_progress(m->stdout_tty);
 }
 
+/* Start the pipeline, write segments, then hash/digest/done. */
 static void acquire(mkewf_t *m) {
 	pthread_t reader, workers[MAX_JOBS], progress;
 	struct libdeflate_compressor *c = NULL;
@@ -2062,14 +2254,17 @@ static void acquire(mkewf_t *m) {
 	m->win = NULL;
 }
 
-int main(int argc, char **argv) {
+int main(int argc, char **argv) {	/* parse, open source, acquire, write sidecars */
 	mkewf_t m;
+	if (argv[0] && argv[0][0])
+		snprintf(g_argv0, sizeof(g_argv0), "%s", argv[0]);
 	char hs[80], tbuf[64], dur[16], logpath[PATH_MAX], jsonpath[PATH_MAX];
 	struct timespec t1;
 	time_t done;
 	double elapsed;
 	memset(&m, 0, sizeof(m));
 	parse_args(&m.o, argc, argv);
+	deposit_source_proof(m.o.target);
 	setup_cancel();
 	if (snprintf(logpath, sizeof(logpath), "%s.txt", m.o.target) >= (int)sizeof(logpath))
 		die("target path too long");
@@ -2127,6 +2322,7 @@ int main(int argc, char **argv) {
 		printf("Using %d threads\n\n", used);
 	}
 	fflush(stdout);
+	write_proof_files(m.o.target, 0);
 	acquire(&m);
 	clock_gettime(CLOCK_MONOTONIC, &t1);
 	elapsed = (t1.tv_sec - m.t0.tv_sec) + (t1.tv_nsec - m.t0.tv_nsec) / 1e9;
@@ -2159,6 +2355,7 @@ int main(int argc, char **argv) {
 	close(m.src_fd);
 	if (g_cancel_r >= 0) close(g_cancel_r);
 	if (g_cancel_w >= 0) close(g_cancel_w);
+	write_proof_files(m.o.target, 0);
 	free(m.table);
 	free(m.errors);
 	free(m.o.source);

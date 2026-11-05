@@ -4,16 +4,41 @@
 /* E-mail: markus.thilo@proton.me */
 /* License: MIT */
 /*
- * Verify an EnCase 6 EWF/E01 image (ewfverify-style). Walks segments and
- * chunk tables, decompresses with libdeflate, checks Adler-32 on raw
- * chunks, recomputes MD5 and SHA-256. MD5 is compared to the stored
- * hash/digest sections. SHA-256 is printed only (not stored in EnCase 6).
- * -j is the total thread count (reader + decompressors + hasher). Default
- * is max(3, nproc/2); -j 0 selects that. Same I/O path as mkewf: 4 MiB
- * aligned read window, prefetch thread, posix_fadvise WILLNEED + readahead.
- * MD5/SHA-256 stay on the hasher (not the reader).
+ * Verify an EnCase 6 EWF/E01 image (ewfverify-style).
  *
- * Compile:
+ * This file is the verify tool and, when deposited next to an image,
+ * the forensic proof of how that image was checked. It does not link
+ * libewf. It walks every segment and chunk table, inflates with
+ * libdeflate, checks Adler-32 on raw chunks, and recomputes MD5 and
+ * SHA-256 over the same acquired bytes mkewf hashed. MD5 is compared
+ * to the stored hash and digest sections. SHA-256 is printed only
+ * (EnCase 6 does not store it). -w writes <image>.chck.txt/.chck.json.
+ *
+ * Every run writes this running binary, this source and LICENSE into
+ * <image>.progs.zip, using the original names (chckewf, chckewf.c,
+ * LICENSE). Source is linked into the binary (see make-c.sh /
+ * embed-proof.py). LICENSE is taken from next to this binary, or from
+ * the built-in copy if that file is missing.
+ *
+ * Pipeline: reader -> decompressors -> hasher. -j is the total thread
+ * count (default max(3, nproc/2); -j 0 selects that). Same 4 MiB
+ * prefetch window as mkewf. Hashes run on the hasher thread, not the
+ * reader, so the MD5 matches mkewf.
+ *
+ * On-disk layout is the EnCase 6 map documented in mkewf.c:
+ *   13-byte EVF header, then 76-byte section descriptors (type, next,
+ *   size, Adler-32). volume gives chunk/sector sizes. table entries
+ *   are LE32: bits 0-30 = offset from the first chunk, bit 31 = zlib.
+ *   table2 must match table. hash and digest store MD5 only.
+ *
+ * This file:
+ *   cancel / forensic proof zip
+ *   built-in MD5 and SHA-256
+ *   section / table parsers
+ *   decompress pipeline
+ *   reports and main()
+ *
+ * Build with ./make-c.sh (embeds this source).
  *   gcc -O2 -pthread -o chckewf chckewf.c -ldeflate
  */
 
@@ -35,9 +60,11 @@ const char *VERSION = "1.0.0_2026-10-31";
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
+/* EnCase 6 on-disk sizes. Accepts <target> or <target>.E01. */
 #define EWF_SIG			"EVF\x09\x0d\x0a\xff\x00"
 #define EWF_SIG_LEN		8
 #define SECTION_DESC_SIZE	76
@@ -45,16 +72,18 @@ const char *VERSION = "1.0.0_2026-10-31";
 #define HASH_SIZE		36
 #define DIGEST_SIZE		80
 #define FILE_HEADER_SIZE	13
-#define MAX_TABLE_ENTRIES	16375
+#define MAX_TABLE_ENTRIES	16375	/* EnCase 6 table section limit */
 #define MAX_JOBS		256
 #define MAX_SLOTS		256
 #define STRLEN			4096
 
+/* Pipeline slot: empty -> read -> busy (inflate) -> done (hash) */
 #define SLOT_EMPTY	0
 #define SLOT_READ	1
 #define SLOT_BUSY	2
 #define SLOT_DONE	3
 
+/* Table entry: bits 0-30 = offset from table base, bit 31 set = zlib chunk */
 #define EWF_TABLE_COMPRESSED	0x80000000u
 #define EWF_TABLE_OFFSET_MASK	0x7fffffffu
 #define PROGRESS_INTERVAL	1	/* seconds between progress flushes */
@@ -65,6 +94,12 @@ static volatile sig_atomic_t g_stop = 0;
 static volatile sig_atomic_t g_watch_stop = 0;
 static int g_cancel_r = -1, g_cancel_w = -1;
 static char g_errbuf[STRLEN];
+static char g_argv0[PATH_MAX];
+
+extern const unsigned char g_proof_src[];
+extern const unsigned int g_proof_src_len;
+extern const unsigned char g_proof_license[];
+extern const unsigned int g_proof_license_len;
 
 static void cancel_kick(void) {
 	char c = 1;
@@ -109,6 +144,67 @@ static void err(const char *fmt, ...) {
 		vsnprintf(g_errbuf, sizeof(g_errbuf), fmt, aq);
 	va_end(aq);
 	va_end(ap);
+}
+
+static int self_exe(char *dst, size_t n) {
+	ssize_t r = readlink("/proc/self/exe", dst, n - 1);
+	if (r > 0 && (size_t)r < n - 1) {
+		char *gone;
+		dst[r] = '\0';
+		gone = strstr(dst, " (deleted)");
+		if (gone)
+			*gone = '\0';
+		if (access(dst, R_OK) == 0)
+			return 0;
+	}
+	if (g_argv0[0] && realpath(g_argv0, dst))
+		return 0;
+	if (g_argv0[0] && !strchr(g_argv0, '/')) {
+		const char *path = getenv("PATH");
+		char buf[PATH_MAX], resolved[PATH_MAX];
+		while (path && *path) {
+			const char *colon = strchr(path, ':');
+			size_t len = colon ? (size_t)(colon - path) : strlen(path);
+			if (len && len < sizeof(buf) - 2) {
+				snprintf(buf, sizeof(buf), "%.*s/%s", (int)len, path, g_argv0);
+				if (access(buf, R_OK) == 0 && realpath(buf, resolved)) {
+					snprintf(dst, n, "%s", resolved);
+					return 0;
+				}
+			}
+			path = colon ? colon + 1 : NULL;
+		}
+	}
+	if (g_argv0[0] && access(g_argv0, R_OK) == 0) {
+		snprintf(dst, n, "%s", g_argv0);
+		return 0;
+	}
+	return -1;
+}
+
+#include "proofzip.h"
+
+/* Write chckewf, chckewf.c and LICENSE into <image>.progs.zip. */
+static int deposit_source_proof(const char *base) {
+	char exe[PATH_MAX], zip[PATH_MAX];
+	const char *name = (base && base[0]) ? base : "image";
+	const char *exe_name;
+	static int said;
+
+	if (snprintf(zip, sizeof(zip), "%s.progs.zip", name) >= (int)sizeof(zip)) {
+		err("path too long");
+		return -1;
+	}
+	if (self_exe(exe, sizeof(exe)) != 0)
+		snprintf(exe, sizeof(exe), "/proc/self/exe");
+	exe_name = proof_zip_basename(exe, "chckewf");
+	if (write_progs_zip(zip, exe, exe_name, "chckewf.c",
+			g_proof_src, g_proof_src_len, !said) != 0) {
+		err("cannot write %s", zip);
+		return -1;
+	}
+	said = 1;
+	return 0;
 }
 
 static void *xmalloc(size_t n) {
@@ -372,9 +468,17 @@ static void help(void) {
 		"\n"
 		"v%s\n"
 		"\n"
-		"Verify an EnCase 6 EWF/E01 image. Checks structure, chunk tables and\n"
-		"compression. Recomputes MD5 and SHA-256. MD5 is compared to the value\n"
-		"stored in the image. SHA-256 is reported only (not stored in EnCase 6).\n"
+		"Verify an EnCase 6 EWF/E01 image. Does not use libewf. Checks structure,\n"
+		"chunk tables, zlib/raw chunks and Adler-32. Recomputes MD5 and SHA-256.\n"
+		"MD5 is compared to the value stored in the image. SHA-256 is printed\n"
+		"only (EnCase 6 does not store it).\n"
+		"\n"
+		"Every run writes this running binary, chckewf.c and LICENSE into\n"
+		"<image>.progs.zip, using those original names inside the zip.\n"
+		"The zip stays if the run fails or is cancelled. Source is linked\n"
+		"into the binary.\n"
+		"\n"
+		"Ctrl+C / SIGTERM stop the verify. A second signal kills the process.\n"
 		"\n"
 		"Usage:\n"
 		"chckewf [ -j jobs ] [ -hwV ] image\n"
@@ -388,20 +492,26 @@ static void help(void) {
 		"                             at least 3 (same as -j 0). /n uses CPU threads\n"
 		"                             divided by n\n"
 		"    -w                       write <image>.chck.txt and <image>.chck.json\n"
+		"                             (always writes <image>.progs.zip)\n"
 		"    -V                       print version\n"
 		"\n"
 		"Exit status: 0 if the image is OK, 2 on MD5 mismatch, 1 on other errors.\n"
 		"\n"
-		"Compile: gcc -O2 -pthread -o chckewf chckewf.c -ldeflate\n"
+		"Build: ./make-c.sh  (embeds chckewf.c into the binary)\n"
+		"\n"
+		"Disclaimer:\n"
+		"The author is not responsible for any loss of data.\n"
 		"\n"
 		"Author: Markus Thilo\n"
 		"License: MIT\n"
 		"This CLI tool is part of the FallbackImager project:\n"
 		"https://codeberg.org/markusthilo/FallbackImager\n"
+		"See README.md in the project tree.\n"
 		"\n", VERSION
 	);
 }
 
+/* EnCase 6 names: 1..99 -> E01..E99, then EAA, EAB, ... */
 static void segment_extension(char *ext, int seg) {
 	if (seg < 100) {
 		ext[0] = 'E';
@@ -450,6 +560,7 @@ static int type_is(const char *have, const char *want) {
 	return strncmp(have, want, 16) == 0;
 }
 
+/* One EWF section descriptor (76 bytes, Adler-32 over the first 72). */
 typedef struct {
 	char type[16];
 	uint64_t next;
@@ -457,6 +568,7 @@ typedef struct {
 	uint64_t off;
 } section_t;
 
+/* One table entry being inflated. zbuf is the on-disk chunk. */
 typedef struct {
 	int state;
 	int compressed;
@@ -467,6 +579,7 @@ typedef struct {
 	unsigned char *raw;
 } slot_t;
 
+/* Live verify state: hashes, current table, prefetch window, pipeline. */
 typedef struct {
 	md5_ctx md5;
 	sha256_ctx sha256;
@@ -526,6 +639,7 @@ typedef struct {
 	struct libdeflate_decompressor *dec;
 } chk_t;
 
+/* Read a 76-byte section descriptor and check its Adler-32. */
 static int read_section(FILE *fp, uint64_t off, section_t *s) {
 	unsigned char d[SECTION_DESC_SIZE];
 	uint32_t got, expect;
@@ -652,10 +766,11 @@ static void print_progress(chk_t *c, int force) {
 
 static void clear_progress(int tty) {
 	if (!tty) return;
-	fputs("\r\033[K", stdout);
+	fputs("\r                                                                                \r\033[K", stdout);
 	fflush(stdout);
 }
 
+/* volume/data: chunk size, sector size, sector count. Needed to size slots. */
 static int parse_volume(chk_t *c, FILE *fp, const section_t *s) {
 	unsigned char v[VOLUME_SIZE];
 	uint32_t got, expect;
@@ -753,6 +868,8 @@ static void advise_readahead(chk_t *c, uint64_t off) {
 	posix_fadvise(c->src_fd, (off_t)off, (off_t)n, POSIX_FADV_WILLNEED);
 	readahead(c->src_fd, (off_t)off, n);
 }
+
+/* --- Read window: keep the next 4 MiB in flight while this window inflates --- */
 
 static void *prefetch_main(void *arg) {
 	chk_t *c = arg;
@@ -972,6 +1089,7 @@ static int read_chunk_data(chk_t *c, unsigned char *dst, uint64_t off, size_t n)
 	return 0;
 }
 
+/* Inflate a zlib chunk or check Adler-32 on a raw chunk. */
 static const char *decode_slot(slot_t *s, struct libdeflate_decompressor *dec, size_t raw_cap) {
 	if (s->compressed) {
 		enum libdeflate_result zr;
@@ -996,6 +1114,7 @@ static void consume_decoded(chk_t *c, slot_t *s) {
 	print_progress(c, 0);
 }
 
+/* Reader loads compressed chunks; workers inflate; hasher updates MD5/SHA-256. */
 static void *reader_main(void *arg) {
 	chk_t *c = arg;
 	uint32_t idx;
@@ -1191,6 +1310,7 @@ static int process_table_threaded(chk_t *c) {
 	return c->fail || done != c->table_n ? -1 : 0;
 }
 
+/* Walk one table section: offsets + compressed bit, then decode each chunk. */
 static int process_table(chk_t *c, FILE *fp, const section_t *s, uint64_t sectors_end) {
 	unsigned char hdr[24], foot[4];
 	uint32_t n, got, expect;
@@ -1273,6 +1393,7 @@ static int process_table(chk_t *c, FILE *fp, const section_t *s, uint64_t sector
 	return rc;
 }
 
+/* Stored MD5 from the hash section (16 bytes + padding + Adler-32). */
 static int read_hash(chk_t *c, FILE *fp, const section_t *s) {
 	unsigned char h[HASH_SIZE];
 	uint32_t got, expect;
@@ -1295,6 +1416,7 @@ static int read_hash(chk_t *c, FILE *fp, const section_t *s) {
 	return 0;
 }
 
+/* Stored MD5 from the digest section. Must match hash if both exist. */
 static int read_digest(chk_t *c, FILE *fp, const section_t *s) {
 	unsigned char d[DIGEST_SIZE];
 	uint32_t got, expect;
@@ -1468,6 +1590,7 @@ static int write_chck_reports(const char *base, int rc, int have_hashes,
 	return 0;
 }
 
+/* Walk header -> volume/sectors/table/hash/digest/next/done across segments. */
 static int verify_image(const char *input, int write_report, int jobs) {
 	chk_t c;
 	char base[PATH_MAX], path[PATH_MAX];
@@ -1487,6 +1610,8 @@ static int verify_image(const char *input, int write_report, int jobs) {
 	}
 	snprintf(base, sizeof(base), "%s", input);
 	strip_ewf_ext(base);
+	if (deposit_source_proof(base) != 0)
+		return 1;
 	c.jobs = jobs < 1 ? 1 : jobs;
 	c.stdout_tty = isatty(STDOUT_FILENO);
 	if (c.stdout_tty)
@@ -1607,12 +1732,16 @@ out:
 	free_slots(&c);
 	if (write_report && write_chck_reports(base, rc, have_hashes, md5s, md5c, shac) != 0 && rc == 0)
 		rc = 1;
+	if (deposit_source_proof(base) != 0 && rc == 0)
+		rc = 1;
 	return rc;
 }
 
-int main(int argc, char **argv) {
+int main(int argc, char **argv) {	/* parse image path, verify, optional -w reports */
 	int i, write_report = 0, jobs;
 	const char *image = NULL;
+	if (argv[0] && argv[0][0])
+		snprintf(g_argv0, sizeof(g_argv0), "%s", argv[0]);
 	g_errbuf[0] = '\0';
 	jobs = default_jobs();
 	setup_cancel();

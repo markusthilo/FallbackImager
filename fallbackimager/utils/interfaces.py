@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
+import atexit
+import os
+import signal
 from pathlib import Path
 from time import sleep
 from subprocess import Popen
@@ -18,7 +21,11 @@ class BlckD:
 	def __init__(self, core_utils: CoreUtils | None = None):
 		self._cu = core_utils if core_utils else CoreUtils()
 		self._proc = None
+		self._pgid = None
+		self._atexit = False
 		for self._path in (
+			Path(__file__).resolve().parents[2] / "blckd",
+			Path(__file__).resolve().parents[2] / "bin" / "blckd",
 			Path(__file__).parent.parent.joinpath("bin/blckd"),
 			Path(__file__).parent.parent.joinpath("blckd"),
 			Path(__file__).parent.joinpath("blckd"),
@@ -29,39 +36,128 @@ class BlckD:
 			if self._path.is_file():
 				return
 		self._path = None
+		from .tools import find_tool
+		if found := find_tool("blckd"):
+			self._path = Path(found)
 
 	def is_available(self) -> bool:
 		"""Return True if blockd was found"""
 		return self._path is not None
 
 	def start(self) -> Popen | None:
-		"""Launch blckd process / daemon"""
-		try:
-			self._proc = self._cu.popen([self._path], start_new_session=True)
+		"""Launch blckd in the background. New block devices are set read-only."""
+		if self.is_alive():
 			return self._proc
-		except:
-			return
-	
+		if not self._path:
+			return None
+		try:
+			self._proc = self._cu.popen([f"{self._path}"], start_new_session=True)
+			try:
+				self._pgid = os.getpgid(self._proc.pid)
+			except Exception:
+				self._pgid = self._proc.pid
+			if not self._atexit:
+				atexit.register(self.stop)
+				self._atexit = True
+			return self._proc
+		except Exception:
+			self._proc = None
+			self._pgid = None
+			return None
+
 	def get_pid(self) -> int | None:
 		"""Get PID of blckd process"""
 		try:
 			return self._proc.pid
-		except:
-			return
-	
+		except Exception:
+			return None
+
 	def is_alive(self) -> bool:
 		"""Check if process is alive"""
 		try:
 			return self._proc.poll() is None
-		except:
+		except Exception:
 			return False
 
-	def stop(self) -> None:
-		"""Stop blckd"""
+	def _kill(self, sig: str, target: str) -> None:
+		"""Signal blckd. sudo is required when blckd was started as root."""
+		cmd = ["kill", f"-{sig}", "--", target]
 		try:
-			self._proc.terminate()
-		except:
-			return
+			if self._cu is not None:
+				self._cu.run(cmd)
+		except Exception:
+			pass
+		try:
+			num = signal.SIGKILL if sig == "KILL" else signal.SIGTERM
+			if target.startswith("-"):
+				os.killpg(int(target[1:]), num)
+			else:
+				os.kill(int(target), num)
+		except Exception:
+			pass
+
+	def _named_pids(self) -> list[int]:
+		"""PIDs of running blckd processes, including leftovers from a previous session."""
+		found: list[int] = []
+		try:
+			for pid in CoreUtils.get_pid("blckd"):
+				if pid and pid > 1:
+					found.append(pid)
+		except Exception:
+			pass
+		return found
+
+	def stop(self) -> None:
+		"""Stop blckd. New devices are then handled as usual."""
+		proc = self._proc
+		pgid = self._pgid
+		pid = None
+		try:
+			if proc is not None:
+				pid = proc.pid
+		except Exception:
+			pass
+		if pgid and pgid > 1:
+			try:
+				if pgid != os.getpgrp():
+					self._kill("TERM", f"-{pgid}")
+			except Exception:
+				self._kill("TERM", f"-{pgid}")
+		if pid:
+			self._kill("TERM", str(pid))
+		if proc is not None:
+			try:
+				if proc.poll() is None:
+					try:
+						proc.terminate()
+					except Exception:
+						pass
+					try:
+						proc.wait(timeout=2)
+					except Exception:
+						if pgid and pgid > 1:
+							self._kill("KILL", f"-{pgid}")
+						if pid:
+							self._kill("KILL", str(pid))
+						try:
+							proc.kill()
+						except Exception:
+							pass
+						try:
+							proc.wait(timeout=1)
+						except Exception:
+							pass
+			except Exception:
+				pass
+		self._proc = None
+		self._pgid = None
+		leftover = self._named_pids()
+		for extra in leftover:
+			self._kill("TERM", str(extra))
+		if leftover:
+			sleep(0.2)
+			for extra in self._named_pids():
+				self._kill("KILL", str(extra))
 
 class FWrite:
 	"""Interface for the mini write tool fwrite"""
@@ -375,7 +471,7 @@ if [[ "$(tty)" == "/dev/tty1" ]]; then
     /opt/fallbackimager/bin/blockdevsro
     sleep 4
 	while true; do
-		python3.14 /opt/fallbackimager/fallbackup.py
+		python3 /opt/fallbackimager/fallbackup.py
 	done
 fi
 """, self.root_mnt / "root" / ".bash_profile")

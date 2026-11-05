@@ -3,8 +3,6 @@
 
 from argparse import ArgumentParser
 from pathlib import Path
-from termcolor import colored
-from pyfiglet import Figlet
 from time import sleep
 from sys import exit
 from getpass import getpass, getuser
@@ -16,10 +14,27 @@ from utils.ewf import EWFImager
 
 __user__ = getuser()
 
+
+def banner(title: str) -> None:
+	print()
+	print(title)
+	print("=" * max(8, len(title)))
+
+
+def progress(line: str) -> None:
+	print(line, end="\r")
+
 if __name__ == "__main__":
 	config = Config()
 	settings = Settings(config)
-	arg_parser = ArgumentParser(description=f"CLI for EWFImager v{__version__}")
+	arg_parser = ArgumentParser(
+		description=f"CLI for EWFImager v{__version__} (mkewf / chckewf, no libewf)",
+		epilog=(
+			"Writes EnCase 6 E01. MD5 is stored in the image. SHA-256 goes to "
+			".txt/.json. Every run writes mkewf/chckewf, its C source and "
+			"LICENSE into <target>.progs.zip."
+		),
+	)
 	arg_parser.add_argument("-B", "--bytes_to_acquire", type=Size,
 		help="specify the number of bytes to acquire (default is all bytes)", metavar="BYTES"
 	)
@@ -47,6 +62,9 @@ if __name__ == "__main__":
 	arg_parser.add_argument("-m", "--media_type", type=str, choices=("fixed", "removable", "optical", "memory"),
 		help="Media type (default is fixed)", metavar="STRING"
 	)
+	arg_parser.add_argument("-M", "--media_flags", type=str, choices=("physical", "logical"),
+		help="Media flags (default: physical for disks, logical for files)", metavar="STRING"
+	)
 	arg_parser.add_argument("-N", "--notes", type=str,
 		help=f"Notes, e.g. used write blocker, default: {settings.notes}", metavar="STRING"
 	)
@@ -54,7 +72,7 @@ if __name__ == "__main__":
 		help="Specify the offset to start to acquire (default is 0)", metavar="BYTES"
 	)
 	arg_parser.add_argument("-q", "--quick", action="store_true",
-		help="Do not run ewfverify after ewfacquire" + (" (default)" if  not settings.verify else "")
+		help="Do not run chckewf after mkewf" + (" (default)" if  not settings.verify else "")
 	)
 	arg_parser.add_argument("-S", "--segment_size", type=str,
 		help=f"Segment file size in MiB, GiB, TiB or /n:s (n = max. quantity, s = min. size, default is {settings.segment_size})",
@@ -62,7 +80,7 @@ if __name__ == "__main__":
 	)
 	arg_parser.add_argument("-t", "--target", type=Path, help="Target file (without extension)", metavar="FILE")
 	arg_parser.add_argument("-v", "--verify", action="store_true",
-		help="Run ewfverify after ewfacquire" + (" (default)" if settings.verify else "")
+		help="Run chckewf after mkewf" + (" (default)" if settings.verify else "")
 	)
 	arg_parser.add_argument("source", nargs="?", type=Path, help="The source file or block device", metavar="FILE|BLOCKDEVICE")
 	args = arg_parser.parse_args()
@@ -88,16 +106,14 @@ if __name__ == "__main__":
 			raise ValueError("Source is not a file or block device")
 		source = args.source
 	else:
-		print()
-		print(Figlet(font="cybermedium").renderText("SOURCE"))
-		warning = Figlet(font="big").renderText("Warning")
+		banner("SOURCE")
 		blckd = BlckD(coreutils)
 		if blckd.is_available():
 			blckd.start()
 		if blckd.is_alive():
 			print()
-			print(colored(warning, "red"))
-			print(colored("All new block devices will be set to read only!", "red"))
+			print("WARNING")
+			print("All new block devices will be set to read only!")
 			print()
 		blockdevs = DetectBlockDevs()
 		print("Attach source drive or press Ctrl+C to abort")
@@ -123,36 +139,37 @@ if __name__ == "__main__":
 				source = Path("/dev", input("Source block device (e.g. sdb): /dev/"))
 				if source in blockdevs.get_new():
 					break
-				print(colored("Invalid source device:", "red"), f"{source}")
-				print(colored("Try again or press Ctrl+C to abort", "red"))
+				print("Invalid source device:", f"{source}")
+				print("Try again or press Ctrl+C to abort")
 		except KeyboardInterrupt:
+			if blckd.is_alive():
+				blckd.stop()
 			raise SystemExit("\rAborted by user, no source was given or selected\n")
 		if blckd.is_alive():
 			blckd.stop()
 			print()
-			print(colored(warning, "red"))
-			print(colored("Write block daemon has been disabled, already attached will remain ro!", "red"))
+			print("WARNING")
+			print("Write block daemon has been disabled, already attached will remain ro!")
 			print()
 	mount = None
 	if args.destination:
 		destination = args.destination.resolve()
 	else:
-		print()
-		print(Figlet(font="cybermedium").renderText("DESTINATION"))
+		banner("DESTINATION")
 		blockdevs = DetectBlockDevs()
 		print("Attach destination drive or press Ctrl+C to abort")
 		try:
 			while not any(blockdevs.get_new()):
 				sleep(1)
 			print()
-			print(colored(blockdevs, "yellow"))
+			print(blockdevs)
 			while True:
 				print("Select destination block device (e.g. sdc1) or press Ctrl+C to abort")
 				destination = Path("/dev", input("/dev/").strip())
 				if destination in blockdevs.get_new():
 					break
-				print(colored("Invalid destination device:", "red"), f"{destination}")
-				print(colored("Try again or press Ctrl+C to abort", "red"))
+				print("Invalid destination device:", f"{destination}")
+				print("Try again or press Ctrl+C to abort")
 		except KeyboardInterrupt:
 			raise SystemExit("\rAborted by user, no target was given or selected\n")
 	if destination.is_block_device():
@@ -163,8 +180,8 @@ if __name__ == "__main__":
 			if coreutils.is_ro(destination):
 				if not args.force_rw_mount:
 					print()
-					print(colored(warning, "red"))
-					print(colored("Device", "red"), f"{destination}", colored("is currently read-only", "red"))
+					print("WARNING")
+					print("Device", f"{destination}", "is currently read-only")
 					print()
 					if input(f"Do you want to continue and mount with read-write access? (yes/no): ").strip().lower() == "yes":
 						mount = Mount(destination, coreutils, rw="force")
@@ -175,6 +192,7 @@ if __name__ == "__main__":
 			destination = mount.mnt
 	else:
 		destination.mkdir(parents=True, exist_ok=True)
+	media_flags = args.media_flags or EWFImager.default_media_flags(source, coreutils)
 	imager = EWFImager(source,
 		case_number = args.case_number,
 		evidence_number = args.evidence_number,
@@ -182,6 +200,7 @@ if __name__ == "__main__":
 		examiner_name = args.examiner_name,
 		notes = args.notes,
 		media_type = args.media_type,
+		media_flags = media_flags,
 		segment_size = args.segment_size,
 		compression = args.compression,
 		jobs = args.jobs,
@@ -196,7 +215,7 @@ if __name__ == "__main__":
 	print()
 	for line in imager.ewfacquire():
 		if line.startswith("... "):
-			print(colored(line, "yellow"), end="\r")
+			progress(line)
 		else:
 			print(line)
 	if imager.stderr:
@@ -204,7 +223,7 @@ if __name__ == "__main__":
 	if args.verify or (settings.verify and not args.quick):
 		for line in imager.ewfverify():
 			if line.startswith("... "):
-				print(colored(line, "yellow"), end="\r")
+				progress(line)
 			else:
 				print(line)
 		if imager.stderr:
@@ -212,7 +231,7 @@ if __name__ == "__main__":
 	imager.infos.write()
 	imager.close_log()
 	if mount:
-		print(colored(f"Finished writing to {args.destination}", "green"))
+		print(f"Finished writing to {args.destination}")
 		if input(f"Do you want to Unmount?  (yes/no): ").strip().lower() in ("y", "yes"):
 			mount.umount()
 	exit(0)

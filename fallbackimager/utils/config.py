@@ -4,75 +4,355 @@
 from pathlib import Path
 from tomllib import loads
 
+USER_CONFIG = Path.home() / ".config/fallbackimager/config.toml"
+BUNDLE_CONFIG = Path(__file__).resolve().parent.parent / "config.toml"
+
+CONFIG_HEAD = """\
+# Settings for FallbackImager
+# Copied to ~/.config/fallbackimager/config.toml on first launch.
+#
+# [definitions] is not changed by the application.
+#   target_path: used when Target is an existing directory.
+#     %C = case (-C), %E = evidence (-E), %D or %d = description (-D)
+#     Slashes in the template create extra directories under the parent.
+#   start_writeblocker: true starts the TUI with blckd on, false starts off.
+#
+# [settings] is updated when a task starts and when the app closes.
+# Case number, evidence number, source and target paths are not stored.
+
+"""
+
+DEFAULT_DEFINITIONS = {
+	"target_path": "%E_%D_backup/%E_%D",
+	"start_writeblocker": True,
+}
+
+DEFAULT_SETTINGS = {
+	"examiner_name": "",
+	"description": "",
+	"notes": "",
+	"compression": 6,
+	"jobs": 0,
+	"sectors_per_chunk": 64,
+	"bytes_per_sector": 512,
+	"segment_size": "/40",
+	"read_error_retries": 2,
+	"media": "fixed",
+	"flags": "physical",
+}
+
+
+def _as_bool(value, default: bool = False) -> bool:
+	if isinstance(value, bool):
+		return value
+	if value is None:
+		return default
+	if isinstance(value, (int, float)):
+		return value != 0
+	s = str(value).strip().lower()
+	if s in ("1", "true", "yes", "on"):
+		return True
+	if s in ("0", "false", "no", "off", ""):
+		return False
+	return default
+
+
+def _toml_value(value) -> str:
+	if isinstance(value, bool):
+		return "true" if value else "false"
+	if isinstance(value, int) and not isinstance(value, bool):
+		return str(value)
+	if isinstance(value, float):
+		return repr(value)
+	text = "" if value is None else str(value)
+	return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _as_dict(obj) -> dict:
+	if obj is None:
+		return {}
+	if isinstance(obj, dict):
+		return {k: v for k, v in obj.items() if not str(k).startswith("_")}
+	return {k: v for k, v in getattr(obj, "__dict__", {}).items() if not str(k).startswith("_")}
+
+
+def format_target_path(tmpl: str, case: str, evidence: str, description: str, examiner: str = "") -> Path:
+	"""Expand [definitions] target_path. Slashes stay as directories."""
+	def san(s: str) -> str:
+		out = s or ""
+		for char in " <>:'\"\\|!?=$*%()[]{}":
+			out = out.replace(char, "_")
+		return "".join(ch if ord(ch) >= 32 else "_" for ch in out)
+
+	fmt = tmpl or "%E_%D"
+	out = []
+	i = 0
+	while i < len(fmt):
+		if fmt[i] == "%" and i + 1 < len(fmt):
+			code = fmt[i + 1]
+			if code == "%":
+				out.append("%")
+			elif code == "C":
+				out.append(san(case))
+			elif code == "E":
+				out.append(san(evidence))
+			elif code in ("D", "d"):
+				out.append(san(description))
+			elif code == "e":
+				out.append(san(examiner))
+			else:
+				out.append(fmt[i])
+				i += 1
+				continue
+			i += 2
+			continue
+		out.append("/" if fmt[i] == "\\" else fmt[i])
+		i += 1
+	rel = "".join(out).strip("/")
+	parts = [p for p in rel.split("/") if p and p != "."]
+	return Path(*parts) if parts else Path("%E_%D")
+
+
 class Config:
-	"""Configuration from file"""
+	"""config.toml: [definitions] (fixed) and [settings] (last-run), like winfi."""
 
-	def __init__(self, path: Path | str | None = None):
-		self.path = Path(path) if path else Path.home() / ".config/fallbackimager/config.toml"
-		self._fallback_path = Path(__file__).parent.parent / "config.toml"
-		try:
-			text = self.path.read_text()
-			self._objectify(text)
-		except:
-			self._load_fallback()
-
-	class _SubObject(dict):
-		"""For object-like access to dictionary"""
-
+	class _SubObject:
 		def __getattr__(self, key):
 			return self.__dict__[key] if key in self.__dict__ else None
+
+	def __init__(self, path: Path | str | None = None):
+		self.path = self._resolve_path(path)
+		self._fallback_path = BUNDLE_CONFIG
+		self.definitions = self._SubObject()
+		self.settings = self._SubObject()
+		self.default_settings = self.settings
+		self.ewf = self._SubObject()
+		if not self.path.is_file():
+			self._install()
+		try:
+			self._objectify(self.path.read_text())
+		except Exception:
+			self._load_fallback()
+		self._apply_defaults()
+		self._refresh_ewf()
+
+	@staticmethod
+	def _resolve_path(path: Path | str | None) -> Path:
+		if path is None:
+			return USER_CONFIG
+		p = Path(path).expanduser()
+		if p.is_dir() or p.suffix.lower() != ".toml":
+			return p / "config.toml"
+		return p
 
 	def __getattr__(self, key):
 		return self.__dict__[key] if key in self.__dict__ else None
 
 	def _objectify(self, text: str) -> None:
-		"""Text to object attributes"""
-		for section_key, section in loads(text).items():
+		data = loads(text)
+		for section_key, section in data.items():
+			if section_key in ("defnitions",):
+				section_key = "definitions"
 			if isinstance(section, dict):
+				obj = self._SubObject()
 				for key, value in section.items():
-					if section_key not in self.__dict__:
-						self.__setattr__(section_key, self._SubObject())
-					self.__dict__[section_key].__setattr__(key, value)
+					setattr(obj, key, value)
+				setattr(self, section_key, obj)
 			else:
-				self.__setattr__(section_key, section)
+				setattr(self, section_key, section)
+		if getattr(self, "default_settings", None) is None:
+			self.default_settings = self.settings
 
-	def _load_fallback(self) -> Path | None:
-		"""Load fallback configuration and write to self.path"""
-		text = Path(__file__).parent.parent.joinpath("config.toml").read_text()
+	def _apply_defaults(self) -> None:
+		if not getattr(self, "definitions", None):
+			self.definitions = self._SubObject()
+		if not getattr(self, "settings", None):
+			self.settings = self._SubObject()
+		defs = self.definitions
+		if not getattr(defs, "target_path", None) and getattr(defs, "filename", None):
+			defs.target_path = defs.filename
+		for key, value in DEFAULT_DEFINITIONS.items():
+			if getattr(defs, key, None) in (None, ""):
+				setattr(defs, key, value)
+		defs.start_writeblocker = _as_bool(
+			getattr(defs, "start_writeblocker", None),
+			DEFAULT_DEFINITIONS["start_writeblocker"],
+		)
+		sets = self.settings
+		src = dict(DEFAULT_SETTINGS)
+		src.update(_as_dict(getattr(self, "default_settings", None)))
+		src.update(_as_dict(sets))
+		for key, value in DEFAULT_SETTINGS.items():
+			if getattr(sets, key, None) is None:
+				setattr(sets, key, src.get(key, value))
+		self.default_settings = sets
+
+	def _refresh_ewf(self) -> None:
+		ewf = self.ewf if getattr(self, "ewf", None) else self._SubObject()
+		sets = self.settings
+		defs = self.definitions
+		if not getattr(ewf, "acquire_executable", None):
+			ewf.acquire_executable = "mkewf"
+		if not getattr(ewf, "verify_executable", None):
+			ewf.verify_executable = "chckewf"
+		ewf.sectors_per_chunk = getattr(sets, "sectors_per_chunk", 64) or 0
+		ewf.bytes_per_sector = getattr(sets, "bytes_per_sector", 512) or 0
+		ewf.read_error_retries = getattr(sets, "read_error_retries", 2) or 0
+		tp = getattr(defs, "target_path", None) or "%E_%D"
+		parts = str(tp).replace("\\", "/").split("/")
+		parts = [p for p in parts if p]
+		ewf.filename = parts[-1] if parts else "%E_%D"
+		ewf.directory = "/".join(parts[:-1])
+		if not getattr(ewf, "log_file", None):
+			ewf.log_file = "%E_%D_log.txt"
+		if not getattr(ewf, "json_file", None):
+			ewf.json_file = "%E_%D_info.json"
+		self.ewf = ewf
+
+	def _install(self) -> None:
+		self.path.parent.mkdir(parents=True, exist_ok=True)
+		src = self._fallback_path
+		if src.is_file():
+			self.path.write_text(src.read_text())
+			return
+		self.path.write_text(self._default_text())
+
+	def _load_fallback(self) -> None:
+		src = self._fallback_path
+		text = src.read_text() if src.is_file() else self._default_text()
 		self._objectify(text)
 		self.path.parent.mkdir(parents=True, exist_ok=True)
-		self.path.write_text(text)
-		return text
+		if not self.path.is_file():
+			self.path.write_text(text)
+
+	def _default_text(self) -> str:
+		return CONFIG_HEAD + (
+			"[definitions]\n"
+			'target_path = "%E_%D_backup/%E_%D"\n'
+			"start_writeblocker = true\n"
+			"\n"
+			"[settings]\n"
+			'examiner_name = ""\n'
+			'description = ""\n'
+			'notes = ""\n'
+			"compression = 6\n"
+			"jobs = 0\n"
+			"sectors_per_chunk = 64\n"
+			"bytes_per_sector = 512\n"
+			'segment_size = "/40"\n'
+			"read_error_retries = 2\n"
+			'media = "fixed"\n'
+			'flags = "physical"\n'
+		)
+
+	def target_path_template(self) -> str:
+		defs = getattr(self, "definitions", None)
+		return (
+			getattr(defs, "target_path", None)
+			or getattr(defs, "filename", None)
+			or "%E_%D_backup/%E_%D"
+		)
+
+	def start_writeblocker(self) -> bool:
+		defs = getattr(self, "definitions", None)
+		return _as_bool(
+			getattr(defs, "start_writeblocker", None),
+			DEFAULT_DEFINITIONS["start_writeblocker"],
+		)
+
 
 class Settings:
-	"""Settings representing user selections"""
+	"""Last-run [settings] in the user config.toml. Does not rewrite [definitions]."""
 
 	def __init__(self, config: Config):
-		self.path = Path.home().joinpath(config.settings.path)
-		self._default = config.default_settings.__dict__
-		self._head = config.settings.head
-		self.load()
-
-	def load(self) -> dict:
-		"""Load settings from file"""
-		try:
-			settings = loads(self.path.read_text())
-		except:
-			return
-		self.__dict__.update(settings)
-		return settings
+		self._config = config
+		self.path = Path(config.path)
+		self._definitions = dict(DEFAULT_DEFINITIONS)
+		self._definitions.update(_as_dict(getattr(config, "definitions", None)))
+		if not self._definitions.get("target_path") and self._definitions.get("filename"):
+			self._definitions["target_path"] = self._definitions["filename"]
+		self._definitions["start_writeblocker"] = _as_bool(
+			self._definitions.get("start_writeblocker"),
+			DEFAULT_DEFINITIONS["start_writeblocker"],
+		)
+		src = dict(DEFAULT_SETTINGS)
+		src.update(_as_dict(getattr(config, "default_settings", None)))
+		src.update(_as_dict(getattr(config, "settings", None)))
+		for key, value in DEFAULT_SETTINGS.items():
+			setattr(self, key, src.get(key, value))
 
 	def __getattr__(self, key):
-		return self.__dict__[key] if key in self.__dict__ else self._default[key] if key in self._default else None
+		return self.__dict__[key] if key in self.__dict__ else None
 
 	def __setattr__(self, key, value):
 		self.__dict__[key] = value
 
 	def generate_text(self) -> str:
-		"""Generate text for settings file"""
+		lines = [CONFIG_HEAD.rstrip(), "", "[definitions]"]
+		defs = self._definitions or dict(DEFAULT_DEFINITIONS)
+		if "target_path" not in defs and "filename" in defs:
+			defs = dict(defs)
+			defs["target_path"] = defs["filename"]
+		order = ["min_window", "target_path", "start_writeblocker"]
+		keys = [k for k in order if k in defs] + [k for k in defs if k not in order]
+		for key in keys:
+			if key == "filename":
+				continue
+			lines.append(f"{key} = {_toml_value(defs[key])}")
+		lines += ["", "[settings]"]
+		for key in DEFAULT_SETTINGS:
+			value = getattr(self, key, DEFAULT_SETTINGS[key])
+			if key == "jobs":
+				s = str(value).strip().lower() if value is not None else "0"
+				value = 0 if s in ("", "auto", "0") else value
+				try:
+					value = int(value)
+				except (TypeError, ValueError):
+					pass
+			elif key in ("compression", "sectors_per_chunk", "bytes_per_sector", "read_error_retries"):
+				try:
+					value = int(value)
+				except (TypeError, ValueError):
+					value = DEFAULT_SETTINGS[key]
+			lines.append(f"{key} = {_toml_value(value)}")
+		lines.append("")
+		return "\n".join(lines)
+
+	def save(self) -> None:
+		self.path.parent.mkdir(parents=True, exist_ok=True)
+		self.path.write_text(self.generate_text())
+		sets = getattr(self._config, "settings", None) or self._config._SubObject()
+		for key in DEFAULT_SETTINGS:
+			setattr(sets, key, getattr(self, key, DEFAULT_SETTINGS[key]))
+		self._config.settings = sets
+		self._config.default_settings = sets
+		self._config._refresh_ewf()
+
+
+class FallbackupSettings(Settings):
+	"""Settings for FALLBACKUP"""
+
+	def __init__(self, config: Config, path: Path | str | None = None):
+		self._config = config
+		fb = getattr(config, "fallbackup", None)
+		fbs = getattr(config, "fallbackup_settings", None)
+		raw = getattr(fb, "settings_path", None) if fb else None
+		self.path = Path(path) if path else Path(str(raw or "/etc/fallbackimager/settings.toml").rstrip("/"))
+		self._definitions = {}
+		self._default = _as_dict(fbs)
+		self._head = getattr(fb, "settings_head", None) or "# Settings for FALLBACKUP\n\n"
+		for key, value in self._default.items():
+			setattr(self, key, value)
+		try:
+			settings = loads(self.path.read_text())
+		except Exception:
+			return
+		self.__dict__.update(settings)
+
+	def generate_text(self) -> str:
 		text = self._head
 		for key in self._default.keys():
-			value = self.__getattr__(key)
+			value = getattr(self, key, self._default.get(key))
 			if isinstance(value, Path):
 				value = f"{value}"
 			text += f"{key} = "
@@ -81,15 +361,5 @@ class Settings:
 		return text
 
 	def save(self) -> None:
-		"""Save settings to file"""
 		self.path.parent.mkdir(parents=True, exist_ok=True)
 		self.path.write_text(self.generate_text())
-
-class FallbackupSettings(Settings):
-	"""Settings for FALLBACKUP"""
-
-	def __init__(self, config: Config, path: Path | str | None = None):
-		self.path = Path(path) if path else Path(config.fallbackup.settings_path.rstrip("/"))
-		self._default = config.fallbackup_settings.__dict__
-		self._head = config.fallbackup.settings_head
-		self.load()

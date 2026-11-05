@@ -3,6 +3,12 @@
 /* Author: Markus Thilo */
 /* E-mail: markus.thilo@proton.me */
 /* License: MIT */
+/*
+ * One-shot write-block helper. Sets every unmounted block device
+ * read-only (BLKROSET). Leaves mounted disks and their partitions
+ * alone (sda vs sda1, nvme0n1 vs nvme0n1p2). Skips zram and loop.
+ * Needs root. Unlike blckd this exits after one pass.
+ */
 
 /* Version */
 const char *VERSION = "1.0.0_2026-10-31";
@@ -33,13 +39,18 @@ static void help(void) {
 		"\n"
 		"v%s\n"
 		"\n"
-		"Set not mounted block devices to read only\n"
+		"One-shot write-block helper. Sets every unmounted block device\n"
+		"read-only (BLKROSET). Leaves mounted disks and their partitions\n"
+		"alone. Skips zram and loop. Needs root. Unlike blckd this exits\n"
+		"after one pass. This is not a hardware write-blocker.\n"
 		"\n"
 		"Usage:\n"
 		"blockdevsro [-h|--help]\n"
 		"\n"
-		"OPTION:\n"
-		"    -h / --help  : print this help\n"
+		"OPTIONS:\n"
+		"    -h, --help               show this help\n"
+		"\n"
+		"Build: ./make-c.sh\n"
 		"\n"
 		"Disclaimer:\n"
 		"The author is not responsible for any loss of data.\n"
@@ -48,6 +59,7 @@ static void help(void) {
 		"License: MIT\n"
 		"This CLI tool is part of the FallbackImager project:\n"
 		"https://codeberg.org/markusthilo/FallbackImager\n"
+		"See README.md in the project tree.\n"
 		"\n", VERSION
 	);
 }
@@ -100,7 +112,7 @@ static int is_mounted(const char *name, const char mounted[LISTLEN][STRLEN], con
 	return 0;
 }
 
-/* Main function */
+/* Read /proc/mounts, then BLKROSET every unmounted name in /proc/diskstats. */
 int main(const int argc, const char **argv) {
 	FILE *fh;
 	char mounted[LISTLEN][STRLEN];

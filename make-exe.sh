@@ -22,13 +22,14 @@ if ! echo 'int main(void){return 0;}' | "$MINGW_CC" -x c - -ldeflate -o /tmp/mke
 			cd "$srcdir"/libdeflate-1.22
 			"$MINGW_CC" -O2 -I. -c lib/utils.c -o utils.o
 			"$MINGW_CC" -O2 -I. -c lib/adler32.c -o adler32.o
+			"$MINGW_CC" -O2 -I. -c lib/crc32.c -o crc32.o
 			"$MINGW_CC" -O2 -I. -c lib/deflate_compress.c -o deflate_compress.o
 			"$MINGW_CC" -O2 -I. -c lib/deflate_decompress.c -o deflate_decompress.o
 			"$MINGW_CC" -O2 -I. -c lib/zlib_compress.c -o zlib_compress.o
 			"$MINGW_CC" -O2 -I. -c lib/zlib_decompress.c -o zlib_decompress.o
 			"$MINGW_CC" -O2 -I. -c lib/x86/cpu_features.c -o x86_cpu_features.o
 			"$MINGW_CC" -O2 -I. -c lib/arm/cpu_features.c -o arm_cpu_features.o
-			"$MINGW_AR" rcs libdeflate.a utils.o adler32.o deflate_compress.o deflate_decompress.o zlib_compress.o zlib_decompress.o x86_cpu_features.o arm_cpu_features.o
+			"$MINGW_AR" rcs libdeflate.a utils.o adler32.o crc32.o deflate_compress.o deflate_decompress.o zlib_compress.o zlib_decompress.o x86_cpu_features.o arm_cpu_features.o
 			mkdir -p "$OLDPWD/$DEFLATE_DIR"
 			cp -f libdeflate.a libdeflate.h "$OLDPWD/$DEFLATE_DIR/"
 		)
@@ -39,11 +40,15 @@ fi
 
 mkdir -p "$OUT" build
 
+python3 ./embed-proof.py build/proof_mkewf_win.c c/mkewf_win.c LICENSE
+python3 ./embed-proof.py build/proof_chckewf_win.c c/chckewf_win.c LICENSE
+
 # Static PE so the folder has no MinGW DLLs. -mwindows = GUI, double-click, no console.
-echo "$MINGW_CC" -O2 -pthread -static "${MINGW_DEFLATE_INC[@]}" -o "$OUT/mkewf.exe" c/mkewf_win.c "${MINGW_DEFLATE_LIB[@]}"
-"$MINGW_CC" -O2 -pthread -static "${MINGW_DEFLATE_INC[@]}" -o "$OUT/mkewf.exe" c/mkewf_win.c "${MINGW_DEFLATE_LIB[@]}"
-echo "$MINGW_CC" -O2 -pthread -static "${MINGW_DEFLATE_INC[@]}" -o "$OUT/chckewf.exe" c/chckewf_win.c "${MINGW_DEFLATE_LIB[@]}"
-"$MINGW_CC" -O2 -pthread -static "${MINGW_DEFLATE_INC[@]}" -o "$OUT/chckewf.exe" c/chckewf_win.c "${MINGW_DEFLATE_LIB[@]}"
+echo "$MINGW_CC" -O2 -pthread -static "${MINGW_DEFLATE_INC[@]}" -o "$OUT/mkewf_win.exe" c/mkewf_win.c build/proof_mkewf_win.c "${MINGW_DEFLATE_LIB[@]}"
+"$MINGW_CC" -O2 -pthread -static "${MINGW_DEFLATE_INC[@]}" -o "$OUT/mkewf_win.exe" c/mkewf_win.c build/proof_mkewf_win.c "${MINGW_DEFLATE_LIB[@]}"
+echo "$MINGW_CC" -O2 -pthread -static "${MINGW_DEFLATE_INC[@]}" -o "$OUT/chckewf_win.exe" c/chckewf_win.c build/proof_chckewf_win.c "${MINGW_DEFLATE_LIB[@]}"
+"$MINGW_CC" -O2 -pthread -static "${MINGW_DEFLATE_INC[@]}" -o "$OUT/chckewf_win.exe" c/chckewf_win.c build/proof_chckewf_win.c "${MINGW_DEFLATE_LIB[@]}"
+rm -f "$OUT/mkewf.exe" "$OUT/chckewf.exe"
 
 # c/winfi.rc embeds c/winfi.manifest (UAC requireAdministrator) and the app icon
 echo "$MINGW_WINDRES" -O coff --target=pe-x86-64 -o ../build/winfi_res.o winfi.rc
@@ -53,6 +58,9 @@ echo "$MINGW_CC" -O2 -mwindows -static -o "$OUT/winfi.exe" c/winfi.c build/winfi
 
 rm -f "$OUT/FallbackImager.ico" "$OUT/fallbackimager.ico"
 cp -f LICENSE "$OUT/LICENSE"
+cp -f README.md "$OUT/README.md"
+cp -f c/mkewf_win.c "$OUT/mkewf_win.c"
+cp -f c/chckewf_win.c "$OUT/chckewf_win.c"
 # keep last-run settings if the portable folder already has a config
 if [ ! -f "$OUT/config.toml" ]; then
 	cp -f c/winfi.config.toml "$OUT/config.toml"
@@ -60,3 +68,36 @@ fi
 
 echo "ready: $OUT/"
 ls -l "$OUT"
+
+VERSION=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' fallbackimager/__version__.py)
+if [ -z "$VERSION" ]; then
+	echo "cannot read fallbackimager/__version__.py" >&2
+	exit 1
+fi
+ZIP="winfi_v${VERSION}.zip"
+rm -f winfi.zip "$ZIP"
+
+# Flat winfi/ folder: GUI + tools + sources. Unpack and run winfi.exe.
+python3 - "$OUT" "$ZIP" <<'PY'
+import sys
+import zipfile
+from pathlib import Path
+
+out = Path(sys.argv[1])
+zip_path = Path(sys.argv[2])
+members = [
+	"mkewf_win.exe",
+	"chckewf_win.exe",
+	"winfi.exe",
+	"mkewf_win.c",
+	"chckewf_win.c",
+	"README.md",
+	"LICENSE",
+]
+with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+	for name in members:
+		zf.write(out / name, f"winfi/{name}")
+	print("ready:", zip_path)
+	for info in zf.infolist():
+		print(f"  {info.file_size:9d} -> {info.compress_size:9d}  {info.filename}")
+PY

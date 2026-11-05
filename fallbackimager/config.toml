@@ -1,166 +1,28 @@
-# Configuration for FallbackImager
+# Settings for FallbackImager
+# Copied to ~/.config/fallbackimager/config.toml on first launch.
+#
+# [definitions] is not changed by the application.
+#   target_path: used when Target is an existing directory.
+#     %C = case (-C), %E = evidence (-E), %D or %d = description (-D)
+#     Slashes in the template create extra directories under the parent.
+#   start_writeblocker: true starts the TUI with blckd on, false starts off.
+#
+# [settings] is updated when a task starts and when the app closes.
+# Case number, evidence number, source and target paths are not stored.
+
+[definitions]
+target_path = "%E_%D_backup/%E_%D"
+start_writeblocker = true
 
 [settings]
-
-	# settings file path relative to home of user
-	path = ".config/fallbackimager/settings.toml"
-
-	# head of settings TOML file
-	head = "# Settings for FallbackImager\n\n"
-
-[default_settings]	# default settings, can modified by CLI and TUI
-
-	theme = "textual-dark"
-	writeblock = false
-	case_number = ""
-	description = ""
-	evidence_number = ""
-	examiner_name = ""
-	notes = "Backup created with libewf / FallbackImager"
-	segment_size = "/40:1GiB"
-	compression = "fast"
-	jobs = "/1"
-	verify = true
-
-[tui] # user interface 
-
-	available_themes = [
-		"textual-dark",
-		"textual-light",
-		"ansi-dark",
-		"ansi-light",
-		"nord",
-		"gruvbox",
-		"catppuccin-mocha",
-		"catppuccin-latte",
-		"dracula",
-		"tokyo-night",
-		"monokai",
-		"solarized-light",
-		"solarized-dark",
-	]
-
-[ewf] # configuration for libewf tools
-
-	# path to the ewfacquire executable
-	acquire_executable = "ewfacquire"
-
-	# codepage of header section, options: ascii (default),
-	# windows-874, windows-932, windows-936, windows-949,
-	# windows-950, windows-1250, windows-1251, windows-1252,
-	# windows-1253, windows-1254, windows-1255, windows-1256,
-	# windows-1257 or windows-1258
-	codepage = ascii
-
-	# calculate additional digest (hash) types besides md5
-	# options: sha1, sha256 (default is md5 only = "")
-	digest_type = "sha256"
-
-	# EWF file format to write to, options: ewf, smart,
-	# ftk, encase2, encase3, encase4, encase5, encase6 (default),
-	# encase7, encase7-v2, linen5, linen6, linen7, ewfx
-	file_format = "encase6"
-
-	# specify the process buffer size (default is the chunk size = 0)
-	process_buffer_size = 0
-
-	# use the chunk data instead of the buffered read and write
-	# functions, default = false
-	use_chunk_data = false
-
-	# directory path for the parent of the EWF/E01 and log/info files
-	# %C = case number
-	# %D = description
-	# %e = examiner name 
-	# %E = evidence number
-	directory = "%C/%E_%D/evidences/"
-
-	# EWF target file name without extension
-	filename = "%E_%D"
-
-	# log/info file name with extension
-	log_file = "%E_%D_log.txt"
-
-	# JSON file with infos
-	json_file = "%E_%D_info.json"
-
-	# specify the number of sectors to read at once (per chunk),
-	# options: 16, 32, 64 (default = 0), 128, 256, 512, 1024, 2048, 4096,
-	# 8192, 16384 or 32768
-	sectors_per_chunk = 0
-
-	# specify the number of sectors to be used as error granularity (default = 0)
-	error_granularity = 0
-
-	# specify the number of retries when a read error occurs
-	# (default is 2 = 0)
-	read_error_retries = 0
-
-	# specify the number of bytes per sector (default is 512 = 0)
-	# (use this to override the automatic bytes per sector detection)
-	bytes_per_sector = 0
-
-	# swap byte pairs of the media data (from AB to BA)
-	# use this for big to little endian conversion and vice versa (default = none)
-	swap_byte_pairs = false
-
-	# zero sectors on read error (mimic EnCase like behavior, default = false)
-	zero_sectors = false
-
-[fallbackup]	# configuration for fallbackup / boot image
-
-	#default image parameters
-	root_name = "FALLBACKUP"
-	efi_size = "1GiB"
-	root_size = "100%"
-	bu_name = "BU"
-	bu_fs = "NTFS"
-	url = "http://deb.debian.org/debian"
-	release = "unstable"
-	arch = "amd64"
-	debootstrap_include = [
-		"linux-image-amd64",
-		"grub-efi-amd64-signed",
-		"shim-signed",
-		"systemd-sysv",
-		"coreutils",
-		"bash",
-		"util-linux",
-		"util-linux-extra",
-		"kmod",
-		"kbd",
-		"console-data",
-		"python3.14",
-		"ewf-tools",
-		"e2fsprogs",
-		"ntfs-3g",
-		"exfatprogs",
-		"dosfstools"
-	]
-	local_debootstrap = "/var/cache/debootsrap"
-
-	# common keymaps to suggest
-	suggested_keymaps = ["us", "uk", "de-latin1", "fr", "es", "it", "ru", "dk"]
-
-	# file path for the machine info file (timestamps, hardware details etc.)
-	# %C = case number
-	# %e = examiner name
-	# %E = evidence number
-	info_text = "%C_BU/%E_info.txt"
-
-	# file path to the machine info file in JSON format
-	info_json = "%C_BU/%E_info.json"
-
-	# settings file path
-	settings_path = "/etc/fallbackimager/settings.toml"
-
-	# head of settings TOML file
-	settings_head = "# Settings for FALLBACKUP\n\n"
-
-[fallbackup_settings]	# default settings for FALLBACKUP
-
-	keymap = "de-latin1"
-	examiner_name = ""
-	notes = "Backuped with libewf / FALLBACKUP"
-	segment_size = "/40:1GiB"
-	verify = false
+examiner_name = ""
+description = ""
+notes = ""
+compression = 6
+jobs = 0
+sectors_per_chunk = 64
+bytes_per_sector = 512
+segment_size = "/40"
+read_error_retries = 2
+media = "fixed"
+flags = "physical"

@@ -4,12 +4,31 @@
 /* E-mail: markus.thilo@proton.me */
 /* License: MIT */
 /*
- * Replacement for ewfacquire (libewf) that writes EnCase 6 EWF/E01.
- * -j is the total thread count (reader + compressors + writer). Default is
- * max(3, nproc/2); -j 0 selects that. Pipeline buffers are RAM-capped.
- * MD5 and SHA-256 are always computed. Chunks use libdeflate only.
+ * Acquire a file or device as EnCase 6 EWF/E01 (Windows port of mkewf.c).
  *
- * Compile (MinGW-w64, Windows 10/11 x86_64):
+ * Same EWF rules as the Linux tool: libdeflate only, no libewf, always
+ * MD5+SHA-256. Source may be a file, \\.\PhysicalDriveN, \\.\X: or a
+ * volume. Before writing, this running exe, mkewf_win.c and LICENSE
+ * are written into <target>.progs.zip next to the E?? files, using
+ * those original names inside the zip. LICENSE is taken from next to
+ * this exe, or from the built-in copy. Source is linked into the exe,
+ * so this works wherever the tool is copied or launched.
+ *
+ * Pipeline: reader -> compressors -> writer. -j is the total thread
+ * count. Default is max(3, nproc/2); -j 0 selects that.
+ *
+ * On-disk layout matches Linux mkewf.c (EnCase 6): 13-byte EVF header,
+ * 76-byte section descriptors, zlib or raw chunks, table bit 31 =
+ * compressed, hash/digest store MD5. mkewf_win.c inside the zip is
+ * the Windows proof copy.
+ *
+ * Windows-only:
+ *   GetModuleFileNameA to find this exe for the proof zip
+ *   CreateFile on \\\\.\\PhysicalDriveN / \\\\.\\X: / volume GUIDs
+ *   FILE_FLAG_SEQUENTIAL_SCAN, QueryPerformanceCounter
+ *   Console Ctrl+C via SetConsoleCtrlHandler
+ *
+ * Build with ./make-exe.sh (embeds this source).
  *   x86_64-w64-mingw32-gcc -O2 -pthread -static -o mkewf.exe mkewf_win.c -ldeflate
  */
 
@@ -59,6 +78,7 @@ static void mono_now(struct timespec *ts) {
 	ts->tv_nsec = (long)((rem * 1000000000ULL) / (unsigned long long)freq.QuadPart);
 }
 
+/* EnCase 6 on-disk sizes. Segment names are <target>.E01, .E02, ... */
 #define EWF_SIG			"EVF\x09\x0d\x0a\xff\x00"
 #define EWF_SIG_LEN		8
 #define SECTION_DESC_SIZE	76
@@ -67,17 +87,18 @@ static void mono_now(struct timespec *ts) {
 #define DIGEST_SIZE		80
 #define ERROR2_HEADER_SIZE	520
 #define FILE_HEADER_SIZE	13
-#define MAX_TABLE_ENTRIES	16375
+#define MAX_TABLE_ENTRIES	16375	/* EnCase 6 table section limit */
 #define MAX_JOBS		256
 #define MAX_SLOTS		256
 #define RAM_SLOT_FRACTION	4	/* use at most 1/4 of MemAvailable for chunk buffers */
 #define MAX_ERRORS		65536
 #define STRLEN			4096
 #define IO_BUF_SIZE		(2u << 20)
-#define READ_WINDOW		(4u << 20)
+#define READ_WINDOW		(4u << 20)	/* prefetch window; next 4 MiB while this one compresses */
 #define PROGRESS_INTERVAL	1	/* seconds between progress flushes */
 #define SPIN_FRAMES		"-/|\\"
 
+/* Pipeline slot: empty -> raw (read) -> busy (compress) -> done (write) */
 #define SLOT_EMPTY	0
 #define SLOT_RAW	1
 #define SLOT_BUSY	2
@@ -105,6 +126,10 @@ static void mono_now(struct timespec *ts) {
 static volatile LONG g_stop = 0;
 static volatile LONG g_sig = 0;
 static HANDLE g_cancel_ev = NULL;
+static char g_proof_target[PATH_MAX];
+static int g_in_die;
+
+static int write_proof_files(const char *target, int speak);
 
 static void cancel_kick(void) {
 	if (g_cancel_ev)
@@ -129,6 +154,10 @@ static void die(const char *fmt, ...) {
 	va_end(ap);
 	fputc('\n', stdout);
 	fflush(stdout);
+	if (!g_in_die && g_proof_target[0]) {
+		g_in_die = 1;
+		write_proof_files(g_proof_target, 0);
+	}
 	exit(1);
 }
 
@@ -485,11 +514,13 @@ static size_t utf16le_from_ascii(unsigned char *dst, size_t dstsz, const char *s
 	return n;
 }
 
+/* One read-error range stored in the EWF error2 section (sector units). */
 typedef struct {
 	uint32_t start_sector;
 	uint32_t number_of_sectors;
 } ewf_error_t;
 
+/* One chunk in the pipeline ring. raw is source data; out is zlib if smaller. */
 typedef struct {
 	int state;
 	size_t raw_len;
@@ -497,9 +528,10 @@ typedef struct {
 	unsigned char *out;
 	size_t out_len;
 	int compressed;
-	uint32_t raw_adler;
+	uint32_t raw_adler;	/* for uncompressed chunks (EWF stores Adler-32) */
 } slot_t;
 
+/* CLI / header fields. target is the path without .E01. */
 typedef struct {
 	char *source;
 	char *target;
@@ -508,20 +540,21 @@ typedef struct {
 	char *description;
 	char *examiner;
 	char *notes;
-	int compression;
-	int jobs;
+	int compression;	/* libdeflate 0..12; 0 = store raw */
+	int jobs;		/* total threads; 0 = auto */
 	int media_type;
 	int media_flags;
 	int media_flags_set;
 	int retries;
 	uint32_t sectors_per_chunk;
 	uint32_t bytes_per_sector;
-	int segment_div;
+	int segment_div;	/* -S /n: split image into n segments */
 	uint64_t segment_size;
 	char *model;
 	char *serial;
 } opts_t;
 
+/* Live acquire state: source HANDLE, pipeline ring, current segment, hashes. */
 typedef struct {
 	opts_t o;
 	HANDLE src_h;
@@ -595,6 +628,8 @@ typedef struct {
 	pthread_cond_t pf_cv;
 } mkewf_t;
 
+/* --- CLI, cancel, forensic proof, and EWF writers --- */
+
 static void setup_cancel(void) {
 	g_cancel_ev = CreateEventA(NULL, TRUE, FALSE, NULL);
 	SetConsoleCtrlHandler(on_console, TRUE);
@@ -619,6 +654,45 @@ static const char *win_err(void) {
 		while (n && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = '\0';
 	}
 	return buf;
+}
+
+extern const unsigned char g_proof_src[];
+extern const unsigned int g_proof_src_len;
+extern const unsigned char g_proof_license[];
+extern const unsigned int g_proof_license_len;
+
+static int self_exe(char *dst, size_t n) {
+	DWORD got;
+	if (n < 2)
+		return -1;
+	got = GetModuleFileNameA(NULL, dst, (DWORD)n);
+	if (got == 0 || got >= (DWORD)n)
+		return -1;
+	return 0;
+}
+
+#include "proofzip.h"
+
+/* Write mkewf_win.exe, mkewf_win.c and LICENSE into <target>.progs.zip. */
+static int write_proof_files(const char *target, int speak) {
+	char exe[PATH_MAX], zip[PATH_MAX];
+	const char *base = (target && target[0]) ? target : "image";
+	const char *exe_name;
+
+	if (base[0])
+		snprintf(g_proof_target, sizeof(g_proof_target), "%s", base);
+	if (snprintf(zip, sizeof(zip), "%s.progs.zip", base) >= (int)sizeof(zip))
+		return -1;
+	if (self_exe(exe, sizeof(exe)) != 0)
+		return -1;
+	exe_name = proof_zip_basename(exe, "mkewf_win.exe");
+	return write_progs_zip(zip, exe, exe_name, "mkewf_win.c",
+		g_proof_src, g_proof_src_len, speak);
+}
+
+static void deposit_source_proof(const char *target) {
+	if (write_proof_files(target, 1) != 0)
+		die("cannot write %s.progs.zip", (target && target[0]) ? target : "image");
 }
 
 static void wake_pipeline(mkewf_t *m) {
@@ -715,9 +789,17 @@ static void help(void) {
 		"\n"
 		"v%s\n"
 		"\n"
-		"This tool acquires a file or block device and stores it as EnCase 6 EWF/E01.\n"
-		"MD5 and SHA-256 are computed. An info and a JSON file are written.\n"
-		"Writes <target>.json on successful completion only.\n"
+		"Acquire a file or device as EnCase 6 EWF/E01. Does not use libewf.\n"
+		"Chunks use libdeflate zlib. Incompressible chunks are stored raw.\n"
+		"MD5 is stored in the image. SHA-256 is written to <target>.txt and,\n"
+		"on success, <target>.json (EnCase 6 has no SHA-256 field).\n"
+		"\n"
+		"Every run writes this running exe, mkewf_win.c and LICENSE into\n"
+		"<target>.progs.zip next to the E?? files, using those original\n"
+		"names inside the zip. The zip stays if the run fails or is cancelled.\n"
+		"Source is linked into the exe.\n"
+		"\n"
+		"Ctrl+C stops the acquire. A second Ctrl+C kills the process.\n"
 		"\n"
 		"Usage:\n"
 		"mkewf [ -b number_of_sectors ] [ -c compression_level ]\n"
@@ -761,13 +843,14 @@ static void help(void) {
 		"                             is smaller.\n"
 		"    -t target                specify the target file (without extension) to\n"
 		"                             write to (default is image). also writes target.txt\n"
-		"                             and, on success, target.json\n"
+		"                             and, on success, target.json. always writes\n"
+		"                             <target>.progs.zip (mkewf_win.exe, mkewf_win.c, LICENSE)\n"
 		"    -V                       print version\n"
 		"\n"
 		"Sizes for -S may be /n, bytes, or a unit: KiB, MiB, GiB, TiB\n"
 		"or KB, MB, GB, TB.\n"
 		"\n"
-		"Compile: x86_64-w64-mingw32-gcc -O2 -pthread -static -o mkewf.exe mkewf_win.c -ldeflate\n"
+		"Build: ./make-exe.sh  (embeds mkewf_win.c into the exe)\n"
 		"\n"
 		"Disclaimer:\n"
 		"The author is not responsible for any loss of data.\n"
@@ -776,6 +859,7 @@ static void help(void) {
 		"License: MIT\n"
 		"This CLI tool is part of the FallbackImager project:\n"
 		"https://codeberg.org/markusthilo/FallbackImager\n"
+		"See README.md in the project tree.\n"
 		"\n", VERSION
 	);
 }
@@ -912,6 +996,7 @@ static uint64_t round_segment_gib(uint64_t sz, uint64_t acquire_size) {
 	return sz;
 }
 
+/* -S /n splits the image into n parts, min 1 GiB, except /1 = one segment. */
 static void resolve_segment_size(opts_t *o, uint64_t acquire_size) {
 	uint64_t sz;
 	if (acquire_size == 0) die("nothing to acquire");
@@ -955,6 +1040,7 @@ static int is_physical_drive(const char *path) {
 	return _strnicmp(p, "PhysicalDrive", 13) == 0 && p[13] && isdigit((unsigned char)p[13]);
 }
 
+/* Accept PhysicalDriveN, X:, \\\\.\\X: or a volume and turn it into \\\\.\\... */
 static void normalize_source(char **path) {
 	const char *p = *path;
 	char buf[PATH_MAX];
@@ -983,6 +1069,7 @@ static void normalize_source(char **path) {
 	}
 }
 
+/* True for \\\\.\\PhysicalDriveN, \\\\.\\X: and volume GUID paths. */
 static int is_device_path(const char *path) {
 	if (!path) return 0;
 	if (is_device_prefix(path)) return 1;
@@ -1272,6 +1359,7 @@ static void commit_acquired_size(mkewf_t *m, uint64_t done_bytes) {
 	patch_volume_section(m);
 }
 
+/* EnCase 6 names: 1..99 -> E01..E99, then EAA, EAB, ... */
 static void segment_extension(char *ext, int seg) {
 	if (seg < 100) {
 		ext[0] = 'E';
@@ -1601,6 +1689,8 @@ static void hash_bytes(mkewf_t *m, const void *data, size_t n) {
 	sha256_update(&m->sha256, data, n);
 }
 
+/* --- Read window: keep the next 4 MiB in flight while this window compresses --- */
+
 static void *prefetch_main(void *arg) {
 	mkewf_t *m = arg;
 	for (;;) {
@@ -1725,6 +1815,7 @@ static void compress_slot(slot_t *s, struct libdeflate_compressor *c, int level)
 	s->out_len = s->raw_len + 4;
 }
 
+/* Reader fills empty slots; workers compress; the writer thread emits EWF chunks. */
 static void *reader_main(void *arg) {
 	mkewf_t *m = arg;
 	uint64_t idx;
@@ -1808,6 +1899,8 @@ static void hex_digest(char *dst, size_t dstsz, const unsigned char *p, size_t n
 	if (dstsz < n * 2 + 1) return;
 	for (i = 0; i < n; i++) sprintf(dst + i * 2, "%02x", p[i]);
 }
+
+/* --- Sidecar log/json (written only if acquire finishes) --- */
 
 static void write_json(mkewf_t *m, const char *clvl, const char *sizeh, const char *acqh,
 	const char *segh, const char *t0, const char *t1, const char *dur,
@@ -1991,8 +2084,7 @@ static void print_status(mkewf_t *m, uint64_t done_bytes, int force) {
 
 static void clear_progress(int tty) {
 	if (!tty) return;
-	fputs("\r\033[K", stdout);
-	fflush(stdout);
+	stdout_write("\r                                                                                \r\033[K");
 }
 
 static void *progress_main(void *arg) {
@@ -2039,6 +2131,7 @@ static void stop_progress(mkewf_t *m, pthread_t th, int running) {
 	clear_progress(m->stdout_tty);
 }
 
+/* Start the pipeline, write segments, then hash/digest/done. */
 static void acquire(mkewf_t *m) {
 	pthread_t reader, workers[MAX_JOBS], progress;
 	struct libdeflate_compressor *c = NULL;
@@ -2181,7 +2274,7 @@ static void bind_stdio(void) {
 	setvbuf(stderr, NULL, _IONBF, 0);
 }
 
-int main(int argc, char **argv) {
+int main(int argc, char **argv) {	/* parse, open source, proof copy, acquire, sidecars */
 	mkewf_t m;
 	char hs[80], tbuf[64], dur[16], logpath[PATH_MAX], jsonpath[PATH_MAX];
 	struct timespec t1;
@@ -2191,6 +2284,7 @@ int main(int argc, char **argv) {
 	memset(&m, 0, sizeof(m));
 	parse_args(&m.o, argc, argv);
 	normalize_source(&m.o.source);
+	deposit_source_proof(m.o.target);
 	setup_cancel();
 	if (snprintf(logpath, sizeof(logpath), "%s.txt", m.o.target) >= (int)sizeof(logpath))
 		die("target path too long");
@@ -2261,6 +2355,7 @@ int main(int argc, char **argv) {
 		printf("Using %d threads\n\n", used);
 	}
 	fflush(stdout);
+	write_proof_files(m.o.target, 0);
 	acquire(&m);
 	mono_now(&t1);
 	elapsed = (t1.tv_sec - m.t0.tv_sec) + (t1.tv_nsec - m.t0.tv_nsec) / 1e9;
@@ -2290,6 +2385,7 @@ int main(int argc, char **argv) {
 		CloseHandle(m.src_h);
 	if (g_cancel_ev)
 		CloseHandle(g_cancel_ev);
+	write_proof_files(m.o.target, 0);
 	free(m.table);
 	free(m.errors);
 	free(m.o.source);

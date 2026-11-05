@@ -1,20 +1,49 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
-from pathlib import Path
+"""Acquire and verify EnCase 6 EWF/E01 images with mkewf and chckewf."""
+
 from getpass import getuser
-from subprocess import Popen, PIPE
+from pathlib import Path
+from subprocess import PIPE, STDOUT
 from typing import Generator
+
 from __version__ import __version__
 from . import CoreUtils
-from .size import Size
 from .config import Config, Settings
 from .json import Json
+from .size import Size
+from .tools import deposit_tool_proof, find_tool
 
 __user__ = getuser()
 
+
+def strip_ewf_ext(path: Path | str) -> Path:
+	p = Path(path)
+	suf = p.suffix
+	if len(suf) == 4 and suf[1] in "Ee" and suf[2].isalnum() and suf[3].isalnum():
+		return p.with_suffix("")
+	return p
+
+
+def default_media_flags(source: Path | str, coreutils: CoreUtils | None = None) -> str:
+	"""physical for disks/optical, logical for partitions and regular files."""
+	p = Path(source)
+	try:
+		if p.is_block_device():
+			if coreutils is not None:
+				kind = coreutils.dev_type(p)
+				return "physical" if kind in ("disk", "rom") else "logical"
+			return "physical"
+		if p.is_file():
+			return "logical"
+	except OSError:
+		pass
+	return "logical"
+
+
 class EWFImager:
-	"""Acquire E01/EWF image"""
+	"""Acquire an E01/EWF image with mkewf and verify with chckewf."""
 
 	BLCKDEV_INFO = {
 		"Type": "type",
@@ -24,17 +53,20 @@ class EWFImager:
 		"Revision": "rev",
 		"Serial number": "serial",
 		"Label": "label",
-		"Filesystem Type": "fstype"
+		"Filesystem Type": "fstype",
 	}
 
 	@staticmethod
+	def default_media_flags(source: Path | str, coreutils: CoreUtils | None = None) -> str:
+		return default_media_flags(source, coreutils)
+
+	@staticmethod
 	def check_destination(destination: Path | str | None) -> Path | None:
-		"""Check destination, return None if invalid"""
 		if not destination:
 			return
 		destination = Path(destination)
 		if (
-			destination in (	# only subdirs are valid
+			destination in (
 				Path("/"),
 				Path("/dev"),
 				Path("/media"),
@@ -42,8 +74,8 @@ class EWFImager:
 				Path("/run"),
 				Path("/srv"),
 				Path("/tmp"),
-				Path("/var")
-			)	# forbidden trees
+				Path("/var"),
+			)
 			or destination.is_relative_to(Path("/bin"))
 			or destination.is_relative_to(Path("/boot"))
 			or destination.is_relative_to(Path("/etc"))
@@ -59,19 +91,42 @@ class EWFImager:
 		return destination
 
 	@staticmethod
-	def calc_jobs(arg: str|int) -> int:
-		"""Calculate number of jobs/threads"""
-		n = CoreUtils.nproc()
+	def calc_jobs(arg: str | int | None) -> str:
+		"""Return a mkewf/chckewf -j value. auto/0 -> 0. /n is passed through."""
+		if arg is None or arg == "":
+			return "0"
 		if isinstance(arg, int):
-			if arg > n:
-				raise ValueError(f"Number of jobs/threads cannot be greater than number of CPU threads: {arg} > {n}")
-			return arg
-		arg = arg.strip()
-		if arg[0] == "/":
-			arg = n / int(arg[1:])
-		return int(arg)
+			return "0" if arg <= 0 else str(arg)
+		s = str(arg).strip()
+		if s.lower() in ("auto", "0"):
+			return "0"
+		return s
 
-	def __init__(self, source: Path | str,
+	@staticmethod
+	def compression_level(arg: str | int | None) -> str:
+		if arg is None or arg == "":
+			return "6"
+		s = str(arg).strip().lower()
+		if s.isdigit():
+			return s
+		return {"none": "0", "empty-block": "1", "fast": "6", "best": "12"}.get(s, "6")
+
+	@staticmethod
+	def segment_arg(arg: str | int | Size | None) -> str:
+		if arg is None or arg == "":
+			return "/40"
+		if isinstance(arg, Size):
+			return arg.string()
+		if isinstance(arg, int):
+			return str(arg)
+		s = str(arg).strip()
+		if s.startswith("/") and ":" in s:
+			return s.split(":", 1)[0]
+		return s
+
+	def __init__(
+		self,
+		source: Path | str,
 		case_number: str | None = None,
 		evidence_number: str | None = None,
 		description: str | None = None,
@@ -87,28 +142,35 @@ class EWFImager:
 		bytes_to_acquire: str | int | Size | None = None,
 		media_flags: str | None = None,
 		config: Config | None = None,
-		coreutils: CoreUtils | None = None
+		coreutils: CoreUtils | None = None,
 	):
 		self._config = config if config else Config()
 		self._settings = Settings(self._config)
-		self._cu = coreutils if coreutils else CoreUtils()
-		self.source = Path(source)	# one file or block device
+		self._cu = coreutils if coreutils else CoreUtils(sudo=False)
+		self.source = Path(source)
 		self.case_number = case_number if case_number else self._settings.case_number
 		self.evidence_number = evidence_number if evidence_number else self._settings.evidence_number
 		self.description = description if description else self._settings.description
-		self.examiner_name = examiner_name if examiner_name else self._settings.examiner_name if self._settings.examiner_name else __user__.upper()
+		self.examiner_name = (
+			examiner_name
+			or self._settings.examiner_name
+			or getattr(self._config.default_settings, "examiner_name", "")
+			or __user__.upper()
+		)
 		self.notes = notes if notes else self._settings.notes
 		self.media_type = media_type if media_type else "fixed"
 		self.segment_size = segment_size if segment_size else self._settings.segment_size
 		self.compression = compression if compression else self._settings.compression
-		self.jobs = self.calc_jobs(jobs if jobs else self._settings.jobs)
+		self.jobs = self.calc_jobs(jobs if jobs is not None else self._settings.jobs)
 		self.offset = offset
 		self.bytes_to_acquire = bytes_to_acquire
 		self.media_flags = media_flags
+		if not self.media_flags or self.media_flags == "auto":
+			self.media_flags = default_media_flags(self.source, self._cu)
 		if target_file:
-			self.target_file = Path(target_file)
+			self.target_file = strip_ewf_ext(target_file)
 			self.target_dir = self.target_file.parent
-			self.log_file = self.target_file.with_suffix(".log")
+			self.log_file = self.target_file.with_suffix(".txt")
 			self.json_file = self.target_file.with_suffix(".json")
 		elif target_dir:
 			self.target_dir = Path(target_dir, self._gen_path(self._config.ewf.directory))
@@ -118,11 +180,14 @@ class EWFImager:
 		else:
 			self.target_dir = Path().cwd()
 			self.target_file = self.target_dir / "image"
-			self.log_file = self.target_file.with_suffix(".log")
+			self.log_file = self.target_file.with_suffix(".txt")
 			self.json_file = self.target_file.with_suffix(".json")
 		self._logfh = None
 		self.source_size = None
 		self.stderr = ""
+		self.ewf_cmd: list[str] = []
+		self.ewf_proc = None
+		self._acquired_as_root = False
 		self.infos = Json(self.json_file)
 		self.infos["application"] = f"EWFImager {__version__}"
 		self.infos["host"] = self._cu.get_host()
@@ -134,108 +199,98 @@ class EWFImager:
 		self.infos["notes"] = self.notes if self.notes else ""
 		self.infos["source"] = f"{self.source}"
 		self.infos["media_type"] = self.media_type
+		self.infos["media_flags"] = self.media_flags or ""
 		self.infos["target"] = f"{self.target_file}*"
 
 	def start_log(self) -> None:
-		"""Make destination directory and open new log file"""
 		self.target_dir.mkdir(parents=True, exist_ok=True)
 		self._logfh = self.log_file.open("w")
 		self.log(self.infos["application"])
 		self.log(f"Host: {self.infos['host']}")
 		self.log(f"Source: {self.source}")
 
-	def log(self, msg: str) -> None:
-		"""Log message"""
+	def log(self, msg: str) -> str:
 		if self._logfh and msg:
 			print(msg, file=self._logfh)
 		return msg
 
 	def close_log(self) -> None:
-		"""Close log file"""
 		if self._logfh:
 			self._logfh.close()
+			self._logfh = None
 
 	def _gen_path(self, arg: str) -> Path:
-		string = arg.replace("%C", self.case_number).replace("%D", self.description)
-		string = string.replace("%e", self.examiner_name).replace("%E", self.evidence_number)
+		string = (arg or "").replace("%C", self.case_number or "")
+		string = string.replace("%D", self.description or "")
+		string = string.replace("%e", self.examiner_name or "")
+		string = string.replace("%E", self.evidence_number or "")
 		return Path(self._cu.pathable(string))
 
-	def _basic_options(self) -> list[str, ...]:
-		"""Generate base options"""
-		opts = list[str]()
-		if self._config.ewf.codepage:
-			opts.extend(["-A", self._config.ewf.codepage])
-		if self._config.ewf.process_buffer_size:
-			opts.extend(["-p", f"{self._config.ewf.process_buffer_size}"])
-		if self._config.ewf.use_chunk_data:
-			opts.append("-x")
-		return opts
-
-	def _acquire_options(self) -> list[str, ...]:
-		"""Generate options for ewfacquire"""
-		opts = ["-u"] + self._basic_options()
-		if self._config.ewf.sectors_per_chunk:
-			opts.extend(["-b", f"{self._config.ewf.sectors_per_chunk}"])
-		if self.compression and self.compression != "none":
-			opts.extend(["-c", self.compression])
-		if self._config.ewf.file_format and self._config.ewf.file_format != "encase6":
-			opts.extend(["-f", self._config.ewf.file_format])
-		if self._config.ewf.digest_type:
-			opts.extend(["-d", self._config.ewf.digest_type])
-		if self._config.ewf.error_granularity:
-			opts.extend(["-g", f"{self._config.ewf.error_granularity}"])
-		if self.jobs:
-			opts.extend(["-j", f"{self.jobs}"])
-		if self._config.ewf.read_error_retries:
-			opts.extend(["-r", f"{self._config.ewf.read_error_retries}"])
-		if self._config.ewf.swap_byte_pairs:
-			opts.append("-s")
-		if isinstance(self.segment_size, int) or isinstance(self.segment_size, Size):
-			segment_size = Size(self.segment_size)
-		elif self.segment_size.startswith("/"):
-			quot, size_step = self.segment_size[1:].split(":", 1)
-			segment_size = self.source_size / int(quot)
-			size_step = Size(size_step)
-			if segment_size < size_step:
-				segment_size = size_step
-		else:
-			segment_size = Size(self._segment_size)
-		if segment_size != Size("1.4GiB"):
-			opts.extend(["-S", f"{segment_size.string()}"])
-		opts.extend(["-t", f"{self.target_file}"])
-		if self._config.ewf.zero_sectors:
-			opts.append("-w")
+	def _mkewf_cmd(self) -> list[str]:
+		exe = find_tool(getattr(self._config.ewf, "acquire_executable", None) or "mkewf")
+		if not exe:
+			raise FileNotFoundError("mkewf not found (next to FallbackImager or in PATH)")
+		cmd = [
+			exe,
+			"-c", self.compression_level(self.compression),
+			"-m", self.media_type or "fixed",
+		]
+		spc = getattr(self._config.ewf, "sectors_per_chunk", 0) or 0
+		if int(spc) > 0:
+			cmd.extend(["-b", str(int(spc))])
+		flags = self.media_flags or default_media_flags(self.source, self._cu)
+		if flags and flags != "auto":
+			cmd.extend(["-M", flags])
+		bps = getattr(self._config.ewf, "bytes_per_sector", 0) or 0
+		if int(bps) > 0:
+			cmd.extend(["-P", str(int(bps))])
+		retries = getattr(self._config.ewf, "read_error_retries", 0) or 0
+		if int(retries) > 0:
+			cmd.extend(["-r", str(int(retries))])
 		if self.case_number:
-			opts.extend(["-C", self.case_number])
-		if self.examiner_name:
-			opts.extend(["-e", self.examiner_name])
+			cmd.extend(["-C", self.case_number])
 		if self.evidence_number:
-			opts.extend(["-E", self.evidence_number])
+			cmd.extend(["-E", self.evidence_number])
+		if self.examiner_name:
+			cmd.extend(["-e", self.examiner_name])
 		if self.description:
-			opts.extend(["-D", self.description])
+			cmd.extend(["-D", self.description])
 		if self.notes:
-			opts.extend(["-N", self.notes])
-		if self.media_type != "fixed":
-			opts.extend(["-m", self.media_type])
-		if self.media_flags:
-			opts.extend(["-M", self.media_flags])
-		if self.offset:
-			opts.extend(["-o", f"{self.offset}"])
-		if self.bytes_to_acquire:
-			opts.extend(["-B", f"{self.bytes_to_acquire}"])
-		if self._config.ewf.bytes_per_sector:
-			opts.extend(["-P", f"{self._config.ewf.bytes_per_sector}"])
-		return opts
+			cmd.extend(["-N", self.notes])
+		if self.jobs:
+			cmd.extend(["-j", str(self.jobs)])
+		seg = self.segment_arg(self.segment_size)
+		if seg:
+			cmd.extend(["-S", seg])
+		cmd.extend(["-t", str(self.target_file)])
+		cmd.append(str(self.source))
+		return cmd
+
+	def _chckewf_cmd(self, write_report: bool = False) -> list[str]:
+		exe = find_tool(getattr(self._config.ewf, "verify_executable", None) or "chckewf")
+		if not exe:
+			raise FileNotFoundError("chckewf not found (next to FallbackImager or in PATH)")
+		cmd = [exe, "-j", str(self.jobs)]
+		if write_report:
+			cmd.append("-w")
+		cmd.append(str(self.target_file))
+		return cmd
 
 	def _get_source_info(self) -> None:
-		"""Get source information"""
-		self.source_size = Size(self.source)	# get size of source
+		self.source_size = Size(self.source)
 		self.log(f"Size: {self.source_size}")
 		self.infos["source_size"] = f"{self.source_size}"
 		if self.source.is_block_device():
 			lsblk = self._cu.lsblk(self.source)
-			self.log("\n".join(f"{label}: {lsblk[self.source][key]}" for label, key in self.BLCKDEV_INFO.items()))
-			self.log(self._cu.fdisk_l(self.source))
+			if self.source in lsblk:
+				self.log("\n".join(
+					f"{label}: {lsblk[self.source][key]}"
+					for label, key in self.BLCKDEV_INFO.items()
+					if lsblk[self.source].get(key)
+				))
+			table = self._cu.fdisk_l(self.source)
+			if table:
+				self.log(table)
 			self.infos["type"] = "block device"
 		elif self.source.is_file():
 			file_type = self._cu.file(self.source)
@@ -244,158 +299,195 @@ class EWFImager:
 		else:
 			raise ValueError(f"Not a block device or a file: {self.source}")
 
-	def ewfacquire(self) -> Generator[str, ...]:
-		"""Run ewfacquire"""
-		self._get_source_info()
-		self.ewf_cmd = [self._config.ewf.acquire_executable]
-		self.ewf_cmd.extend(self._acquire_options())
-		self.ewf_cmd.append(f"{self.source}")
-		self.ewf_proc = self._cu.popen(self.ewf_cmd)
-		status_line = ""
-		for stdout in self.ewf_proc.stdout:
-			if line := stdout.strip():
-				if line.startswith("Status: at "):
-					status_line = line.lstrip("Status: at ").rstrip(".")
-					continue
-				if line.startswith("acquired "):
-					continue
-				if line.startswith("completion in "):
-					yield f"... {status_line}, {line.split(' (', 1)[0]} "
-					continue
-				if line.startswith("Acquiry completed "):
-					yield f"\n{self.log(line)}"
-					continue
-				if line.startswith("MD5 hash calculated "):
-					self.infos["acquire_md5"] = line.split(":")[1].strip()
-					yield self.log(line)
-					continue
-				if line.startswith("SHA1 hash calculated "):
-					self.infos["acquire_sha1"] = line.split(":")[1].strip()
-					yield self.log(line)
-					continue
-				if line.startswith("SHA256 hash calculated "):
-					self.infos["acquire_sha256"] = line.split(":")[1].strip()
-					yield self.log(line)
-					continue
-				if line.startswith("ewfacquire: "):
-					yield self.log(line)
-					continue
-				if line.startswith("This could take a while."):
-					yield f"Using {self.jobs} threads"
-					continue
-				if line.startswith("ewfacquire 20"):
-					self.infos["acquisition"] = f"EWFImager {__version__} / {line}"
-					yield self.log(line)
-					continue
-				yield self.log(line)
-		for path in self.target_dir.glob(f"{self.target_file.stem}.*"):
-			if path.is_file():
-				self._cu.chown(path)
-
-	def ewfverify(self) -> Generator[str, ...]:
-		"""Run ewfverify"""
-		cmd = ["ewfverify"]
-		cmd.extend(self._basic_options())
-		if self.target_file.with_suffix(".E01").is_file():
-			self.target_file = self.target_file.with_suffix(".E01")
-		elif self.target_file.with_suffix(".e01").is_file():
-			self.target_file = self.target_file.with_suffix(".e01")
-		cmd.append(f"{self.target_file}")
-		self.proc = Popen(cmd, stdout=PIPE, stderr=PIPE, text=True)
-		self.infos["verification"] = "FAILED"
-		verified = ""
-		total = ""
-		for stdout in self.proc.stdout:
-			if line := stdout.strip():
-				if line.startswith("Status: "):
-					percent = line.split(" ", 2)[2].rstrip(".")
-					continue
-				if line.startswith("verified "):
-					verified, left = line.split(" (", 1)
-					try:
-						total = left.split(") ", 2)[1].split(" (", 1)[0]
-					except IndexError:
-						total = left
-					continue
-				if line.startswith("completion in "):
-					yield f"... {verified} {total}, {percent}, {line.split(" (", 1)[0]} "
-					continue
-				if line.startswith("Verify completed "):
-					yield f"\n{self.log(line)}"
-					continue
-				if line.startswith("ewfacquire 20"):
-					self.infos["verification"] = f"EWFInspector {__version__} / {line.strip()}"
-					yield self.log(line)
-					continue
-				if line.startswith("MD5 hash stored "):
-					self.infos["ewfverify_stored_md5"] = line.split(":")[1].strip()
-					yield self.log(line)
-					continue
-				if line.startswith("SHA1 hash stored "):
-					self.infos["ewfverify_stored_sha1"] = line.split(":")[1].strip()
-					yield self.log(line)
-					continue
-				if line.startswith("SHA256 hash stored "):
-					self.infos["ewfverify_stored_sha256"] = line.split(":")[1].strip()
-					yield self.log(line)
-					continue
-				if line.startswith("MD5 hash calculated "):
-					self.infos["ewfverify_calculated_md5"] = line.split(":")[1].strip()
-					yield self.log(line)
-					continue
-				if line.startswith("SHA1 hash calculated "):
-					self.infos["ewfverify_calculated_sha1"] = line.split(":")[1].strip()
-					yield self.log(line)
-					continue
-				if line.startswith("SHA256 hash calculated "):
-					self.infos["ewfverify_calculated_sha256"] = line.split(":")[1].strip()
-					yield self.log(line)
-					continue
-				if line.startswith("ewfverify: SUCCESS"):
-					self.infos["verification"] = "SUCCESS"
-					yield self.log(line)
-					continue
-				if line.startswith("This could take a while."):
+	def _iter_lines(self, proc) -> Generator[str, None, None]:
+		buf = ""
+		while True:
+			chunk = proc.stdout.read(256) if proc.stdout else ""
+			if not chunk:
+				break
+			chunk = chunk.replace("\r\n", "\n").replace("\r", "\n")
+			buf += chunk
+			while "\n" in buf:
+				line, buf = buf.split("\n", 1)
+				if line := line.strip():
 					yield line
-					continue
-				yield self.log(line)
-		self.stderr = self.proc.stderr.read()
-		if self.stderr:
-			yield self.log(self.stderr)
+		if buf.strip():
+			yield buf.strip()
+		if proc.wait() != 0 and not self.stderr:
+			self.stderr = f"exit {proc.returncode}"
 
-class EWFInspector(EWFImager):
-	"""Investigate an EWF/E01 image"""
+	def _chown_generated(self) -> None:
+		"""Give mkewf output to the login user before TUI or chckewf."""
+		if not self._acquired_as_root:
+			return
+		as_root = not CoreUtils.i_am_root()
+		paths: list[Path] = []
+		try:
+			if self.target_dir.is_dir():
+				stem = self.target_file.name
+				for path in self.target_dir.iterdir():
+					if path.name == stem or path.name.startswith(stem + "."):
+						paths.append(path)
+		except OSError:
+			pass
+		for extra in (
+			self.log_file,
+			self.json_file,
+			Path(f"{self.target_file}.progs.zip"),
+			self.target_dir,
+		):
+			if extra and extra.exists() and extra not in paths:
+				paths.append(extra)
+		for path in paths:
+			try:
+				if path.stat().st_uid == 0:
+					self._cu.chown(path, as_root=as_root)
+			except Exception:
+				pass
 
-	def __init__(self,
+	def acquire(self) -> Generator[str, None, None]:
+		readable = CoreUtils.are_readable([self.source])
+		self._acquired_as_root = (not readable) or CoreUtils.i_am_root()
+		if not readable and not self._cu.has_sudo():
+			raise PermissionError(f"No access to source: {self.source}")
+		self._get_source_info()
+		self.ewf_cmd = self._mkewf_cmd()
+		self.log(" ".join(self.ewf_cmd))
+		self.infos["acquisition"] = f"EWFImager {__version__} / mkewf"
+		try:
+			for path in deposit_tool_proof("mkewf", self.target_file, self.ewf_cmd[0]):
+				self.log(f"Forensic proof: {path}")
+			self.ewf_proc = self._cu.popen(
+				self.ewf_cmd, stdout=PIPE, stderr=STDOUT, as_root=not readable,
+			)
+			for line in self._iter_lines(self.ewf_proc):
+				if line.startswith("MD5"):
+					if ":" in line:
+						self.infos["acquire_md5"] = line.split(":", 1)[1].strip()
+				if line.startswith("SHA-256") or line.startswith("SHA256"):
+					if ":" in line:
+						self.infos["acquire_sha256"] = line.split(":", 1)[1].strip()
+				yield self.log(line) if not line.startswith("...") else line
+		finally:
+			self._chown_generated()
+			try:
+				deposit_tool_proof("mkewf", self.target_file, self.ewf_cmd[0])
+			finally:
+				self._chown_generated()
+
+	def verify(self, write_report: bool = False) -> Generator[str, None, None]:
+		self.ewf_cmd = self._chckewf_cmd(write_report)
+		self.log(" ".join(self.ewf_cmd))
+		self.infos["verification"] = "FAILED"
+		try:
+			for path in deposit_tool_proof("chckewf", self.target_file, self.ewf_cmd[0]):
+				self.log(f"Forensic proof: {path}")
+			self.ewf_proc = self._cu.popen(
+				self.ewf_cmd, stdout=PIPE, stderr=STDOUT, as_root=False,
+			)
+			for line in self._iter_lines(self.ewf_proc):
+				low = line.lower()
+				if "md5 stored" in low or line.startswith("MD5 stored"):
+					self.infos["chckewf_stored_md5"] = line.split(":", 1)[-1].strip()
+				if "md5 computed" in low or line.startswith("MD5 computed"):
+					self.infos["chckewf_calculated_md5"] = line.split(":", 1)[-1].strip()
+				if line.startswith("SHA-256") or line.startswith("SHA256"):
+					self.infos["chckewf_calculated_sha256"] = line.split(":", 1)[-1].strip()
+				if "image is ok" in low or "md5 hashes match" in low:
+					self.infos["verification"] = "SUCCESS"
+				yield self.log(line) if not line.startswith("...") else line
+		finally:
+			deposit_tool_proof("chckewf", self.target_file, self.ewf_cmd[0])
+
+	def ewfacquire(self) -> Generator[str, None, None]:
+		return self.acquire()
+
+	def ewfverify(self) -> Generator[str, None, None]:
+		return self.verify(write_report=False)
+
+
+class EWFInspector:
+	"""Verify an EWF/E01 image with chckewf."""
+
+	def __init__(
+		self,
 		target_file: Path | str,
 		log: Path | str | None = None,
 		json: Path | str | None = None,
-		config: Config | None = None
+		write_report: bool = False,
+		jobs: str | int | None = None,
+		config: Config | None = None,
+		coreutils: CoreUtils | None = None,
 	):
-		self.target_file = Path(target_file)	# ewf/e01 file
+		self.target_file = strip_ewf_ext(target_file)
 		self._config = config if config else Config()
+		self._cu = coreutils if coreutils else CoreUtils(sudo=False)
+		self.write_report = write_report
+		self.jobs = EWFImager.calc_jobs(jobs)
 		self.log_file = Path(log) if log else None
 		self._logfh = None
-		self.infos = Json(json) if json else dict()
+		self.infos = Json(json) if json else {}
 		self.infos["application"] = f"EWFInspector {__version__}"
 		self.infos["host"] = CoreUtils.get_host()
 		self.infos["target"] = f"{self.target_file}"
 		self.stderr = ""
+		self.ewf_proc = None
 
 	def start_log(self) -> None:
-		"""Open new log file"""
 		if self.log_file:
+			self.log_file.parent.mkdir(parents=True, exist_ok=True)
 			self._logfh = self.log_file.open("w")
 			self.log(self.infos["application"])
 			self.log(f"Host: {self.infos['host']}")
 			self.log(f"Target: {self.target_file}")
 
-	def ewfinfo(self) -> Generator[str, ...]:
-		"""Run ewfinfo"""
-		cmd = ["ewfinfo"]
-		if self._config.ewf.codepage:
-			cmd.extend(["-A", self._config.ewf.codepage])
-		cmd.append(f"{self.target_file}")
-		self.proc = Popen(cmd, stdout=PIPE, stderr=PIPE, text=True)
-		self.proc.wait()
-		return self.log(self.proc.stdout.read() + self.proc.stderr.read())
+	def log(self, msg: str) -> str:
+		if self._logfh and msg:
+			print(msg, file=self._logfh)
+		return msg
+
+	def close_log(self) -> None:
+		if self._logfh:
+			self._logfh.close()
+			self._logfh = None
+
+	def verify(self) -> Generator[str, None, None]:
+		exe = find_tool(getattr(self._config.ewf, "verify_executable", None) or "chckewf")
+		if not exe:
+			raise FileNotFoundError("chckewf not found (next to FallbackImager or in PATH)")
+		cmd = [exe, "-j", str(self.jobs)]
+		if self.write_report:
+			cmd.append("-w")
+		cmd.append(str(self.target_file))
+		self.log(" ".join(cmd))
+		self.infos["verification"] = "FAILED"
+		try:
+			for path in deposit_tool_proof("chckewf", self.target_file, exe):
+				self.log(f"Forensic proof: {path}")
+			self.ewf_proc = self._cu.popen(cmd, stdout=PIPE, stderr=STDOUT, as_root=False)
+			buf = ""
+			while True:
+				chunk = self.ewf_proc.stdout.read(256) if self.ewf_proc.stdout else ""
+				if not chunk:
+					break
+				chunk = chunk.replace("\r\n", "\n").replace("\r", "\n")
+				buf += chunk
+				while "\n" in buf:
+					line, buf = buf.split("\n", 1)
+					if not (line := line.strip()):
+						continue
+					if "image is ok" in line.lower():
+						self.infos["verification"] = "SUCCESS"
+					yield self.log(line) if not line.startswith("...") else line
+			if buf.strip():
+				yield self.log(buf.strip())
+			if self.ewf_proc.wait() != 0:
+				self.stderr = f"exit {self.ewf_proc.returncode}"
+		finally:
+			deposit_tool_proof("chckewf", self.target_file, exe)
+
+	def ewfverify(self) -> Generator[str, None, None]:
+		return self.verify()
+
+	def ewfinfo(self) -> str:
+		return self.log("EWFInspector uses chckewf (no libewf ewfinfo).")

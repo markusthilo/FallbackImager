@@ -4,10 +4,28 @@
 /* E-mail: markus.thilo@proton.me */
 /* License: MIT */
 /*
- * Disk Management-style GUI that runs mkewf.exe then chckewf.exe.
- * Last settings are stored in config.toml next to the executable.
+ * Windows GUI for FallbackImager. Lists physical disks, volumes and
+ * partitions, then runs mkewf_win.exe and/or chckewf_win.exe from the
+ * same folder. config.toml has [definitions] (not rewritten by the app)
+ * and [settings] (last-run options). Browse parent uses target_path
+ * and creates any extra directories in that template.
+ * mkewf_win.exe and chckewf_win.exe write <target>.progs.zip next to
+ * the image (original names: exe, .c, LICENSE inside the zip).
  *
- * Compile (MinGW-w64, Windows 10/11 x86_64):
+ * winfi does not write EWF itself. It builds mkewf_win.exe /
+ * chckewf_win.exe command lines and streams their stdout. The proof zip
+ * is written by those tools, not by this GUI.
+ * Abort deletes new .txt/.json/.chck reports only; the zip stays.
+ *
+ * This file:
+ *   control IDs, disk/job structs
+ *   config.toml [definitions] + [settings] load/save
+ *   disk enumeration (CreateFile / IOCTL_DISK / volume mounts)
+ *   progress / help windows
+ *   hidden child process
+ *   main window layout and message loop
+ *
+ * Build with ./make-exe.sh.
  *   x86_64-w64-mingw32-windres -O coff --target=pe-x86-64 -o winfi_res.o winfi.rc
  *   x86_64-w64-mingw32-gcc -O2 -mwindows -static -o winfi.exe winfi.c winfi_res.o -lcomctl32 -lcomdlg32 -lgdi32 -lshell32 -lole32
  */
@@ -36,6 +54,7 @@
 
 const char *VERSION = "0.1.0_2026-10-31";
 
+/* Dialog / control IDs. Negative IDs in layout() are static labels. */
 #define IDI_APPICON	2
 
 #define ID_DISKLIST	100
@@ -71,8 +90,8 @@ const char *VERSION = "0.1.0_2026-10-31";
 #define ID_HELP_TEXT	210
 #define ID_HELP_QUIT	211
 
-#define WM_APP_LOG	(WM_APP + 1)
-#define WM_APP_DONE	(WM_APP + 2)
+#define WM_APP_LOG	(WM_APP + 1)	/* worker posted one stdout line */
+#define WM_APP_DONE	(WM_APP + 2)	/* wParam=exit, lParam=0 mkewf / 1 chckewf */
 
 #define ST_IDLE		0
 #define ST_RUN		1
@@ -86,13 +105,14 @@ const char *VERSION = "0.1.0_2026-10-31";
 #define KIND_PART	2
 #define OUT_MAX		(256 * 1024)
 
+/* One row in the disk list: physical disk, volume, or unmounted partition. */
 typedef struct {
-	int n;
+	int n;			/* PhysicalDrive number, or -1 */
 	int part;
-	int kind;
+	int kind;		/* KIND_PHYS / KIND_VOL / KIND_PART */
 	UINT dtype;
-	uint64_t start;
-	char path[PATH_MAX];
+	uint64_t start;		/* partition byte offset on the disk */
+	char path[PATH_MAX];	/* \\.\PhysicalDriveN or \\.\X: */
 	char name[80];
 	char letters[80];
 	char label[128];
@@ -104,6 +124,7 @@ typedef struct {
 	uint64_t bytes;
 } disk_t;
 
+/* One acquire/verify run. The worker thread owns this until it exits. */
 typedef struct {
 	HWND hwnd;
 	int verify_after;
@@ -137,9 +158,11 @@ static FILETIME g_job_started;
 static disk_t g_disks[MAX_DISKS];
 static int g_ndisks;
 static HANDLE g_worker;
-static char g_filename_fmt[256] = "%E_%D";
+static char g_target_path[256] = "%E_%D_backup/%E_%D";	/* Browse parent; not rewritten */
 static int g_min_w = 640;
 static int g_min_h = 640;
+
+/* --- Helpers, config.toml, disk list --- */
 
 static void human_bytes(char *dst, size_t dstsz, uint64_t n) {
 	static const char *u[] = { "B", "KiB", "MiB", "GiB", "TiB", "PiB" };
@@ -224,12 +247,43 @@ static int file_exists(const char *p) {
 	return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+static void tool_path(char *dst, size_t n, const char *dir,
+	const char *primary, const char *alt)
+{
+	char p[PATH_MAX];
+	snprintf(p, sizeof(p), "%s%s", dir, primary);
+	if (file_exists(p) || !alt || !alt[0]) {
+		snprintf(dst, n, "%s", p);
+		return;
+	}
+	snprintf(p, sizeof(p), "%s%s", dir, alt);
+	if (file_exists(p)) {
+		snprintf(dst, n, "%s", p);
+		return;
+	}
+	snprintf(dst, n, "%s%s", dir, primary);
+}
+
 static void config_path(char *dst, size_t n) {
 	exe_dir(dst, n);
 	snprintf(dst + strlen(dst), n - strlen(dst), "config.toml");
 }
 
 static void toml_unquote(const char *p, char *dst, size_t n);
+
+static int is_def_section(const char *s) {
+	return !_stricmp(s, "definitions") || !_stricmp(s, "defnitions");
+}
+
+static int is_set_section(const char *s) {
+	return !_stricmp(s, "settings") || !_stricmp(s, "default_settings");
+}
+
+static void set_target_path_fmt(const char *val) {
+	if (!val || !val[0]) return;
+	snprintf(g_target_path, sizeof(g_target_path), "%.*s",
+		(int)sizeof(g_target_path) - 1, val);
+}
 
 static int apply_min_window(const char *s) {
 	int w = 0, h = 0;
@@ -264,8 +318,7 @@ static void load_min_window(void) {
 			section[i] = '\0';
 			continue;
 		}
-		if (section[0] && _stricmp(section, "settings") != 0 &&
-		    _stricmp(section, "default_settings") != 0)
+		if (section[0] && !is_def_section(section) && !is_set_section(section))
 			continue;
 		eq = strchr(p, '=');
 		if (!eq) continue;
@@ -279,6 +332,10 @@ static void load_min_window(void) {
 		toml_unquote(eq + 1, val, sizeof(val));
 		if (!strcmp(key, "min_window") && val[0])
 			apply_min_window(val);
+		else if (!strcmp(key, "target_path") && val[0])
+			set_target_path_fmt(val);
+		else if (!strcmp(key, "filename") && val[0] && is_def_section(section))
+			set_target_path_fmt(val);
 		else if (!strcmp(key, "min_width") && val[0]) {
 			int w = atoi(val);
 			if (w > 0) g_min_w = w;
@@ -364,6 +421,7 @@ static void get_combo_text(HWND hwnd, int id, char *dst, size_t n) {
 	dst[n - 1] = '\0';
 }
 
+/* Write config.toml next to winfi.exe. [definitions] is copied back as loaded. */
 static void save_config(HWND hwnd) {
 	char path[PATH_MAX], tmp[PATH_MAX];
 	char exam[256], desc[512], notes[512];
@@ -391,22 +449,31 @@ static void save_config(HWND hwnd) {
 	toml_escape(e_exam, sizeof(e_exam), exam);
 	toml_escape(e_desc, sizeof(e_desc), desc);
 	toml_escape(e_notes, sizeof(e_notes), notes);
-	toml_escape(e_fmt, sizeof(e_fmt), g_filename_fmt);
+	toml_escape(e_fmt, sizeof(e_fmt), g_target_path);
 	toml_escape(e_jobs, sizeof(e_jobs), jobs);
 	toml_escape(e_bps, sizeof(e_bps), bps);
 	toml_escape(e_seg, sizeof(e_seg), seg);
 	toml_escape(e_retries, sizeof(e_retries), retries);
 
+	/* [definitions] is written back unchanged. [settings] is last-run only. */
 	snprintf(body, sizeof(body),
 		"# Settings for FallbackImager (winfi)\n"
 		"# Portable: this file lives next to winfi.exe.\n"
-		"# Updated when a task starts and when the app closes.\n"
-		"# filename: %%C = case (-C), %%E = evidence (-E), %%D or %%d = description (-D)\n"
-		"# min_window: smallest resizable size, e.g. 640x640\n"
+		"#\n"
+		"# [definitions] is not changed by the application.\n"
+		"#   min_window: smallest resizable size, e.g. 640x640\n"
+		"#   target_path: used when Browse parent is selected.\n"
+		"#     %%C = case (-C), %%E = evidence (-E), %%D or %%d = description (-D)\n"
+		"#     Slashes in the template create extra directories under the parent.\n"
+		"#\n"
+		"# [settings] is updated when a task starts and when the app closes.\n"
+		"# Case number, evidence number, source and target paths are not stored.\n"
+		"\n"
+		"[definitions]\n"
+		"min_window = \"%dx%d\"\n"
+		"target_path = \"%s\"\n"
 		"\n"
 		"[settings]\n"
-		"filename = \"%s\"\n"
-		"min_window = \"%dx%d\"\n"
 		"examiner_name = \"%s\"\n"
 		"description = \"%s\"\n"
 		"notes = \"%s\"\n"
@@ -418,7 +485,7 @@ static void save_config(HWND hwnd) {
 		"read_error_retries = \"%s\"\n"
 		"media = \"%s\"\n"
 		"flags = \"%s\"\n",
-		e_fmt, g_min_w, g_min_h, e_exam, e_desc, e_notes,
+		g_min_w, g_min_h, e_fmt, e_exam, e_desc, e_notes,
 		comp, e_jobs, spc, e_bps, e_seg, e_retries, media, flags);
 
 	config_path(path, sizeof(path));
@@ -434,6 +501,7 @@ static void load_config(HWND hwnd) {
 	char path[PATH_MAX], line[2048], section[64], key[64], val[PATH_MAX];
 	FILE *f;
 	char *eq, *p;
+	int got_target = 0, got_min = 0;
 
 	config_path(path, sizeof(path));
 	f = fopen(path, "rb");
@@ -452,8 +520,7 @@ static void load_config(HWND hwnd) {
 			section[i] = '\0';
 			continue;
 		}
-		if (section[0] && _stricmp(section, "settings") != 0 &&
-		    _stricmp(section, "default_settings") != 0)
+		if (section[0] && !is_def_section(section) && !is_set_section(section))
 			continue;
 		eq = strchr(p, '=');
 		if (!eq) continue;
@@ -465,13 +532,26 @@ static void load_config(HWND hwnd) {
 		}
 		snprintf(key, sizeof(key), "%s", p);
 		toml_unquote(eq + 1, val, sizeof(val));
-		if (!strcmp(key, "filename") && val[0]) {
-			snprintf(g_filename_fmt, sizeof(g_filename_fmt), "%.*s",
-				(int)sizeof(g_filename_fmt) - 1, val);
+		if (is_def_section(section)) {
+			if ((!strcmp(key, "target_path") || !strcmp(key, "filename")) && val[0]) {
+				set_target_path_fmt(val);
+				got_target = 1;
+			} else if (!strcmp(key, "min_window") && val[0] && apply_min_window(val))
+				got_min = 1;
+			else if (!strcmp(key, "min_width") && val[0]) {
+				int w = atoi(val);
+				if (w > 0) { g_min_w = w; got_min = 1; }
+			} else if (!strcmp(key, "min_height") && val[0]) {
+				int h = atoi(val);
+				if (h > 0) g_min_h = h;
+			}
+			continue;
 		}
-		else if (!strcmp(key, "min_window") && val[0])
+		if ((!strcmp(key, "filename") || !strcmp(key, "target_path")) && val[0] && !got_target)
+			set_target_path_fmt(val);
+		else if (!strcmp(key, "min_window") && val[0] && !got_min)
 			apply_min_window(val);
-		else if (!strcmp(key, "min_width") && val[0]) {
+		else if (!strcmp(key, "min_width") && val[0] && !got_min) {
 			int w = atoi(val);
 			if (w > 0) g_min_w = w;
 		} else if (!strcmp(key, "min_height") && val[0]) {
@@ -781,6 +861,7 @@ static void add_disk_row(const disk_t *src) {
 	g_ndisks++;
 }
 
+/* Physical disks, then volumes, then unmounted partitions under each disk. */
 static void refresh_disks(HWND hwnd) {
 	disk_t *phys, *vols, *parts;
 	int nphys = 0, nvols = 0, nparts = 0, i, miss = 0;
@@ -1004,6 +1085,42 @@ static int is_progress_line(const char *s) {
 	return s && s[0] == '.' && s[1] == '.' && s[2] == '.';
 }
 
+/* Remove a trailing ...acquired / ...verified line. Writing / Verifying stay. */
+static void drop_trailing_progress(char *all, int *n) {
+	char *p;
+	int start;
+	if (!all || !n || *n <= 0) return;
+	p = all + *n;
+	while (p > all && (p[-1] == '\n' || p[-1] == '\r')) p--;
+	start = (int)(p - all);
+	while (start > 0 && all[start - 1] != '\n' && all[start - 1] != '\r')
+		start--;
+	if (!is_progress_line(all + start))
+		return;
+	all[start] = '\0';
+	*n = start;
+	while (*n > 0 && (all[*n - 1] == '\n' || all[*n - 1] == '\r'))
+		all[--*n] = '\0';
+}
+
+static void clear_live_progress(void) {
+	char *all;
+	int n;
+	if (!g_out || !IsWindow(g_out)) return;
+	n = GetWindowTextLengthA(g_out);
+	if (n <= 0) return;
+	all = malloc((size_t)n + 8);
+	if (!all) return;
+	GetWindowTextA(g_out, all, n + 1);
+	drop_trailing_progress(all, &n);
+	SetWindowTextA(g_out, all);
+	SendMessage(g_out, EM_SETSEL, 0, -1);
+	SendMessage(g_out, EM_SETSEL, GetWindowTextLengthA(g_out), GetWindowTextLengthA(g_out));
+	SendMessage(g_out, EM_SCROLLCARET, 0, 0);
+	UpdateWindow(g_out);
+	free(all);
+}
+
 static void strip_ansi(char *s) {
 	char *d = s;
 	if (!s) return;
@@ -1025,27 +1142,13 @@ static void strip_ansi(char *s) {
 
 static void append_out(const char *line) {
 	char *all;
-	int n, start;
+	int n;
 	if (!line || !g_out || !IsWindow(g_out)) return;
 	n = GetWindowTextLengthA(g_out);
 	all = malloc((size_t)n + strlen(line) + 8);
 	if (!all) return;
 	GetWindowTextA(g_out, all, n + 1);
-	/* Drop the live ...acquired / ...verified line. Writing / Verifying stay. */
-	if (n > 0 && (is_progress_line(line) ||
-	    strncmp(line, "Writing ", 8) == 0 ||
-	    strncmp(line, "Verifying ", 10) == 0)) {
-		char *p = all + n;
-		while (p > all && (p[-1] == '\n' || p[-1] == '\r')) p--;
-		start = (int)(p - all);
-		while (start > 0 && all[start - 1] != '\n') start--;
-		if (is_progress_line(all + start)) {
-			all[start] = '\0';
-			n = start;
-			while (n > 0 && (all[n - 1] == '\n' || all[n - 1] == '\r'))
-				all[--n] = '\0';
-		}
-	}
+	drop_trailing_progress(all, &n);
 	if (n && all[n - 1] != '\n')
 		strcat(all, "\r\n");
 	strcat(all, line);
@@ -1096,7 +1199,7 @@ static void delete_if_new(const char *path) {
 }
 
 static void delete_abort_reports(const char *base) {
-	char p[PATH_MAX + 16];
+	char p[PATH_MAX + 24];
 	if (!base || !base[0]) return;
 	snprintf(p, sizeof(p), "%s.txt", base);
 	delete_if_new(p);
@@ -1107,6 +1210,8 @@ static void delete_abort_reports(const char *base) {
 	snprintf(p, sizeof(p), "%s.chck.json", base);
 	delete_if_new(p);
 }
+
+/* --- Progress window, help, child process --- */
 
 static void destroy_info(void) {
 	HWND h = g_info;
@@ -1171,6 +1276,7 @@ static int abort_run(HWND parent) {
 }
 
 static void info_set_finished(void) {
+	clear_live_progress();
 	g_info_running = 0;
 	if (g_info_stop && IsWindow(g_info_stop))
 		ShowWindow(g_info_stop, SW_HIDE);
@@ -1305,9 +1411,9 @@ static int open_info(HWND parent, int verify_only) {
 
 static const char k_help_body[] =
 	"winfi is the Windows GUI of FallbackImager. It writes and checks\r\n"
-	"EnCase 6 EWF/E01 images with mkewf.exe and chckewf.exe from the\r\n"
-	"same folder. Last settings are stored in config.toml next to\r\n"
-	"winfi.exe.\r\n"
+	"EnCase 6 EWF/E01 images with mkewf_win.exe and chckewf_win.exe\r\n"
+	"from the same folder. It does not use libewf. Last settings are\r\n"
+	"stored in config.toml next to winfi.exe.\r\n"
 	"\r\n"
 	"Disks and volumes\r\n"
 	"Refresh the list, then click a disk, volume or partition to fill\r\n"
@@ -1318,8 +1424,10 @@ static const char k_help_body[] =
 	"Output path without extension (.E01 is added). Browse target\r\n"
 	"picks a name. Browse parent picks a folder, uses the folder name\r\n"
 	"as the case number, asks for evidence and description, and builds\r\n"
-	"the file name from the template in config.toml:\r\n"
+	"the path from [definitions] target_path in config.toml:\r\n"
 	"  %C = case    %E = evidence    %D = description\r\n"
+	"Slashes in target_path create extra directories under the parent.\r\n"
+	"[definitions] is not changed by the application.\r\n"
 	"\r\n"
 	"Required for acquisition: case number, examiner, description.\r\n"
 	"Evidence and notes are optional.\r\n"
@@ -1332,25 +1440,33 @@ static const char k_help_body[] =
 	"segments. Retries (-r) on read errors. Media (-m) and Flags (-M)\r\n"
 	"are stored in the EWF header.\r\n"
 	"\r\n"
-	"Acquire\r\n"
+	"Make EWF\r\n"
 	"Writes an EnCase 6 E01 image. MD5 is stored in the image.\r\n"
-	"SHA-256 is computed as well.\r\n"
+	"SHA-256 is written to <target>.txt and, on success, .json.\r\n"
+	"Every mkewf run writes itself, mkewf_win.c and LICENSE into\r\n"
+	"<target>.progs.zip next to the E?? files. That zip stays if\r\n"
+	"the job fails.\r\n"
 	"\r\n"
-	"Acquire + verify\r\n"
-	"Acquires, then verifies the new image with chckewf.\r\n"
+	"Make and check EWF\r\n"
+	"Writes the image, then checks it with chckewf.\r\n"
 	"\r\n"
-	"Verify\r\n"
+	"Check EWF\r\n"
 	"Checks an existing image. Uses Target if set, otherwise asks\r\n"
-	"for an .E01 file. You can write .chck.txt and .chck.json reports.\r\n"
-	"chckewf checks structure and compression, recomputes MD5 and\r\n"
-	"SHA-256, and compares MD5 to the stored value. SHA-256 is\r\n"
-	"printed only (not stored in EnCase 6).\r\n"
+	"for an .E01 file. You can write .chck.txt and .chck.json.\r\n"
+	"Every chckewf run writes itself, chckewf_win.c and LICENSE\r\n"
+	"into <target>.progs.zip. chckewf checks\r\n"
+	"structure and compression, recomputes MD5 and SHA-256, and\r\n"
+	"compares MD5 to the stored value. SHA-256 is printed only\r\n"
+	"(not stored in EnCase 6).\r\n"
 	"\r\n"
 	"While a job runs, a progress window shows the tool output.\r\n"
 	"Stop or closing that window asks for confirmation, then aborts.\r\n"
-	"Reports from an aborted job are not kept.\r\n"
+	".txt / .json / .chck reports from an aborted job are not kept.\r\n"
+	"<target>.progs.zip in the target directory stays.\r\n"
 	"\r\n"
-	"Quit and the window X close winfi.\r\n";
+	"Quit and the window X close winfi.\r\n"
+	"\r\n"
+	"See README.md in the FallbackImager tree or in winfi.zip.\r\n";
 
 static void destroy_help(void) {
 	HWND h = g_help;
@@ -1467,6 +1583,7 @@ static void open_help(HWND parent) {
 	SetForegroundWindow(g_help);
 }
 
+/* Run mkewf.exe or chckewf.exe hidden; stream stdout into the progress window. */
 static int run_tool(HWND hwnd, const char *exe, char *cmd) {
 	SECURITY_ATTRIBUTES sa;
 	HANDLE rd = NULL, wr = NULL;
@@ -1828,11 +1945,74 @@ static void sanitize_filename(char *s) {
 		s[0] = '\0';
 }
 
+/* Keep / and \ as directories. Sanitize each path component. */
+static void sanitize_rel_path(char *s) {
+	char *start, *p;
+	for (p = s; *p; p++) {
+		if (*p == '/')
+			*p = '\\';
+	}
+	start = s;
+	for (p = s; ; p++) {
+		if (*p == '\\' || *p == '\0') {
+			char save = *p;
+			*p = '\0';
+			sanitize_filename(start);
+			if (save == '\\') {
+				size_t n = strlen(start);
+				start[n] = '\\';
+				memmove(start + n + 1, p + 1, strlen(p + 1) + 1);
+				p = start + n;
+				start = p + 1;
+			} else
+				break;
+		}
+	}
+	p = s;
+	while (*p == '\\') p++;
+	if (p != s) memmove(s, p, strlen(p) + 1);
+	p = s + strlen(s);
+	while (p > s && p[-1] == '\\')
+		*--p = '\0';
+}
+
+static int ensure_parent_dirs(const char *file_path) {
+	char dir[PATH_MAX];
+	char *slash;
+	int rc;
+
+	if (!file_path || !file_path[0])
+		return 0;
+	snprintf(dir, sizeof(dir), "%s", file_path);
+	for (slash = dir; *slash; slash++) {
+		if (*slash == '/')
+			*slash = '\\';
+	}
+	slash = strrchr(dir, '\\');
+	if (!slash || slash == dir)
+		return 1;
+	*slash = '\0';
+	if (!dir[0] || (dir[1] == ':' && dir[2] == '\0'))
+		return 1;
+	rc = SHCreateDirectoryExA(NULL, dir, NULL);
+	return rc == ERROR_SUCCESS || rc == ERROR_ALREADY_EXISTS ||
+		rc == ERROR_FILE_EXISTS;
+}
+
 static void format_image_name(char *dst, size_t n,
 	const char *cas, const char *ev, const char *desc)
 {
-	const char *fmt = g_filename_fmt[0] ? g_filename_fmt : "%E_%D";
+	char cbuf[256], ebuf[256], dbuf[512];
+	const char *fmt = g_target_path[0] ? g_target_path : "%E_%D";
 	size_t i = 0;
+
+	snprintf(cbuf, sizeof(cbuf), "%s", cas ? cas : "");
+	snprintf(ebuf, sizeof(ebuf), "%s", ev ? ev : "");
+	snprintf(dbuf, sizeof(dbuf), "%s", desc ? desc : "");
+	sanitize_filename(cbuf);
+	sanitize_filename(ebuf);
+	sanitize_filename(dbuf);
+
 	while (*fmt && i + 1 < n) {
 		if (fmt[0] == '%' && fmt[1]) {
 			const char *rep = NULL;
@@ -1842,14 +2022,13 @@ static void format_image_name(char *dst, size_t n,
 				fmt += 2;
 				continue;
 			}
-			if (c == 'C') rep = cas;
-			else if (c == 'E') rep = ev;
-			else if (c == 'D' || c == 'd') rep = desc;
+			if (c == 'C') rep = cbuf;
+			else if (c == 'E') rep = ebuf;
+			else if (c == 'D' || c == 'd') rep = dbuf;
 			else {
 				dst[i++] = *fmt++;
 				continue;
 			}
-			if (!rep) rep = "";
 			while (*rep && i + 1 < n)
 				dst[i++] = *rep++;
 			fmt += 2;
@@ -1858,7 +2037,7 @@ static void format_image_name(char *dst, size_t n,
 		}
 	}
 	dst[i] = '\0';
-	sanitize_filename(dst);
+	sanitize_rel_path(dst);
 }
 
 static void apply_target_parent(HWND hwnd) {
@@ -1889,10 +2068,16 @@ static void apply_target_parent(HWND hwnd) {
 	format_image_name(name, sizeof(name), cas, ev, desc);
 	if (name[0]) {
 		snprintf(tgt, sizeof(tgt), "%s\\%s", parent, name);
+		if (!ensure_parent_dirs(tgt)) {
+			MessageBoxA(hwnd, "Cannot create the target directories.",
+				"winfi", MB_OK | MB_ICONWARNING);
+			return;
+		}
 		SetDlgItemTextA(hwnd, ID_TARGET, tgt);
 	}
 }
 
+/* Build the mkewf / chckewf command lines from the form fields. */
 static void build_cmds(HWND hwnd, job_t *j, int write_report) {
 	char source[PATH_MAX], target[PATH_MAX], tmp[PATH_MAX], qexe[PATH_MAX + 8];
 	char cas[256], ev[256], exam[256], desc[512], notes[512];
@@ -1906,8 +2091,8 @@ static void build_cmds(HWND hwnd, job_t *j, int write_report) {
 	j->hwnd = hwnd;
 	j->write_report = write_report;
 	exe_dir(tmp, sizeof(tmp));
-	snprintf(j->mkewf, sizeof(j->mkewf), "%smkewf.exe", tmp);
-	snprintf(j->chckewf, sizeof(j->chckewf), "%schckewf.exe", tmp);
+	tool_path(j->mkewf, sizeof(j->mkewf), tmp, "mkewf_win.exe", "mkewf.exe");
+	tool_path(j->chckewf, sizeof(j->chckewf), tmp, "chckewf_win.exe", "chckewf.exe");
 	get_text(hwnd, ID_SOURCE, source, sizeof(source)); trim(source);
 	get_text(hwnd, ID_TARGET, target, sizeof(target)); trim(target);
 	get_text(hwnd, ID_CASE, cas, sizeof(cas)); trim(cas);
@@ -1978,6 +2163,11 @@ static int start_job(HWND hwnd, int verify_only, int verify_after, int write_rep
 		MessageBoxA(hwnd, "Set a target path (without extension).", "winfi", MB_OK | MB_ICONWARNING);
 		return 0;
 	}
+	if (!ensure_parent_dirs(target)) {
+		MessageBoxA(hwnd, "Cannot create the target directories.",
+			"winfi", MB_OK | MB_ICONWARNING);
+		return 0;
+	}
 	j = calloc(1, sizeof(*j));
 	if (!j) return 0;
 	build_cmds(hwnd, j, write_report);
@@ -1985,12 +2175,12 @@ static int start_job(HWND hwnd, int verify_only, int verify_after, int write_rep
 	j->verify_after = verify_after;
 	g_verify_after = verify_after;
 	if (!verify_only && !file_exists(j->mkewf)) {
-		MessageBoxA(hwnd, "mkewf.exe not found next to winfi.exe.", "winfi", MB_OK | MB_ICONERROR);
+		MessageBoxA(hwnd, "mkewf_win.exe not found next to winfi.exe.", "winfi", MB_OK | MB_ICONERROR);
 		free(j);
 		return 0;
 	}
 	if ((verify_only || verify_after) && !file_exists(j->chckewf)) {
-		MessageBoxA(hwnd, "chckewf.exe not found next to winfi.exe.", "winfi", MB_OK | MB_ICONERROR);
+		MessageBoxA(hwnd, "chckewf_win.exe not found next to winfi.exe.", "winfi", MB_OK | MB_ICONERROR);
 		free(j);
 		return 0;
 	}
@@ -2038,10 +2228,11 @@ static int start_verify(HWND hwnd) {
 		SetDlgItemTextA(hwnd, ID_TARGET, target);
 	}
 	r = MessageBoxA(hwnd,
-		"Write chckewf report files (.chck.txt and .chck.json) using -w?\n\n"
+		"Write chckewf report files using -w?\n\n"
+		".chck.txt and .chck.json\n\n"
 		"Yes: verify and write reports\n"
 		"No: verify only, no report files",
-		"Verify", MB_YESNOCANCEL | MB_ICONQUESTION);
+		"Check EWF", MB_YESNOCANCEL | MB_ICONQUESTION);
 	if (r == IDCANCEL || r == 0)
 		return 0;
 	return start_job(hwnd, 1, 0, r == IDYES);
@@ -2059,11 +2250,12 @@ static void on_done(HWND hwnd, int code, int phase) {
 			if (code == 130 || code == 143)
 				set_status(ST_ERR, "ERROR - acquisition cancelled");
 			else
-				set_status(ST_ERR, "ERROR - mkewf.exe failed (exit %d)", code);
+				set_status(ST_ERR, "ERROR - mkewf_win.exe failed (exit %d)", code);
 			info_set_finished();
 			return;
 		}
 		if (g_verify_after) {
+			clear_live_progress();
 			g_info_verify = 1;
 			if (g_info)
 				SetWindowTextA(g_info, "Verification");
@@ -2081,7 +2273,7 @@ static void on_done(HWND hwnd, int code, int phase) {
 	else if (code == 130 || code == 143)
 		set_status(ST_ERR, "ERROR - verification cancelled");
 	else
-		set_status(ST_ERR, "ERROR - chckewf.exe failed (exit %d)", code);
+		set_status(ST_ERR, "ERROR - chckewf_win.exe failed (exit %d)", code);
 	info_set_finished();
 }
 
@@ -2119,6 +2311,7 @@ static int param_block_h(int row, int gap, int acth, int m) {
 	return y;
 }
 
+/* Disks take leftover height; options keep a fixed block at the bottom. */
 static void layout(HWND hwnd, int cx, int cy) {
 	static const int left_labs[] = { -20, -21, -22, -23, -24, -25, -26, -27, -29, -31, -33 };
 	static const int right_labs[] = { -28, -30, -32, -34 };
@@ -2309,9 +2502,9 @@ static void create_ui(HWND hwnd) {
 	combo_add(hwnd, ID_FLAGS, "logical");
 	SendDlgItemMessage(hwnd, ID_FLAGS, CB_SETCURSEL, 0, 0);
 
-	mkctl(hwnd, "BUTTON", "Acquire", WS_TABSTOP | BS_PUSHBUTTON, ID_START);
-	mkctl(hwnd, "BUTTON", "Acquire + verify", WS_TABSTOP | BS_DEFPUSHBUTTON, ID_VERIFY);
-	mkctl(hwnd, "BUTTON", "Verify", WS_TABSTOP | BS_PUSHBUTTON, ID_VERIFYONLY);
+	mkctl(hwnd, "BUTTON", "Make EWF", WS_TABSTOP | BS_PUSHBUTTON, ID_START);
+	mkctl(hwnd, "BUTTON", "Make and check EWF", WS_TABSTOP | BS_DEFPUSHBUTTON, ID_VERIFY);
+	mkctl(hwnd, "BUTTON", "Check EWF", WS_TABSTOP | BS_PUSHBUTTON, ID_VERIFYONLY);
 	mkctl(hwnd, "BUTTON", "Help", WS_TABSTOP | BS_PUSHBUTTON, ID_HELP);
 	mkctl(hwnd, "BUTTON", "Quit", WS_TABSTOP | BS_PUSHBUTTON, ID_QUIT);
 
@@ -2319,7 +2512,7 @@ static void create_ui(HWND hwnd) {
 	load_config(hwnd);
 }
 
-static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {	/* main window */
 	switch (msg) {
 	case WM_CREATE:
 		g_hwnd = hwnd;
@@ -2342,8 +2535,10 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 			else if (id == ID_BROWSESRC) {
 				char p[PATH_MAX];
 				get_text(hwnd, ID_SOURCE, p, sizeof(p));
-				if (browse_file(hwnd, 0, p, sizeof(p), "All files\0*.*\0\0"))
+				if (browse_file(hwnd, 0, p, sizeof(p), "All files\0*.*\0\0")) {
 					SetDlgItemTextA(hwnd, ID_SOURCE, p);
+					SendDlgItemMessage(hwnd, ID_FLAGS, CB_SETCURSEL, 1, 0);
+				}
 			} else if (id == ID_BROWSETGT) {
 				char p[PATH_MAX];
 				get_text(hwnd, ID_TARGET, p, sizeof(p));
@@ -2465,7 +2660,7 @@ static void window_geom(int *x, int *y, int *w, int *h) {
 	if (*y < wa.top) *y = wa.top;
 }
 
-int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
+int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {	/* GUI entry */
 	WNDCLASSEXA wc;
 	HWND hwnd;
 	MSG msg;
