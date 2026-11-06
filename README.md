@@ -89,26 +89,31 @@ is `--media_type` (short `-m` is make). Config is `--config` only
 
 ### Boot image (portable drive)
 
-`python3 make-fbimage/` builds a Debian stable USB image. GPT layout is
+`python3 make-fbimage.py` builds a Debian stable USB image. Config is
+`make-fbimage.config.toml` in the project directory, or
+`~/.config/fallbackimager/make-fbimage.config.toml` if that file exists.
+CLI flags are written back to that file. GPT layout is
 always EFI, then the system partition. `--data` adds a third partition
 that mkewf can use as the acquire target.
 
 Needs root, `debootstrap`, `parted`, and the filesystems tools. Build
-the C tools first (`./make-c.sh`). Image size is `-s`, or the size of
-`-t` if you pass a block device. Pass `--download` to fetch Debian
+the C tools first (`./make-c.sh`). Image size is `-s`, then
+`[defaults] image_size` in `make-fbimage.config.toml` (4GiB), then the
+size of `-t`. Pass `--download` to fetch Debian
 into `/var/cache/debootstrap` (or `-l`). Later runs reuse that cache.
 
 ```
 sudo apt install debootstrap parted dosfstools e2fsprogs ntfs-3g
-python3 make-fbimage/ -h
-python3 make-fbimage/ --download -i fallbackimager.img -s 16GiB
-python3 make-fbimage/ --download --data -o 8GiB -i fallbackimager.img -t /dev/sdX
+python3 make-fbimage.py -h
+python3 make-fbimage.py --download -i fallbackimager.img -s 16GiB
+python3 make-fbimage.py --download --data -o 8GiB -i fallbackimager.img -t /dev/sdX
 ```
 
 On boot the media runs `blockdevsro` (mounted boot disk stays writable)
 and then the acquire dialog. Every other disk is offered to mkewf. If a
 data partition is on the boot media you can use it or attach another
-drive. `python3 fallbackimager/fbinstaller.py` still runs this builder.
+drive. The image only gets `fallbackup.py`, its Python helpers, `mkewf`,
+`chckewf`, and `blockdevsro` (not the TUI or `blckd`/`fwrite`).
 
 Low-level CLI (see `./mkewf -h` and `./chckewf -h`):
 
@@ -159,7 +164,7 @@ after mkewf.
 
 ```
 ./fallbackimager.sh -h
-python3 make-fbimage/ -h
+python3 make-fbimage.py -h
 ./mkewf -h
 ./chckewf -h
 ./blckd -h

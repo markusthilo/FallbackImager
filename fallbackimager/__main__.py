@@ -15,8 +15,8 @@ from argparse import ArgumentParser, RawDescriptionHelpFormatter
 from pathlib import Path
 from __version__ import __version__
 from utils.config import Config
-from tui.app import run_tui
-from direct import coerce_imaging_args, run_direct
+from utils.cli import CliJob, coerce_imaging_args
+from utils.tui import run_tui
 
 if __name__ == "__main__":
 	banner = (
@@ -174,7 +174,7 @@ if __name__ == "__main__":
 		coerce_imaging_args(args)
 		config = Config(args.config)
 		if args.mkewf or args.chckewf:
-			raise SystemExit(run_direct(config, args, title=None))
+			raise SystemExit(CliJob(config, args).run())
 		raise SystemExit(run_tui(config, title=tui_title, args=args))
 	except KeyboardInterrupt:
 		raise SystemExit(0)

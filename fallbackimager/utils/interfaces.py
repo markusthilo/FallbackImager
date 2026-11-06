@@ -11,7 +11,7 @@ from getpass import getuser
 from collections.abc import Generator
 from . import CoreUtils, LoopDevice
 from .size import Size
-from .config import Config, FallbackupSettings
+from .config import MakeFbimageConfig
 from .tools import find_tool
 
 __user__ = getuser()
@@ -94,16 +94,6 @@ class BlckD:
 		except Exception:
 			self._pgid = self._proc.pid if self._proc is not None else None
 		sleep(0.2)
-
-	def get_pid(self) -> int | None:
-		"""Get PID of blckd process"""
-		try:
-			if self._proc is not None and self._proc.poll() is None:
-				return self._proc.pid
-		except Exception:
-			pass
-		pids = self._named_pids()
-		return pids[0] if pids else None
 
 	def is_alive(self) -> bool:
 		"""Check if process is alive"""
@@ -219,33 +209,10 @@ class Disk:
 
 	SLEEP_TIME = .1
 	RETRIES = 20
-	NTFS_LABEL_CHARS = r'abcdefghijklmnopqrstuvwxyz0123456789!§$%&()@-_#=[]{}€'
-	FAT_LABEL_CHARS = r'abcdefghijklmnopqrstuvwxyz0123456789!§$%&()@-_#'
 
 	def __init__(self, disk: Path | str, coreutils: CoreUtils | None = None):
 		self._disk_path = Path(disk)
 		self._cu = coreutils if coreutils else CoreUtils()
-
-	def bad_label(self, label, fs):
-		'''Check if string would be a valid file system label'''
-		fs = fs.lower()
-		if fs == 'ntfs':
-			max_len = 32
-			valid_chars = self.NTFS_LABEL_CHARS
-		elif fs == 'exfat':
-			max_len = 15
-			valid_chars = self.FAT_LABEL_CHARS
-		elif fs == 'fat32':
-			max_len = 11
-			valid_chars = self.FAT_LABEL_CHARS
-		else:
-			max_len = 16
-			valid_chars = self.NTFS_LABEL_CHARS
-		if len(label) > max_len:
-			return max_len
-		for char in label:
-			if char.lower() not in valid_chars:
-				return char
 
 	def run_parted(self, cmd: list[str, ...]) -> None:
 		"""Run parted command"""
@@ -275,20 +242,6 @@ class Disk:
 			cmd.extend([fs, "-q", "-L", name])
 		cmd.append(f"{part}")
 		self._cu.run(cmd)
-
-	def init_as_bu(self,
-			mbr: bool = False,
-			fs: str = "ntfs",
-			name: str = "BACKUP"
-		) -> Path:
-		"""Create partition table, one big partition and filesystem"""
-		table = "msdos" if mbr else "gpt"
-		fs = fs.lower()
-		self.run_parted(["mklabel", table])
-		self.run_parted(["mkpart", "primary", fs, "0%", "100%"])
-		part = self.wait_new_partition()
-		self.run_mkfs(part, fs, name)
-		return part
 
 	def init_as_boot(self,
 		name: str = "FALLBACKIMAGER",
@@ -335,7 +288,19 @@ class Installer:
 	DEFAULT_IMAGE_PATH = Path(__file__).resolve().parents[2].joinpath("fallbackimager.img")
 	REPO_ROOT = Path(__file__).resolve().parents[2]
 	PKG_ROOT = Path(__file__).resolve().parents[1]
-	TOOLS = ("mkewf", "chckewf", "blockdevsro", "blckd", "fwrite")
+	TOOLS = ("mkewf", "chckewf", "blockdevsro")
+	IMAGE_PY = (
+		"fallbackup.py",
+		"__version__.py",
+		"utils/__init__.py",
+		"utils/size.py",
+		"utils/config.py",
+		"utils/ewf.py",
+		"utils/json.py",
+		"utils/tools.py",
+		"utils/pick.py",
+	)
+	IMAGE_SRC = ("LICENSE", "c/mkewf.c", "c/chckewf.c", "c/blockdevsro.c")
 	# Signed EFI packages run grub-install in postinst; debootstrap cannot
 	# configure them. They are downloaded and unpacked onto the image later.
 	# python3-curses is Ubuntu; Debian ships curses in python3.
@@ -372,28 +337,28 @@ class Installer:
 		bu_name: str | None = None,
 		bu_fs: str | None = None,
 		with_data: bool = False,
-		config: Config | None = None,
+		config: MakeFbimageConfig | None = None,
 		coreutils: CoreUtils | None = None
 	):
-		self._config = config if config else Config()
-		fb = getattr(self._config, "fallbackup", None)
-		self.name = name or getattr(fb, "root_name", None) or "FALLBACKIMAGER"
-		self.efi_size = efi_size or getattr(fb, "efi_size", None) or "1GiB"
-		self.root_size = root_size or getattr(fb, "root_size", None) or "8GiB"
-		self.bu_name = bu_name or getattr(fb, "bu_name", None) or "DATA"
-		self.bu_fs = (bu_fs or getattr(fb, "bu_fs", None) or "ntfs").lower()
-		self.with_data = bool(with_data)
-		self.debian_path = Path(getattr(fb, "local_debootstrap", None) or "/var/cache/debootstrap")
-		self.debian_release = getattr(fb, "release", None) or "stable"
-		self.debian_url = getattr(fb, "url", None) or "http://deb.debian.org/debian"
-		self.debian_include = getattr(fb, "debootstrap_include", None) or (
+		self._fb = config if config else MakeFbimageConfig()
+		inst = self._fb.defaults
+		self.name = name or inst.get("root_name") or "FALLBACKIMAGER"
+		self.efi_size = efi_size or inst.get("efi_size") or inst.get("ewf_size") or "1GiB"
+		self.root_size = root_size or inst.get("root_size") or "8GiB"
+		self.bu_name = bu_name or inst.get("bu_name") or "DATA"
+		self.bu_fs = (bu_fs or inst.get("bu_fs") or "ntfs").lower()
+		self.with_data = bool(with_data) or MakeFbimageConfig.has_data_partition(inst.get("bu_size"))
+		self.debian_path = Path(inst.get("local_debootstrap") or "/var/cache/debootstrap")
+		self.debian_release = inst.get("release") or "stable"
+		self.debian_url = inst.get("url") or "http://deb.debian.org/debian"
+		self.debian_include = inst.get("debootstrap_include") or (
 			"linux-image-amd64", "initramfs-tools",
 			"systemd-sysv", "coreutils", "bash", "util-linux", "util-linux-extra",
-			"kmod", "kbd", "console-data", "python3",
+			"fdisk", "kmod", "kbd", "console-data", "python3",
 			"libdeflate0", "e2fsprogs", "ntfs-3g", "exfatprogs", "dosfstools",
 			"locales", "ca-certificates",
 		)
-		self.debian_arch = getattr(fb, "arch", None) or "amd64"
+		self.debian_arch = inst.get("arch") or "amd64"
 		self.disk = None
 		self.image = None
 		self.image_size = None
@@ -754,35 +719,39 @@ fi
 """, self.root_mnt / "root" / ".bash_profile")
 
 	def cp_fallbackimager(self) -> Path:
-		"""Copy FallbackImager package and C tools to /opt/fallbackimager."""
-		opt_path = self.root_mnt / "opt"
-		self._cu.mkdir(opt_path, parents=True, chown=False)
-		self._cu.cp(self.PKG_ROOT, opt_path)
-		pkg = opt_path / "fallbackimager"
+		"""Copy fallbackup.py, its Python deps, and C tools to /opt/fallbackimager."""
+		pkg = self.root_mnt / "opt" / "fallbackimager"
+		self._cu.mkdir(pkg / "utils", parents=True, chown=False)
+		for rel in self.IMAGE_PY:
+			src = self.PKG_ROOT / rel
+			if not src.is_file():
+				raise FileNotFoundError("Missing %s" % src)
+			dst = pkg / rel
+			self._cu.mkdir(dst.parent, parents=True, chown=False)
+			self._cu.cp(src, dst)
 		for name in self.TOOLS:
 			src = self.REPO_ROOT / name
 			if not src.is_file():
 				raise FileNotFoundError("%s not found; run ./make-c.sh first" % name)
 			self._cu.cp(src, pkg / name)
 			self._cu.run(["chmod", "0755", str(pkg / name)])
-		for extra in ("LICENSE", "c/mkewf.c", "c/chckewf.c", "c/blockdevsro.c", "c/blckd.c", "c/fwrite.c"):
+		for extra in self.IMAGE_SRC:
 			src = self.REPO_ROOT / extra
 			if src.is_file():
 				self._cu.cp(src, pkg / src.name)
 		return pkg
 
 	def gen_settings(self, keymap: str | None = None, examiner: str | None = None) -> Path:
-		"""Generate settings file"""
-		fb = getattr(self._config, "fallbackup", None)
-		raw = getattr(fb, "settings_path", None) or "/etc/fallbackimager/settings.toml"
+		"""Generate settings and the slim config.toml used by fallbackup.py."""
+		keymap = keymap or self._fb.inst("keymap") or "us"
+		examiner = examiner if examiner is not None else (self._fb.mk("examiner_name") or "")
+		raw = self._fb.inst("settings_path") or "/etc/fallbackimager/settings.toml"
 		settings_path = self.root_mnt / str(raw).strip("/")
-		settings = FallbackupSettings(self._config, path=settings_path)
-		if keymap:
-			settings.keymap = keymap
-		if examiner:
-			settings.examiner_name = examiner
-		self._cu.mkdir(settings_path.parent, parents=True)
-		self._f.write(settings.generate_text(), settings_path)
+		self._cu.mkdir(settings_path.parent, parents=True, chown=False)
+		self._f.write(self._fb.boot_settings_toml(keymap, examiner), settings_path)
+		pkg = self.root_mnt / "opt" / "fallbackimager"
+		self._cu.mkdir(pkg, parents=True, chown=False)
+		self._f.write(self._fb.image_bundle_toml(keymap, examiner), pkg / "config.toml")
 		return settings_path
 
 	def umount(self) -> None:
@@ -824,6 +793,10 @@ fi
 
 	def dd(self, bs: Size | str = "4M") -> Generator[str, ...]:
 		"""Run dd command to copy image to disk"""
+		if self.image is None or self.disk is None:
+			raise ValueError("dd needs an image and a target disk")
+		if Path(self.image).resolve() == Path(self.disk).resolve():
+			raise ValueError("Refusing to dd image onto itself: %s" % self.image)
 		if isinstance(bs, Size):
 			bs = bs.string(precision=0)
 		proc = self._cu.popen(["dd", f"if={self.image}", f"of={self.disk}", f"bs={bs}", "conv=fsync", "status=progress"])

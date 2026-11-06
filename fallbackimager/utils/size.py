@@ -17,7 +17,7 @@ class Size(int):
 		"""Create Size from int, str, or Path"""
 		if isinstance(arg, Path):
 			if arg.is_block_device():
-				arg = loads(run(["lsblk", "--json", "-o", "SIZE", f"{arg}"],
+				arg = loads(run(["lsblk", "--json", "-l", "-o", "SIZE", f"{arg}"],
 				capture_output=True, text=True).stdout)["blockdevices"][0]["size"]
 			else:
 				arg =arg.stat().st_size
@@ -61,10 +61,6 @@ class Size(int):
 		""" / """
 		return Size(int.__floordiv__(self, quotient))
 
-	def __mod__(self, absolut):
-		""" % : Percentage of"""
-		return f"{int.__mul__(self, 100).__floordiv__(absolut)}%"
-
 	def string(self, iec=True, precision=2, delimiter=""):
 		"""IEC or metric representation"""
 		i = int(self)
@@ -73,7 +69,3 @@ class Size(int):
 				string = f"{i/value:.{precision}f}"
 				return f"{string}{delimiter}{unit}"
 		return f"{i}B"
-
-	def integer(self):
-		"""Return as int"""
-		return int(self)

@@ -12,12 +12,30 @@ from time import sleep, strftime
 from json import dump
 from traceback import format_exc
 from __version__ import __version__
-from utils import CoreUtils, Size, DetectBlockDevs, Mount
-from utils.config import Config, FallbackupSettings, case_from_target_dir
+from utils import CoreUtils, DetectBlockDevs, Mount
+from utils.config import Config, FallbackupSettings
 from utils.ewf import EWFImager
+from utils.pick import pick, pick_yes_no
 from utils.tools import find_tool
 
 DATA_MNT = Path("/mnt/data")
+_DEFAULT_KEYMAPS = ("us", "uk", "de-latin1", "fr", "es", "it", "ru", "dk")
+_DEFAULT_BLOCK_SIZES = (
+	"0 - one file",
+	"/40 - source size / 40",
+	"/20 - source size / 20",
+	"/10 - source size / 10",
+	"1GiB",
+	"2GiB",
+	"4GiB",
+	"8GiB",
+	"16GiB",
+	"32GiB",
+	"64GiB",
+	"128GiB",
+	"256GiB",
+	"512GiB",
+)
 
 
 def _boot_disk(cu: CoreUtils) -> Path | None:
@@ -31,8 +49,46 @@ def _ask(prompt: str) -> str:
 	return input(prompt).strip()
 
 
+def _print_blockdevs(cu: CoreUtils) -> None:
+	"""Print disks in aligned columns."""
+	header = ("Device", "Size", "Type", "FS", "Label / model", "Mount", "Access")
+	lines = [header]
+	try:
+		blk = cu.lsblk(no_zram=True, no_loop=True, no_zero_size=True)
+	except Exception:
+		blk = {}
+	for path, info in blk.items():
+		parent = info.get("parent") or ""
+		dev = ("  " + path.name) if parent else str(path)
+		label = info.get("label") or ""
+		vendor = info.get("vendor") or ""
+		model = info.get("model") or ""
+		name = " ".join(x for x in (vendor, model) if x)
+		if label and name:
+			label_model = "%s / %s" % (label, name)
+		else:
+			label_model = label or name
+		mps = info.get("mountpoints") or ()
+		mount = str(mps[0]) if mps else ""
+		size = info.get("size")
+		size_s = size.string() if hasattr(size, "string") else str(size or "")
+		lines.append((
+			dev,
+			size_s,
+			info.get("type") or "",
+			info.get("fstype") or "",
+			label_model,
+			mount,
+			"RO" if info.get("ro") else "RW",
+		))
+	widths = [max(len(row[i]) for row in lines) for i in range(len(header))]
+	for row in lines:
+		print("  ".join(row[i].ljust(widths[i]) for i in range(len(header))).rstrip())
+
+
 while __name__ == "__main__":
 	coreutils = None
+	mount = None
 	try:
 		coreutils = CoreUtils()
 		config = Config()
@@ -49,44 +105,46 @@ while __name__ == "__main__":
                                                          |___/""")
 		print()
 		print("FallbackImager %s, MIT License" % __version__)
-		print("Boot media acquire dialog. Ctrl+C returns here.")
 		print()
 		if boot:
-			print("Boot disk (not acquired): %s" % boot)
+			print("Boot disk: %s" % boot)
 			print()
+		_print_blockdevs(coreutils)
+		print()
 
-		selected = settings.keymap
-		keymaps = ", ".join(getattr(getattr(config, "fallbackup", None), "suggested_keymaps", None) or ("us", "uk", "de-latin1"))
-		if stderr := coreutils.loadkeys(settings.keymap or "us"):
-			selected = None
+		fb = getattr(config, "fallbackup", None)
+		keymaps = list(getattr(fb, "suggested_keymaps", None) or _DEFAULT_KEYMAPS)
+		if not keymaps:
+			keymaps = list(_DEFAULT_KEYMAPS)
+		selected = settings.keymap or "us"
+		if selected not in keymaps:
+			keymaps.insert(0, selected)
 		while True:
-			if selected:
-				print("Current keymap: %s. Enter to keep, or pick from %s" % (selected, keymaps))
-			else:
-				print("Select keymap from %s" % keymaps)
-			if inp := _ask("> "):
-				if stderr := coreutils.loadkeys(inp):
-					print("Invalid keymap: %s" % inp)
-					selected = None
-				else:
-					selected = inp
-			elif selected:
-				break
+			idx = pick(
+				keymaps,
+				title="Select keymap (Up/Down, Enter)",
+				cursor=keymaps.index(selected),
+				on_cursor=lambda i: coreutils.loadkeys(keymaps[i]),
+			)
+			selected = keymaps[idx]
+			if stderr := coreutils.loadkeys(selected):
+				print("Invalid keymap: %s" % selected)
+				continue
+			break
+		settings.keymap = selected
+		print("Keymap: %s" % selected)
 
 		print()
 		print("Enter actual date and time including time zone, e.g. %s" % strftime("%Y-%m-%d %H:%M %Z"))
 		print("Stored in the info file without checking. You may add a short note.")
 		while True:
-			try:
-				real_date = _ask("> ")
-				system_time = strftime("%Y-%m-%d %H:%M:%S %Z")
-				hw_clock = coreutils.hwclock()
-				print("%s" % hw_clock)
-				print("Your entry: %s" % real_date)
-				if not _ask("Hit Enter to continue or type anything to repeat: "):
-					break
-			except KeyboardInterrupt:
-				continue
+			real_date = _ask("> ")
+			system_time = strftime("%Y-%m-%d %H:%M:%S %Z")
+			hw_clock = coreutils.hwclock()
+			print("%s" % hw_clock)
+			print("Your entry: %s" % real_date)
+			if pick(("Continue", "Repeat"), title="Date and time") == 0:
+				break
 
 		rootdevs = [
 			dev for dev in coreutils.get_not_mounted_rootdevs(no_zram=True, no_loop=True)
@@ -96,21 +154,14 @@ while __name__ == "__main__":
 			raise RuntimeWarning("Did not find block devices to acquire (boot media is skipped)")
 		print()
 		print("Block devices:\n%s" % coreutils.devtree(no_zram=True, no_loop=True, no_mounted=True))
-		if len(rootdevs) == 1:
-			sources = list(rootdevs)
-			print("This disk will be acquired: %s" % sources[0])
-		else:
-			while True:
-				sources = list(rootdevs)
-				print("The following will be acquired: %s" % " ".join(src.name for src in sources))
-				if inp := _ask("Hit Enter to continue, or type names to exclude (comma): "):
-					exclude = tuple(dev.strip() for dev in inp.split(","))
-					sources = [dev for dev in sources if dev.name not in exclude and str(dev) not in exclude]
-					print("Still acquiring: %s" % " ".join(src.name for src in sources))
-					if _ask("Hit Enter to continue or type anything to repeat: "):
-						continue
-				if sources:
-					break
+		labels = [coreutils.get_short_infos(dev) or str(dev) for dev in rootdevs]
+		chosen = pick(
+			labels,
+			title="Select disks to acquire (Up/Down, Space to toggle, Enter)",
+			checked=[True] * len(rootdevs),
+		)
+		sources = [rootdevs[i] for i in chosen]
+		print("Acquiring: %s" % " ".join(src.name for src in sources))
 
 		while True:
 			print()
@@ -123,28 +174,36 @@ while __name__ == "__main__":
 			if not examiner_name:
 				print("Examiner name required")
 				continue
-			case_number = _ask("Case number (empty: name of the target directory): ")
+			while True:
+				if case_number := _ask("Case number: "):
+					break
 			while True:
 				if evidence_number := _ask("Evidence number: "):
 					break
-			segment_size = _ask("Segment size (empty for '%s'): " % (settings.segment_size or "/40"))
-			if segment_size:
-				try:
-					if not str(segment_size).startswith("/"):
-						segment_size = Size(segment_size)
-				except Exception:
-					print("Invalid segment size: %s" % segment_size)
-					continue
+			seg_choices = [str(x) for x in (
+				getattr(fb, "suggested_block_sizes", None) or _DEFAULT_BLOCK_SIZES
+			)]
+			if not seg_choices:
+				seg_choices = list(_DEFAULT_BLOCK_SIZES)
+			seg_default = str(settings.segment_size or "/40")
+			seg_default_arg = EWFImager.segment_arg(seg_default)
+			cursor = 0
+			for i, label in enumerate(seg_choices):
+				if label == seg_default or EWFImager.segment_arg(label) == seg_default_arg:
+					cursor = i
+					break
 			else:
-				segment_size = settings.segment_size or "/40"
-			default = "yes" if getattr(settings, "verify", False) else "no"
-			inp = _ask("Run chckewf -w after mkewf? (yes/no, empty for %s): " % default).lower()
-			if inp in ("y", "yes"):
-				verify = True
-			elif inp in ("n", "no"):
-				verify = False
-			else:
-				verify = bool(getattr(settings, "verify", False))
+				seg_choices.insert(0, seg_default)
+			seg_label = seg_choices[pick(
+				seg_choices,
+				title="Segment size (Up/Down, Enter)",
+				cursor=cursor,
+			)]
+			segment_size = EWFImager.segment_arg(seg_label)
+			verify = pick_yes_no(
+				"Run chckewf -w after mkewf?",
+				default=bool(getattr(settings, "verify", False)),
+			)
 			descriptions = {}
 			notes = {}
 			for source in sources:
@@ -159,15 +218,15 @@ while __name__ == "__main__":
 			print()
 			print("Summary:")
 			print("Examiner name: %s" % examiner_name)
-			print("Case number: %s" % (case_number or "(from target directory)"))
+			print("Case number: %s" % case_number)
 			print("Evidence number: %s" % evidence_number)
-			print("Segment size: %s" % segment_size)
+			print("Segment size: %s" % seg_label)
 			print("Verify after acquire: %s" % ("yes" if verify else "no"))
 			for source in sources:
 				print("%s" % coreutils.get_short_infos(source))
 				print("    Description: %s" % descriptions[source])
 				print("    Notes:       %s" % notes[source])
-			if not _ask("Hit Enter to continue or type anything to restart: "):
+			if pick(("Continue", "Restart"), title="Summary") == 0:
 				break
 
 		settings.examiner_name = examiner_name
@@ -180,54 +239,29 @@ while __name__ == "__main__":
 
 		print()
 		print("Target")
-		mount = None
 		while True:
 			dst = None
 			data_up = coreutils.get_device_of(DATA_MNT) is not None
 			if data_up:
 				print("A data partition is mounted at %s on the boot media." % DATA_MNT)
-				print("Use this, or attach another drive? (boot/attach)")
-				inp = _ask("boot/attach: ").lower()
-				if inp in ("b", "boot", "y", "yes"):
+				if pick(
+					("Use data partition on boot media", "Attach another drive"),
+					title="Target (Up/Down, Enter)",
+				) == 0:
 					dst = DATA_MNT
-				elif inp not in ("a", "attach", "n", "no"):
-					continue
 			if dst is None:
 				blockdevs = DetectBlockDevs()
 				print("Attach a drive to write EWF/E01")
 				print()
-				try:
-					while not any(blockdevs.get_new()):
-						sleep(1)
-				except KeyboardInterrupt:
-					raise
+				while not any(blockdevs.get_new()):
+					sleep(1)
 				new_devs = blockdevs.get_new()
 				new_partitions = [dev for dev in new_devs if coreutils.is_partition(dev)]
 				if not new_partitions:
 					print("Attached device has no partitions")
 					continue
-				if len(new_partitions) == 1:
-					dst = new_partitions[0]
-				else:
-					print()
-					for part in new_partitions:
-						print(coreutils.get_short_infos(part))
-					print()
-					while True:
-						raw = _ask("Target partition (e.g. sdc1), empty to restart: ")
-						if not raw:
-							dst = None
-							break
-						if raw.startswith("/dev/"):
-							cand = Path(raw)
-						else:
-							cand = Path("/dev") / raw.lstrip("/")
-						if cand in new_partitions:
-							dst = cand
-							break
-						print("Invalid target: %s" % cand)
-					if dst is None:
-						continue
+				part_labels = [coreutils.get_short_infos(part) or str(part) for part in new_partitions]
+				dst = new_partitions[pick(part_labels, title="Select target partition (Up/Down, Enter)")]
 			try:
 				if dst == DATA_MNT:
 					class _Mnt:
@@ -236,32 +270,29 @@ while __name__ == "__main__":
 							pass
 					mount = _Mnt()
 				else:
-					mount = Mount(dst, coreutils, rw=True)
+					mount = Mount(dst, coreutils, rw="force")
 			except Exception as e:
 				print("Error mounting target: %s" % e)
 				continue
 			break
 
-		case = (case_number or "").strip() or case_from_target_dir(mount.mnt)
+		case = (case_number or "").strip()
 		if not case:
-			raise RuntimeWarning("Case number required (-C or target directory name)")
+			raise RuntimeWarning("Case number required")
 		if not find_tool("mkewf"):
 			raise RuntimeWarning("mkewf not found on this boot media")
 
 		print()
 		print("Acquisition")
 		print()
-		while True:
-			inp = _ask("Start mkewf (yes/no): ").lower()
-			if inp in ("y", "yes"):
-				break
-			if inp in ("n", "no"):
-				raise KeyboardInterrupt
+		if not pick_yes_no("Start mkewf?", default=True):
+			raise KeyboardInterrupt
 
 		errors = []
+		jobs = []
 		fb = getattr(config, "fallbackup", None)
-		info_text = getattr(fb, "info_text", None) or "%C_BU/%E_info.txt"
-		info_json = getattr(fb, "info_json", None) or "%C_BU/%E_info.json"
+		info_text = getattr(fb, "info_text", None) or "%C/%E.info.txt"
+		info_json = getattr(fb, "info_json", None) or "%C/%E.info.json"
 		for source in sources:
 			stderr = ""
 			imager = EWFImager(
@@ -276,56 +307,66 @@ while __name__ == "__main__":
 				config=config,
 				coreutils=coreutils,
 			)
-			imager.start_log()
-			try:
-				for line in imager.acquire():
-					print(line, end="" if line.startswith("...") else "\n", flush=True)
-				if verify and find_tool("chckewf"):
-					for line in imager.verify(write_report=True):
-						print(line, end="" if line.startswith("...") else "\n", flush=True)
-				if imager.stderr:
-					stderr += imager.stderr
-			finally:
-				try:
-					imager.write_infos()
-				finally:
-					imager.close_log()
-					imager.own_output()
+			for line in imager.acquire():
+				print(line, end="\r" if line.startswith("...") else "\n", flush=True)
+			if verify and find_tool("chckewf"):
+				for line in imager.verify(write_report=True):
+					print(line, end="\r" if line.startswith("...") else "\n", flush=True)
+			if imager.stderr:
+				stderr += imager.stderr
+			jobs.append({
+				"device": str(source),
+				"description": descriptions[source],
+				"notes": notes[source],
+				"target": str(imager.target_file),
+			})
 			if stderr:
 				errors.append((source, stderr))
 
-		text_file = Path(
-			mount.mnt,
-			info_text.replace("%C", case).replace("%e", examiner_name).replace("%E", evidence_number),
-		)
-		json_file = Path(
-			mount.mnt,
-			info_json.replace("%C", case).replace("%e", examiner_name).replace("%E", evidence_number),
-		)
+		desc_one = descriptions[sources[0]] if sources else ""
+		def _info_path(template: str) -> Path:
+			return Path(
+				mount.mnt,
+				template.replace("%C", case).replace("%e", examiner_name)
+				.replace("%E", evidence_number).replace("%D", desc_one).replace("%d", desc_one),
+			)
+		text_file = _info_path(info_text)
+		json_file = _info_path(info_json)
 		text = "Case number: %s\nEvidence number: %s\nExaminer name: %s\n" % (
 			case, evidence_number, examiner_name,
 		)
-		text += "Acquisition date: %s\nSystem time: %s\nHardware clock: %s\nDevice:\n\n" % (
+		text += "Acquisition date: %s\nSystem time: %s\nHardware clock: %s\n" % (
 			real_date, system_time, hw_clock,
 		)
-		try:
-			text += coreutils.inxi()
-		except Exception:
-			pass
+		for job in jobs:
+			text += "\n%s\n    Description: %s\n    Notes: %s\n    Target: %s\n" % (
+				job["device"], job["description"], job["notes"], job["target"],
+			)
 		error_text = ""
 		if errors:
-			error_text = "\n\nErrors and warnings while acquiring:\n"
+			error_text = "Errors:\n"
 			for dev, err in errors:
-				error_text += "\n%s:\n%s\n" % (dev, err)
-			text += error_text
+				error_text += "%s:\n%s\n" % (dev, err.strip())
+			text += "\n" + error_text
+		else:
+			text += "\nErrors: none\n"
+		written = set()
+		def _write_once(path: Path, writer) -> None:
+			try:
+				key = path.resolve()
+			except OSError:
+				key = path
+			if key in written:
+				return
+			written.add(key)
+			path.parent.mkdir(parents=True, exist_ok=True)
+			writer(path)
 		try:
-			text_file.parent.mkdir(parents=True, exist_ok=True)
-			text_file.write_text(text)
+			_write_once(text_file, lambda p: p.write_text(text))
 		except Exception:
 			pass
-		try:
-			json_file.parent.mkdir(parents=True, exist_ok=True)
-			with json_file.open("w") as fh:
+		def _write_json(path: Path) -> None:
+			with path.open("w") as fh:
 				dump({
 					"case_number": case,
 					"evidence_number": evidence_number,
@@ -333,34 +374,48 @@ while __name__ == "__main__":
 					"acquisition_date": real_date,
 					"system_time": system_time,
 					"hardware_clock": hw_clock,
+					"jobs": jobs,
 					"errors": [{"device": str(d), "stderr": e} for d, e in errors] or None,
-				}, fh)
+				}, fh, indent=2)
+		try:
+			_write_once(json_file, _write_json)
 		except Exception:
 			pass
 		try:
 			mount.umount()
+			mount = None
 		except Exception as e:
 			error_text += "\n%s: %s" % (type(e).__name__, e)
 		print()
 		print("Finished")
 		if error_text:
 			print(error_text)
-	except BaseException as e:
-		if isinstance(e, Warning):
-			print(e)
-		elif isinstance(e, KeyboardInterrupt):
-			pass
-		else:
-			print(format_exc())
+	except KeyboardInterrupt:
+		print()
+	except Warning as e:
+		print(e)
+	except BaseException:
+		print(format_exc())
+	finally:
+		if mount:
+			try:
+				mount.umount()
+			except Exception:
+				pass
 	print()
 	while True:
-		inp = _ask("Exit and shutdown or restart acquisition? (exit/restart): ").lower()
-		if inp == "exit":
+		try:
+			choice = pick(
+				("Exit and shutdown", "Restart acquisition"),
+				title="Finished (Up/Down, Enter)",
+			)
+			if choice == 1:
+				break
 			if coreutils:
 				try:
 					coreutils.poweroff()
 				except Exception:
 					pass
 			sleep(10)
-		elif inp == "restart":
-			break
+		except KeyboardInterrupt:
+			print()

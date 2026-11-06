@@ -133,6 +133,16 @@ def _toml_value(value) -> str:
 	return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def _toml_list_lines(value, indent: str = "\t") -> list[str]:
+	"""TOML array with one item per line."""
+	inner = indent + "\t"
+	lines = ["["]
+	for item in value:
+		lines.append(f"{inner}{_toml_value(item)},")
+	lines.append(f"{indent}]")
+	return lines
+
+
 def _as_dict(obj) -> dict:
 	if obj is None:
 		return {}
@@ -462,6 +472,8 @@ class FallbackupSettings(Settings):
 			value = getattr(self, key, self._default.get(key))
 			if isinstance(value, Path):
 				value = f"{value}"
+			elif type(value).__name__ == "Size":
+				value = value.string(precision=0)
 			text += f"{key} = "
 			text += f'"{value}"' if isinstance(value, str) else f"{repr(value).lower()}"
 			text += "\n"
@@ -470,3 +482,278 @@ class FallbackupSettings(Settings):
 	def save(self) -> None:
 		self.path.parent.mkdir(parents=True, exist_ok=True)
 		self.path.write_text(self.generate_text())
+
+
+MAKE_FBIMAGE_CONFIG = Path(__file__).resolve().parents[2] / "make-fbimage.config.toml"
+MAKE_FBIMAGE_USER_CONFIG = Path.home() / ".config/fallbackimager/make-fbimage.config.toml"
+MAKE_FBIMAGE_HEAD = """\
+# Defaults for python3 make-fbimage.py
+# CLI flags override these values and are written back to this file.
+# If ~/.config/fallbackimager/make-fbimage.config.toml exists, that file
+# is used instead of the copy in the project directory.
+#
+# [defaults] Debian tree, GPT layout, debootstrap cache, image path/size
+# [mkewf]    acquire defaults stored on the boot image
+# [chckewf]  verify after mkewf (fallbackup.py)
+"""
+MAKE_FBIMAGE_DEFAULTS = {
+	"root_name": "FALLBACKIMAGER",
+	"image_size": "4GiB",
+	"efi_size": "1GiB",
+	"root_size": "100%",
+	"bu_name": "DATA",
+	"bu_size": 0,
+	"bu_fs": "ntfs",
+	"url": "http://deb.debian.org/debian",
+	"release": "stable",
+	"arch": "amd64",
+	"local_debootstrap": "/var/cache/debootstrap",
+	"keymap": "us",
+	"suggested_keymaps": ["us", "uk", "de-latin1", "fr", "es", "it", "ru", "dk"],
+	"suggested_block_sizes": [
+		"0 - one file",
+		"/40 - source size / 40",
+		"/20 - source size / 20",
+		"/10 - source size / 10",
+		"1GiB",
+		"2GiB",
+		"4GiB",
+		"8GiB",
+		"16GiB",
+		"32GiB",
+		"64GiB",
+		"128GiB",
+		"256GiB",
+		"512GiB",
+	],
+	"info_text": "%C/%E.info.txt",
+	"info_json": "%C/%E.info.json",
+	"settings_path": "/etc/fallbackimager/settings.toml",
+	"debootstrap_include": [
+		"linux-image-amd64", "initramfs-tools", "systemd-sysv", "coreutils",
+		"bash", "util-linux", "util-linux-extra", "fdisk", "kmod", "kbd", "console-data",
+		"python3", "libdeflate0", "e2fsprogs", "ntfs-3g", "exfatprogs",
+		"dosfstools", "locales", "ca-certificates",
+	],
+	"image": "",
+	"target": "",
+}
+MAKE_FBIMAGE_MKEWF_DEFAULTS = {
+	"examiner_name": "",
+	"notes": "Backup created with mkewf / FallbackImager",
+	"segment_size": "/40",
+	"compression": "6",
+	"block_size": "512",
+	"jobs": "0",
+	"target_path": "%E_%D_backup/%E_%D",
+}
+MAKE_FBIMAGE_CHCKEWF_DEFAULTS = {
+	"run": True,
+	"jobs": 0,
+}
+
+
+class MakeFbimageConfig:
+	"""make-fbimage.config.toml: [defaults], [mkewf], [chckewf]."""
+
+	@staticmethod
+	def resolve_path(explicit: Path | str | None = None) -> Path:
+		"""Home copy if it exists, else the project file. -c wins."""
+		if explicit:
+			return Path(explicit).expanduser()
+		if MAKE_FBIMAGE_USER_CONFIG.is_file():
+			return MAKE_FBIMAGE_USER_CONFIG
+		return MAKE_FBIMAGE_CONFIG
+
+	@classmethod
+	def load(cls, path: Path | str | None = None) -> "MakeFbimageConfig":
+		path = Path(path) if path else cls.resolve_path()
+		obj = cls.__new__(cls)
+		obj.path = path
+		obj.defaults = dict(MAKE_FBIMAGE_DEFAULTS)
+		obj.mkewf = dict(MAKE_FBIMAGE_MKEWF_DEFAULTS)
+		obj.chckewf = dict(MAKE_FBIMAGE_CHCKEWF_DEFAULTS)
+		if path.is_file():
+			data = loads(path.read_text())
+			obj.defaults.update(data.get("defaults") or data.get("install") or {})
+			obj.mkewf.update(data.get("mkewf") or {})
+			obj.chckewf.update(data.get("chckewf") or {})
+		obj.install = obj.defaults
+		return obj
+
+	def __init__(self, path: Path | str | None = None):
+		loaded = type(self).load(self.resolve_path(path) if path else None)
+		self.path = loaded.path
+		self.defaults = loaded.defaults
+		self.install = self.defaults
+		self.mkewf = loaded.mkewf
+		self.chckewf = loaded.chckewf
+
+	def inst(self, key: str, default=None):
+		value = self.defaults.get(key, default)
+		return default if value in (None, "") else value
+
+	def mk(self, key: str, default=None):
+		value = self.mkewf.get(key, default)
+		return default if value in (None, "") else value
+
+	def ck(self, key: str, default=None):
+		value = self.chckewf.get(key, default)
+		return default if value in (None, "") else value
+
+	@staticmethod
+	def has_data_partition(bu_size) -> bool:
+		if bu_size in (None, "", 0, False):
+			return False
+		return str(bu_size).strip().lower() not in ("0", "0b", "0mib", "0gib", "0tib")
+
+	def image_bundle_toml(self, keymap: str, examiner: str) -> str:
+		"""config.toml copied onto the boot image for fallbackup.py."""
+		verify = self.ck("run", True)
+		if isinstance(verify, str):
+			verify = verify.strip().lower() in ("1", "true", "yes", "on")
+		jobs = self.mk("jobs", 0)
+		try:
+			jobs = int(jobs)
+		except (TypeError, ValueError):
+			jobs = 0
+		compression = self.mk("compression", 6)
+		try:
+			compression = int(compression)
+		except (TypeError, ValueError):
+			compression = 6
+		block_size = self.mk("block_size", 512)
+		try:
+			block_size = int(str(block_size).strip())
+		except (TypeError, ValueError):
+			block_size = 512
+		lines = [
+			"# Settings for FallbackImager boot media",
+			"",
+			"[definitions]",
+			"target_path = " + _toml_value(self.mk("target_path", "%E_%D_backup/%E_%D")),
+			"start_writeblocker = false",
+			"",
+			"[settings]",
+			"examiner_name = " + _toml_value(examiner),
+			"notes = " + _toml_value(self.mk("notes", "")),
+			"compression = " + _toml_value(compression),
+			"jobs = " + _toml_value(jobs),
+			"sectors_per_chunk = 64",
+			"bytes_per_sector = " + _toml_value(block_size),
+			"segment_size = " + _toml_value(self.mk("segment_size", "/40")),
+			"read_error_retries = 2",
+			'media = "fixed"',
+			"",
+			"[fallbackup]",
+			"suggested_keymaps = " + _toml_value(
+				self.inst("suggested_keymaps", ["us", "uk", "de-latin1", "fr", "es", "it", "ru", "dk"])
+			),
+		]
+		block_sizes = self.inst(
+			"suggested_block_sizes",
+			MAKE_FBIMAGE_DEFAULTS["suggested_block_sizes"],
+		)
+		arr = _toml_list_lines(block_sizes, indent="")
+		lines.append("suggested_block_sizes = " + arr[0])
+		lines.extend(arr[1:])
+		lines += [
+			"info_text = " + _toml_value(self.inst("info_text", "%C/%E.info.txt")),
+			"info_json = " + _toml_value(self.inst("info_json", "%C/%E.info.json")),
+			'settings_path = "/etc/fallbackimager/settings.toml"',
+			'settings_head = "# Settings for FallbackImager boot media\\n\\n"',
+			"",
+			"[fallbackup_settings]",
+			"keymap = " + _toml_value(keymap),
+			"examiner_name = " + _toml_value(examiner),
+			"notes = " + _toml_value(self.mk("notes", "")),
+			"segment_size = " + _toml_value(self.mk("segment_size", "/40")),
+			"verify = " + _toml_value(bool(verify)),
+			"",
+		]
+		return "\n".join(lines)
+
+	def boot_settings_toml(self, keymap: str, examiner: str) -> str:
+		verify = self.ck("run", True)
+		if isinstance(verify, str):
+			verify = verify.strip().lower() in ("1", "true", "yes", "on")
+		return "".join((
+			"# Settings for FallbackImager boot media\n\n",
+			"keymap = " + _toml_value(keymap) + "\n",
+			"examiner_name = " + _toml_value(examiner) + "\n",
+			"notes = " + _toml_value(self.mk("notes", "")) + "\n",
+			"segment_size = " + _toml_value(self.mk("segment_size", "/40")) + "\n",
+			"verify = " + _toml_value(bool(verify)) + "\n",
+		))
+
+	@staticmethod
+	def _store_value(value):
+		if isinstance(value, Path):
+			return str(value)
+		if type(value).__name__ == "Size":
+			return value.string(precision=0)
+		return value
+
+	def apply_cli(self, args) -> None:
+		"""Merge flags actually passed to make-fbimage.py into this config."""
+		install_map = {
+			"buname": "bu_name",
+			"fs": "bu_fs",
+			"local": "local_debootstrap",
+			"keymap": "keymap",
+			"name": "root_name",
+			"rootsize": "root_size",
+			"release": "release",
+			"url": "url",
+			"efisize": "efi_size",
+			"image": "image",
+			"target": "target",
+			"size": "image_size",
+		}
+		for arg_name, key in install_map.items():
+			value = getattr(args, arg_name, None)
+			if value is not None:
+				self.defaults[key] = self._store_value(value)
+		if getattr(args, "examiner", None) is not None:
+			self.mkewf["examiner_name"] = args.examiner
+		if getattr(args, "data", False) and not self.has_data_partition(self.defaults.get("bu_size")):
+			self.defaults["bu_size"] = "rest"
+
+	def generate_text(self) -> str:
+		lines = [MAKE_FBIMAGE_HEAD.rstrip(), "", "[defaults]", ""]
+		keys = list(MAKE_FBIMAGE_DEFAULTS) + [
+			k for k in self.defaults if k not in MAKE_FBIMAGE_DEFAULTS
+		]
+		for key in keys:
+			if key not in self.defaults:
+				continue
+			if key == "debootstrap_include":
+				lines.append("	# minbase extras for fallbackup.py. Signed shim/grub are")
+				lines.append("	# fetched during --download, not listed here.")
+			value = self.defaults[key]
+			if key in ("debootstrap_include", "suggested_block_sizes") and isinstance(value, (list, tuple)):
+				arr = _toml_list_lines(value, indent="\t")
+				lines.append(f"	{key} = {arr[0]}")
+				lines.extend(arr[1:])
+			else:
+				lines.append(f"	{key} = {_toml_value(value)}")
+		lines += ["", "[mkewf]", ""]
+		for key in list(MAKE_FBIMAGE_MKEWF_DEFAULTS) + [
+			k for k in self.mkewf if k not in MAKE_FBIMAGE_MKEWF_DEFAULTS
+		]:
+			if key in self.mkewf:
+				lines.append(f"	{key} = {_toml_value(self.mkewf[key])}")
+		lines += ["", "[chckewf]", ""]
+		for key in list(MAKE_FBIMAGE_CHCKEWF_DEFAULTS) + [
+			k for k in self.chckewf if k not in MAKE_FBIMAGE_CHCKEWF_DEFAULTS
+		]:
+			if key in self.chckewf:
+				lines.append(f"	{key} = {_toml_value(self.chckewf[key])}")
+		lines.append("")
+		return "\n".join(lines)
+
+	def save(self) -> Path:
+		self.path.parent.mkdir(parents=True, exist_ok=True)
+		self.path.write_text(self.generate_text())
+		return self.path
+

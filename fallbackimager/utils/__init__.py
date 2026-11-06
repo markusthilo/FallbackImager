@@ -8,15 +8,14 @@ __description__ = "Basic utilities for FallbackImager"
 
 from subprocess import Popen, PIPE, run
 from platform import node, system, release, machine
-from threading import Thread
-from os import environ, getuid, getlogin, getpid
+from os import environ, getuid, getpid
 from time import time
 from hashlib import md5
 from base64 import b32encode
 from pathlib import Path
 from os import access, R_OK
 from json import loads
-from shlex import join as join_cmd
+from getpass import getpass
 from typing import Generator
 from .size import Size
 
@@ -78,11 +77,6 @@ class CoreUtils:
 		return (int(line.strip()) for line in ret.stdout.split("\n") if line)
 
 	@staticmethod
-	def nproc() -> int:
-		"""Get number of CPU threads"""
-		return int(run(["nproc"], capture_output=True, text=True).stdout.strip())
-
-	@staticmethod
 	def gen_uniq(len: int | None = None) -> str:
 		"""Generate unique string from md5 of time * pid"""
 		string = b32encode(md5(str(time()*getpid()).encode()).digest()).decode().rstrip("=")
@@ -96,13 +90,33 @@ class CoreUtils:
 		return ''.join(char if ord(char) >= 32 else '_' for char in arg)
 
 	@staticmethod
+	def _lsblk_rows(*args: str) -> list[dict]:
+		"""lsblk JSON rows as a flat list. Walks nested children if present."""
+		cmd = ["lsblk", "--json", "-l", *[a for a in args if a]]
+		try:
+			data = loads(run(cmd, capture_output=True, text=True).stdout or "{}")
+		except Exception:
+			return []
+		rows: list[dict] = []
+
+		def walk(nodes):
+			for node in nodes or []:
+				child = node.get("children")
+				rows.append({k: v for k, v in node.items() if k != "children"})
+				if child:
+					walk(child)
+
+		walk(data.get("blockdevices") or [])
+		return rows
+
+	@staticmethod
 	def get_blockdevs(no_zram: bool = False, no_loop: bool = False) -> Generator[Path, ...]:
 		"""Use lsblk with JSON output to get block devices"""
 		return (
-			Path(dev["path"]) for dev in loads(run(["lsblk", "--json", "-o", "PATH"],
-				capture_output=True, text=True).stdout)["blockdevices"]
-				if ( not no_zram or	not dev["path"].startswith("/dev/zram") )
-				and ( not no_loop or not dev["path"].startswith("/dev/loop") )
+			Path(dev["path"]) for dev in CoreUtils._lsblk_rows("-o", "PATH")
+			if dev.get("path")
+			and (not no_zram or not dev["path"].startswith("/dev/zram"))
+			and (not no_loop or not dev["path"].startswith("/dev/loop"))
 		)
 
 	@staticmethod
@@ -113,49 +127,57 @@ class CoreUtils:
 			no_zero_size: bool = False
 		) -> dict[Path, dict]:
 		"""Use lsblk"""
-		cmd = [
-			"lsblk",
-			"--json", "-b",
-			"-o", "PATH,LABEL,TYPE,SIZE,VENDOR,MODEL,REV,SERIAL,FSTYPE,RO,MOUNTPOINTS,PKNAME"
+		args = [
+			"-b",
+			"-o", "PATH,LABEL,TYPE,SIZE,VENDOR,MODEL,REV,SERIAL,FSTYPE,RO,MOUNTPOINTS,PKNAME",
 		]
 		if dev:
-			cmd.append(f'{dev}')
-		blkdevs = {	# fill dict with json output from lsblk
-			Path(dev["path"]): {
-				"label": dev["label"] if dev["label"] else None,
-				"type": dev["type"],
-				"size": Size(dev["size"]),
-				"vendor": dev["vendor"].strip() if dev["vendor"] else None,
-				"model": dev["model"].strip() if dev["model"] else None,
-				"rev": dev["rev"].strip() if dev["rev"] else None,
-				"serial": dev["serial"].strip() if dev["serial"] else None,
-				"fstype": dev["fstype"],
-				"ro": dev["ro"] == 1,
-				"mountpoints": tuple(Path(mp) for mp in (dev["mountpoints"] or []) if mp),
-				"parent": Path("/dev") / dev["pkname"] if dev["pkname"] else ""
-			} for dev in loads(run(cmd, capture_output=True, text=True).stdout)["blockdevices"]
-				if ( not no_zram or	not dev["path"].startswith("/dev/zram") )
-				and ( not no_loop or not dev["type"] == "loop" )
-				and ( not no_zero_size or int(dev["size"] or 0) != 0 )
-		}
+			args.append(f"{dev}")
+		blkdevs = {}
+		for row in CoreUtils._lsblk_rows(*args):
+			path = row.get("path")
+			if not path:
+				continue
+			if no_zram and path.startswith("/dev/zram"):
+				continue
+			if no_loop and (row.get("type") == "loop" or path.startswith("/dev/loop")):
+				continue
+			if no_zero_size and int(row.get("size") or 0) == 0:
+				continue
+			vendor = row.get("vendor")
+			model = row.get("model")
+			rev = row.get("rev")
+			serial = row.get("serial")
+			blkdevs[Path(path)] = {
+				"label": row.get("label") or None,
+				"type": row.get("type"),
+				"size": Size(row.get("size") or 0),
+				"vendor": vendor.strip() if vendor else None,
+				"model": model.strip() if model else None,
+				"rev": rev.strip() if rev else None,
+				"serial": serial.strip() if serial else None,
+				"fstype": row.get("fstype"),
+				"ro": row.get("ro") == 1,
+				"mountpoints": tuple(Path(mp) for mp in (row.get("mountpoints") or []) if mp),
+				"parent": Path("/dev") / row["pkname"] if row.get("pkname") else "",
+			}
 		return blkdevs
 
 	@staticmethod
 	def get_rootdevs(no_zram: bool = False, no_loop: bool = False) -> Generator[Path, ...]:
 		"""Get root devices = block devices without partition"""
 		return (
-			Path(dev["path"]) for dev in loads(run(["lsblk", "--json", "-d", "-o", "PATH,TYPE"],
-				capture_output=True, text=True).stdout)["blockdevices"]
-				if ( not no_zram or not dev["path"].startswith("/dev/zram") )
-				and ( not no_loop or not dev["path"].startswith("/dev/loop") )
+			Path(dev["path"]) for dev in CoreUtils._lsblk_rows("-d", "-o", "PATH,TYPE")
+			if dev.get("path")
+			and (not no_zram or not dev["path"].startswith("/dev/zram"))
+			and (not no_loop or not dev["path"].startswith("/dev/loop"))
 		)
 
 	@staticmethod
 	def get_rootdev_of(dev: Path | str) -> Path | None:
 		"""Root device of given partition"""
 		try:
-			info = loads(run(["lsblk", "--json", "-o", "PATH,PKNAME", f"{dev}"],
-				capture_output=True, text=True).stdout)["blockdevices"][0]
+			info = CoreUtils._lsblk_rows("-o", "PATH,PKNAME", f"{dev}")[0]
 		except (IndexError, KeyError, TypeError, ValueError):
 			return
 		if pkname := info.get("pkname"):
@@ -167,18 +189,16 @@ class CoreUtils:
 	def get_partitions_of(rootdev: Path | str) -> Generator[Path, ...]:
 		"""Use lsblk with JSON output to get partitions of given root device"""
 		return (
-			Path(dev["path"]) for dev in loads(run(["lsblk", "--json", "-o", "PATH,TYPE", f"{rootdev}"],
-				capture_output=True, text=True).stdout)["blockdevices"]
-				if dev["type"] == "part"
+			Path(dev["path"]) for dev in CoreUtils._lsblk_rows("-o", "PATH,TYPE", f"{rootdev}")
+			if dev.get("path") and dev.get("type") == "part"
 		)
 
 	@staticmethod
 	def get_mounted_partitions() -> Generator[Path, ...]:
 		"""Get mounted partitions"""
 		return (
-			Path(dev["path"]) for dev in loads(run(["lsblk", "--json", "-o", "PATH,MOUNTPOINT"],
-				capture_output=True, text=True).stdout)["blockdevices"]
-				if dev["mountpoint"]
+			Path(dev["path"]) for dev in CoreUtils._lsblk_rows("-o", "PATH,MOUNTPOINT")
+			if dev.get("path") and dev.get("mountpoint")
 		)
 
 	@staticmethod
@@ -243,8 +263,7 @@ class CoreUtils:
 	def get_uuid(dev: Path | str) -> str | None:
 		"""Return UUID of given device = partition"""
 		try:
-			return loads(run(["lsblk", "--json", "-o", "UUID", f"{dev}"],
-				capture_output=True, text=True).stdout)["blockdevices"][0]["uuid"]
+			return CoreUtils._lsblk_rows("-o", "UUID", f"{dev}")[0].get("uuid")
 		except IndexError:
 			return
 
@@ -252,8 +271,7 @@ class CoreUtils:
 	def get_label(dev: Path | str) -> str | None:
 		"""Return label of given device = block device or partition"""
 		try:
-			return loads(run(["lsblk", "--json", "-o", "LABEL", f"{dev}"],
-				capture_output=True, text=True).stdout)["blockdevices"][0]["label"]
+			return CoreUtils._lsblk_rows("-o", "LABEL", f"{dev}")[0].get("label")
 		except IndexError:
 			return
 
@@ -275,15 +293,9 @@ class CoreUtils:
 	def dev_type(dev: Path | str) -> str | None:
 		"""Use lsblk with JSON output to get type"""
 		try:
-			return loads(run(["lsblk", "--json", "-o", "TYPE", f"{dev}"],
-				capture_output=True, text=True).stdout)["blockdevices"][0]["type"]
+			return CoreUtils._lsblk_rows("-o", "TYPE", f"{dev}")[0].get("type")
 		except IndexError:
 			return	# -> None if dev is not found by lsblk
-
-	@staticmethod
-	def is_disk(dev: Path | str) -> bool | None:
-		"""Use lsblk with JSON output to check if device is a disk"""
-		return CoreUtils.dev_type(dev) == "disk"
 
 	@staticmethod
 	def is_partition(dev: Path | str) -> bool | None:
@@ -294,8 +306,7 @@ class CoreUtils:
 	def is_ro(dev: Path | str) -> bool | None:
 		"""Return True if device is read only"""
 		try:
-			return loads(run(["lsblk", "--json", "-o", "RO", f"{dev}"],
-				capture_output=True, text=True).stdout)["blockdevices"][0]["ro"] == 1
+			return CoreUtils._lsblk_rows("-o", "RO", f"{dev}")[0].get("ro") == 1
 		except IndexError:
 			return	# -> None if dev is not found by lsblk
 
@@ -313,8 +324,7 @@ class CoreUtils:
 		mnt = f"{mnt}"
 		if mnt != "/":
 			mnt = mnt.rstrip("/")
-		for dev in loads(run(["lsblk", "--json", "-o", "PATH,MOUNTPOINTS"],
-				capture_output=True, text=True).stdout)["blockdevices"]:
+		for dev in CoreUtils._lsblk_rows("-o", "PATH,MOUNTPOINTS"):
 			if mnt in (dev.get("mountpoints") or []):
 				return Path(dev["path"])
 
@@ -325,17 +335,12 @@ class CoreUtils:
 			capture_output=True, text=True).stdout.strip()
 
 	@staticmethod
-	def is_empty_dir(path: Path | str) -> bool | None:
-		"""Return True if directory is empty, False if populated, None if not a directory"""
-		path = Path(path)
-		if not path.is_dir():
-			return
-		return not any(path.iterdir())
-
-	@staticmethod
 	def loadkeys(keymap: str) -> str:
-		"""Load keymap"""
-		return run(["loadkeys", f"{keymap}"], capture_output=True, text=True).stderr.strip()
+		"""Load keymap. Empty string means success."""
+		ret = run(["loadkeys", f"{keymap}"], capture_output=True, text=True)
+		if ret.returncode == 0:
+			return ""
+		return (ret.stderr or ret.stdout or "loadkeys failed").strip()
 
 	### root / sudo required ###
 
@@ -391,6 +396,24 @@ class CoreUtils:
 			raise OSError("Password for sudo is required")
 		raise OSError("Password for sudo does not work")
 
+	def ensure_sudo(self) -> bool:
+		"""Enable sudo. Ask for a password at most three times."""
+		if self.i_am_root() or self.has_sudo():
+			return True
+		if self.no_pw_sudo():
+			try:
+				self.set_sudo()
+				return True
+			except OSError:
+				pass
+		for prompt in ("sudo password: ", "Wrong password, try again: ", "Last try: "):
+			try:
+				self.set_sudo(password=getpass(prompt))
+				return True
+			except (OSError, EOFError, KeyboardInterrupt):
+				continue
+		return False
+
 	def _use_root(self, as_root: bool | None) -> bool:
 		"""Whether to prefix sudo. Already-root never uses a sudo wrapper."""
 		if self.i_am_root():
@@ -410,20 +433,6 @@ class CoreUtils:
 			argv.append("-n")
 		argv.extend(f"{arg}" for arg in cmd)
 		return argv
-
-	def _gen_cmd(self, cmd: list[str, ...], as_root: bool | None = None) -> list[str, ...]:
-		"""Build a command to run as subprocess from args"""
-		plain = [f"{arg}" for arg in cmd]
-		if not self._use_root(as_root):
-			return plain
-		feed = bool(self._password) and not self._sudo_cached
-		return self._root_argv(plain, feed)
-
-	def gen_repr(self, cmd: list[str, ...], as_root: bool | None = None) -> str:
-		"""Generate readable command from args"""
-		repr = ['sudo'] if self._use_root(as_root) else []
-		repr.extend(f"{arg}" for arg in cmd)
-		return join_cmd(repr)
 
 	def popen(self, cmd: list[str, ...],
 			stdout: int | None = PIPE,
@@ -525,13 +534,6 @@ class CoreUtils:
 			raise ChildProcessError(stderr)
 		return stdout
 
-	def ln(self, src: Path | str, dst: Path | str) -> str:
-		"""Create symlink"""
-		stdout, stderr = self.run(["ln", "-sf", f"{src}", f"{dst}"])
-		if stderr:
-			raise ChildProcessError(stderr)
-		return stdout
-
 	def file(self, path: Path | str) -> str | None:
 		"""Get filetype of given path"""
 		stdout, stderr = self.run(["file", f"{path}"])
@@ -556,14 +558,6 @@ class CoreUtils:
 	def hwclock(self) -> str:
 		"""Read hardware clock (hwclock -rv)"""
 		stdout, stderr = self.run(["hwclock", "-rv"])
-		return stdout + stderr
-
-	def inxi(self, json: bool = False) -> str:
-		"""Use inxi to get infos about host hardware"""
-		cmd = ["inxi", "-MGmdLluoJnEBRA"]
-		if json:
-			cmd.extend(["--output", "json", "--output-file", "print"])
-		stdout, stderr = self.run(cmd)
 		return stdout + stderr
 
 	def chown(self, path: Path | str, as_root: bool | None = None, recursive: bool = False) -> None:
@@ -631,7 +625,7 @@ class CoreUtils:
 			else:
 				raise OSError(f"Unable to mount - '{part}' is already mounted")
 		if not mnt:
-			parent = self.mkdir(f"/run/media/{getlogin()}", parents=True)
+			parent = self.mkdir(f"/run/media/{self.login_user()}", parents=True)
 			if label := self.get_label(part):
 				name = label
 			elif uuid := self.get_uuid(part):
@@ -696,19 +690,6 @@ class CoreUtils:
 			if stderr:
 				raise ChildProcessError(stderr)
 		return mnt
-
-	def set_ro(self, dev: Path | str) -> Path:
-		"""Set block device to read only"""
-		dev = Path(dev)
-		parent = self.get_rootdev_of(dev)
-		if parent and parent != dev:
-			stdout, stderr = self.run(["blockdev", "--setro", f"{parent}"], as_root=True)
-			if stderr:
-				raise ChildProcessError(stderr)
-		stdout, stderr = self.run(["blockdev", "--setro", f"{dev}"], as_root=True)
-		if stderr:
-			raise ChildProcessError(stderr)
-		return dev
 
 	def set_rw(self, dev: Path | str) -> Path:
 		"""Set block device to read and write access.
@@ -823,24 +804,3 @@ class DetectBlockDevs:
 			string += ", ".join(f"{value}" for value in infos.values() if value )
 			string += ")\n"
 		return string
-
-class ProcThread(Thread):
-	"""Thread to read stderr of a process"""
-
-	def __init__(self, proc: Popen):
-		super().__init__()
-		self.proc = proc
-		self.stderr = ""
-		self.returncode = None
-	
-	def run(self):
-		"""Read stderr of process"""
-		for stderr in self.proc.stderr:
-			self.stderr += stderr.decode('utf-8')
-		self.returncode = self.proc.wait()
-
-	def get_stderr(self) -> str:
-		"""Get stderr of process"""
-		if stderr := self.stderr.strip():
-			self.stderr = ""
-			return stderr

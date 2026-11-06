@@ -124,10 +124,6 @@ class EWFImager:
 	}
 
 	@staticmethod
-	def default_media_flags(source: Path | str, coreutils: CoreUtils | None = None) -> str:
-		return default_media_flags(source, coreutils)
-
-	@staticmethod
 	def check_destination(destination: Path | str | None) -> Path | None:
 		if not destination:
 			return
@@ -187,6 +183,8 @@ class EWFImager:
 		if isinstance(arg, int):
 			return str(arg)
 		s = str(arg).strip()
+		if " " in s:
+			s = s.split(None, 1)[0]
 		if s.startswith("/") and ":" in s:
 			return s.split(":", 1)[0]
 		return s
@@ -280,10 +278,12 @@ class EWFImager:
 		self._created_dirs = [p for p in reversed(created) if p.exists()]
 		self._ensure_dir_writable(self.target_dir)
 		self.own_output()
-		self._logfh = self.log_file.open("w")
-		self.log(self.infos["application"])
-		self.log(f"Host: {self.infos['host']}")
-		self.log(f"Source: {self.source}")
+		self._logfh = None
+		if self.log_file:
+			self._logfh = self.log_file.open("w")
+			self.log(self.infos["application"])
+			self.log(f"Host: {self.infos['host']}")
+			self.log(f"Source: {self.source}")
 
 	def log(self, msg: str) -> str:
 		if self._logfh and msg:
@@ -353,6 +353,10 @@ class EWFImager:
 		return cmd
 
 	def _get_source_info(self) -> None:
+		if not self.source.is_block_device() and not self.source.is_file():
+			raise ValueError(f"Not a block device or a file: {self.source}")
+		if not self._logfh:
+			return
 		self.source_size = Size(self.source)
 		self.log(f"Size: {self.source_size}")
 		self.infos["source_size"] = f"{self.source_size}"
@@ -372,8 +376,6 @@ class EWFImager:
 			file_type = self._cu.file(self.source)
 			self.log(f"Type: {file_type}")
 			self.infos["type"] = file_type
-		else:
-			raise ValueError(f"Not a block device or a file: {self.source}")
 
 	def _iter_lines(self, proc) -> Generator[str, None, None]:
 		buf = ""
@@ -461,6 +463,7 @@ class EWFImager:
 		self._acquired_as_root = (not readable) or CoreUtils.i_am_root()
 		if not readable and not self._cu.has_sudo():
 			raise PermissionError(f"No access to source: {self.source}")
+		self._ensure_dir_writable(self.target_dir)
 		self._get_source_info()
 		self.ewf_cmd = self._mkewf_cmd()
 		self.log(" ".join(self.ewf_cmd))
@@ -513,12 +516,6 @@ class EWFImager:
 				deposit_tool_proof("chckewf", self.target_file, self.ewf_cmd[0])
 			finally:
 				self.own_output()
-
-	def ewfacquire(self) -> Generator[str, None, None]:
-		return self.acquire()
-
-	def ewfverify(self) -> Generator[str, None, None]:
-		return self.verify(write_report=True)
 
 
 class EWFInspector:
@@ -628,8 +625,3 @@ class EWFInspector:
 			finally:
 				self.own_output()
 
-	def ewfverify(self) -> Generator[str, None, None]:
-		return self.verify()
-
-	def ewfinfo(self) -> str:
-		return self.log("EWFInspector uses chckewf (no libewf ewfinfo).")

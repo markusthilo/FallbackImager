@@ -1,40 +1,152 @@
 #!/bin/bash
 # Create a VirtualBox test machine that boots a FallbackImager image.
-# Usage: ./run-vm.sh IMAGE [EXTRA_DISK|SIZE]
-#   IMAGE       raw boot image from make-fbimage (required)
-#   EXTRA_DISK  optional second disk to acquire (raw image), or a size
-#               such as 2G / 2048 (MiB). Default: empty 2G disk.
+# Usage: ./run-vm.sh IMAGE
+#
+# test/testsource.vdi  empty 2GiB disk attached at start (acquire source)
+# test/testbackup.raw  rebuilt on start (2GiB MBR + NTFS "testbackup"),
+#                      hot-plugged after Enter; Esc skips attach and waits
+# The raw IMAGE is used in place (VMDK wrapper, no VDI conversion).
+# Stays running until the VM is shut down, then unregisters it and
+# closes every attached medium.
 
 set -euo pipefail
 
+ROOT=$(cd "$(dirname "$0")" && pwd)
+TEST_DIR="$ROOT/test"
 VM_NAME="Fallbackup"
 VM_DIR="$HOME/VirtualBox VMs/$VM_NAME"
-BOOT_VDI="$VM_DIR/boot_disk.vdi"
-TEST_VDI="$VM_DIR/test_disk.vdi"
-DEFAULT_TEST_MB=2048
+BOOT_VMDK="$VM_DIR/boot_disk.vmdk"
+BACKUP_VMDK="$TEST_DIR/testbackup.vmdk"
+SOURCE_VDI="$TEST_DIR/testsource.vdi"
+HOTPLUG_VDI="$TEST_DIR/hotplug-placeholder.vdi"
+BACKUP_RAW="$TEST_DIR/testbackup.raw"
+SIZE_2GIB=$((2 * 1024 * 1024 * 1024))
 
 usage() {
-	echo "Usage: $0 IMAGE [EXTRA_DISK|SIZE]" >&2
-	echo "  IMAGE        raw FallbackImager boot image (make-fbimage -i)" >&2
-	echo "  EXTRA_DISK   optional second disk image to attach" >&2
-	echo "  SIZE         optional blank test disk, e.g. 2G or 2048 (MiB)" >&2
-	echo "               default if omitted: empty 2G disk" >&2
+	echo "Usage: $0 IMAGE" >&2
+	echo "  IMAGE   raw FallbackImager boot image (make-fbimage.py -i)" >&2
+	echo "Starts Fallbackup with IMAGE + test/testsource.vdi." >&2
+	echo "Rebuilds test/testbackup.raw. Enter hot-plugs it; Esc skips attach." >&2
+	echo "Waits until the VM is shut down, then deletes it from VirtualBox." >&2
 	exit 1
 }
 
-size_to_mb() {
-	local raw="${1^^}"
-	raw="${raw%IB}"
-	case "$raw" in
-		*[0-9]G) echo $(( ${raw%G} * 1024 )) ;;
-		*[0-9]M) echo "${raw%M}" ;;
-		*[0-9]T) echo $(( ${raw%T} * 1024 * 1024 )) ;;
-		*[0-9])  echo "$raw" ;;
-		*)
-			echo "Not a disk size: $1" >&2
-			exit 1
-			;;
-	esac
+# 2GiB sparse raw disk: DOS table, one NTFS partition labeled testbackup.
+build_testbackup() {
+	local loop part mkfs i
+	mkfs=$(command -v mkfs.ntfs || command -v mkntfs || true)
+	if [[ -z "$mkfs" ]]; then
+		echo "mkfs.ntfs not found (install ntfs-3g)" >&2
+		exit 1
+	fi
+	if ! command -v parted >/dev/null; then
+		echo "parted not found" >&2
+		exit 1
+	fi
+	echo "Building $BACKUP_RAW (2GiB MBR + NTFS testbackup)"
+	rm -f "$BACKUP_RAW"
+	truncate -s "$SIZE_2GIB" "$BACKUP_RAW"
+	parted --script --align optimal "$BACKUP_RAW" mklabel msdos
+	parted --script --align optimal "$BACKUP_RAW" mkpart primary ntfs 1MiB 100%
+	loop=$(losetup --find --show --partscan "$BACKUP_RAW" 2>/dev/null || \
+		sudo losetup --find --show --partscan "$BACKUP_RAW")
+	part="${loop}p1"
+	for i in $(seq 1 50); do
+		[[ -b "$part" ]] && break
+		sleep 0.1
+	done
+	if [[ ! -b "$part" ]]; then
+		echo "Partition node $part not found after losetup $loop" >&2
+		losetup -d "$loop" 2>/dev/null || sudo losetup -d "$loop"
+		exit 1
+	fi
+	if ! "$mkfs" -Q -F -L testbackup -p 2048 -H 255 -S 63 "$part" >/dev/null 2>&1; then
+		sudo "$mkfs" -Q -F -L testbackup -p 2048 -H 255 -S 63 "$part" >/dev/null
+	fi
+	losetup -d "$loop" 2>/dev/null || sudo losetup -d "$loop"
+}
+
+# Tiny VMDK that points at a raw file. VBox 7.2 createrawvmdk/RawDisk
+# only works for block devices (ioctl sector size), not image files.
+write_flat_vmdk() {
+	local vmdk="$1" raw="$2"
+	local bytes sectors
+	bytes=$(stat -c%s -- "$raw")
+	if (( bytes == 0 )); then
+		echo "Image is empty: $raw" >&2
+		exit 1
+	fi
+	if (( bytes % 512 != 0 )); then
+		echo "Image size is not a multiple of 512 bytes: $raw" >&2
+		exit 1
+	fi
+	sectors=$((bytes / 512))
+	rm -f "$vmdk"
+	cat > "$vmdk" <<EOF
+# Disk DescriptorFile
+version=1
+CID=$(printf '%08x' "$RANDOM$RANDOM")
+parentCID=ffffffff
+createType="monolithicFlat"
+
+# Extent description
+RW ${sectors} FLAT "${raw}" 0
+
+ddb.virtualHWVersion = "4"
+ddb.adapterType = "lsilogic"
+ddb.geometry.cylinders = "16383"
+ddb.geometry.heads = "16"
+ddb.geometry.sectors = "63"
+EOF
+}
+
+attach_raw() {
+	local vmdk="$1" raw="$2" port="$3"
+	shift 3
+	write_flat_vmdk "$vmdk" "$raw"
+	"$VBOX" storageattach "$VM_NAME" \
+		--storagectl "SATA Controller" \
+		--port "$port" --device 0 --type hdd \
+		--medium "$vmdk" --mtype writethrough \
+		"$@"
+}
+
+detach_port() {
+	"$VBOX" storageattach "$VM_NAME" \
+		--storagectl "SATA Controller" \
+		--port "$1" --device 0 --medium none 2>/dev/null || true
+}
+
+vm_registered() {
+	"$VBOX" list vms | grep -q "^\"$VM_NAME\" "
+}
+
+vm_running() {
+	"$VBOX" list runningvms | grep -q "^\"$VM_NAME\" "
+}
+
+close_media() {
+	"$VBOX" closemedium disk "$BOOT_VMDK" 2>/dev/null || true
+	"$VBOX" closemedium disk "$BACKUP_VMDK" 2>/dev/null || true
+	"$VBOX" closemedium disk "$SOURCE_VDI" 2>/dev/null || true
+	"$VBOX" closemedium disk "$HOTPLUG_VDI" 2>/dev/null || true
+}
+
+cleanup_vm() {
+	if vm_running; then
+		"$VBOX" controlvm "$VM_NAME" poweroff || true
+		while vm_running; do
+			sleep 1
+		done
+	fi
+	if vm_registered; then
+		detach_port 0
+		detach_port 1
+		detach_port 2
+		close_media
+		"$VBOX" unregistervm "$VM_NAME" --delete || true
+	fi
+	close_media
 }
 
 if [[ $# -lt 1 || "$1" == "-h" || "$1" == "--help" ]]; then
@@ -46,24 +158,25 @@ if [[ ! -e "$IMAGE" ]]; then
 	echo "Image not found: $1" >&2
 	exit 1
 fi
-EXTRA="${2-}"
-
+if [[ ! -s "$IMAGE" ]]; then
+	echo "Boot image is empty: $IMAGE" >&2
+	echo "Rebuild it with: python3 make-fbimage.py -i $1" >&2
+	exit 1
+fi
 VBOX=$(command -v VBoxManage || command -v vboxmanage || true)
 if [[ -z "$VBOX" ]]; then
 	echo "VBoxManage not found (install VirtualBox)" >&2
 	exit 1
 fi
 
-if "$VBOX" list runningvms | grep -q "\"$VM_NAME\""; then
-	"$VBOX" controlvm "$VM_NAME" poweroff || true
-	sleep 2
-fi
-if "$VBOX" list vms | grep -q "\"$VM_NAME\""; then
-	"$VBOX" unregistervm "$VM_NAME" --delete
-fi
+cleanup_vm
 
-mkdir -p "$VM_DIR"
-rm -f "$BOOT_VDI" "$TEST_VDI"
+mkdir -p "$TEST_DIR" "$VM_DIR"
+rm -f "$BOOT_VMDK" "$BACKUP_VMDK" "$SOURCE_VDI" "$HOTPLUG_VDI"
+build_testbackup
+
+"$VBOX" createmedium disk --filename "$SOURCE_VDI" --sizebyte "$SIZE_2GIB" --format VDI
+"$VBOX" createmedium disk --filename "$HOTPLUG_VDI" --size 1 --format VDI
 
 "$VBOX" createvm --name "$VM_NAME" --ostype "Debian_64" --register --basefolder "$HOME/VirtualBox VMs"
 "$VBOX" modifyvm "$VM_NAME" \
@@ -78,22 +191,71 @@ rm -f "$BOOT_VDI" "$TEST_VDI"
 	--boot4 none \
 	--nic1 nat \
 	--mouse usbtablet
-"$VBOX" storagectl "$VM_NAME" --name "SATA Controller" --add sata --controller IntelAhci --portcount 4 --bootable on
+"$VBOX" storagectl "$VM_NAME" \
+	--name "SATA Controller" \
+	--add sata \
+	--controller IntelAhci \
+	--portcount 4 \
+	--bootable on
 
-"$VBOX" convertfromraw "$IMAGE" "$BOOT_VDI" --format VDI
-"$VBOX" storageattach "$VM_NAME" --storagectl "SATA Controller" --port 0 --device 0 --type hdd --medium "$BOOT_VDI"
-
-if [[ -n "$EXTRA" && -e "$EXTRA" ]]; then
-	EXTRA_ABS=$(readlink -f -- "$EXTRA")
-	"$VBOX" convertfromraw "$EXTRA_ABS" "$TEST_VDI" --format VDI
-else
-	MB="$DEFAULT_TEST_MB"
-	if [[ -n "$EXTRA" ]]; then
-		MB=$(size_to_mb "$EXTRA")
-	fi
-	"$VBOX" createmedium disk --filename "$TEST_VDI" --size "$MB" --format VDI
-fi
-"$VBOX" storageattach "$VM_NAME" --storagectl "SATA Controller" --port 1 --device 0 --type hdd --medium "$TEST_VDI"
+attach_raw "$BOOT_VMDK" "$IMAGE" 0
+"$VBOX" storageattach "$VM_NAME" \
+	--storagectl "SATA Controller" \
+	--port 1 --device 0 --type hdd \
+	--medium "$SOURCE_VDI"
+# Empty port 2 is not a device. Attach a tiny placeholder with
+# --hotpluggable on while powered off, then swap the medium later.
+"$VBOX" storageattach "$VM_NAME" \
+	--storagectl "SATA Controller" \
+	--port 2 --device 0 --type hdd \
+	--medium "$HOTPLUG_VDI" \
+	--hotpluggable on
 
 "$VBOX" startvm "$VM_NAME" --type gui
-echo "Started $VM_NAME (boot: $IMAGE, test disk: $TEST_VDI)"
+trap 'echo; echo "Stopping $VM_NAME..."; cleanup_vm; exit 130' INT TERM
+echo "Started $VM_NAME"
+echo "  boot:       $IMAGE"
+echo "  testsource: $SOURCE_VDI (empty 2GiB)"
+echo
+echo "Press Enter to attach testbackup while the VM is running."
+echo "Press Esc to skip attach and wait until the VM shuts down."
+echo "Shut down the VM when finished; this script then removes it."
+skip_attach=0
+while true; do
+	IFS= read -rsn1 key || true
+	if [[ "$key" == $'\e' ]]; then
+		# Lone Esc vs arrow/function keys (ESC + extra bytes).
+		if IFS= read -rsn1 -t 0.05 _; then
+			IFS= read -rsn1 -t 0.05 _ || true
+			continue
+		fi
+		skip_attach=1
+		break
+	fi
+	if [[ -z "$key" || "$key" == $'\n' || "$key" == $'\r' ]]; then
+		break
+	fi
+done
+echo
+
+if (( skip_attach )); then
+	echo "Not attaching testbackup."
+elif vm_running; then
+	write_flat_vmdk "$BACKUP_VMDK" "$(readlink -f -- "$BACKUP_RAW")"
+	"$VBOX" storageattach "$VM_NAME" \
+		--storagectl "SATA Controller" \
+		--port 2 --device 0 --type hdd \
+		--medium "$BACKUP_VMDK" --mtype writethrough
+	echo "Attached testbackup: $BACKUP_RAW"
+else
+	echo "VM is not running; skipping testbackup attach."
+fi
+
+echo "Waiting for $VM_NAME to shut down..."
+while vm_running; do
+	sleep 2
+done
+
+trap - INT TERM
+cleanup_vm
+echo "Removed $VM_NAME from VirtualBox and detached images."
