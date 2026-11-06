@@ -63,7 +63,7 @@ if __name__ == "__main__":
 		help="Media type (default is fixed)", metavar="STRING"
 	)
 	arg_parser.add_argument("-M", "--media_flags", type=str, choices=("physical", "logical"),
-		help="Media flags (default: physical for disks, logical for files)", metavar="STRING"
+		help="Media flags (default: physical for disks and partitions, logical for files)", metavar="STRING"
 	)
 	arg_parser.add_argument("-N", "--notes", type=str,
 		help=f"Notes, e.g. used write blocker, default: {settings.notes}", metavar="STRING"
@@ -230,6 +230,7 @@ if __name__ == "__main__":
 			raise ChildProcessError(imager.stderr)
 	imager.infos.write()
 	imager.close_log()
+	imager.own_output()
 	if mount:
 		print(f"Finished writing to {args.destination}")
 		if input(f"Do you want to Unmount?  (yes/no): ").strip().lower() in ("y", "yes"):

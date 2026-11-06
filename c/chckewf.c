@@ -44,7 +44,7 @@
 
 #define _GNU_SOURCE
 
-const char *VERSION = "1.0.0_2026-10-31";
+const char *VERSION = "1.0.0_2026-11-06";
 
 #include <ctype.h>
 #include <errno.h>
@@ -701,20 +701,40 @@ static void free_slots(chk_t *c) {
 	c->nslots = 0;
 }
 
-static void overwrite_status(const chk_t *c, const char *msg) {
-	if (c->stdout_tty)
-		printf("\r%s\033[K", msg);
-	else
-		printf("%s\n", msg);
+/* write() so a pipe (Linux TUI) sees each progress line; fflush as well. */
+static void stdout_write(const char *s) {
+	size_t n, off = 0;
+	if (!s || !s[0]) return;
+	n = strlen(s);
+	while (off < n) {
+		ssize_t w = write(STDOUT_FILENO, s + off, n - off);
+		if (w < 0) {
+			if (errno == EINTR) continue;
+			fputs(s, stdout);
+			break;
+		}
+		if (w == 0) break;
+		off += (size_t)w;
+	}
 	fflush(stdout);
 }
 
-static void keep_status(const chk_t *c, const char *msg) {
+static void overwrite_status(const chk_t *c, const char *msg) {
+	char buf[PATH_MAX + 32];
 	if (c->stdout_tty)
-		printf("\r\033[K%s\n", msg);
+		snprintf(buf, sizeof(buf), "\r%s\033[K", msg);
 	else
-		printf("%s\n", msg);
-	fflush(stdout);
+		snprintf(buf, sizeof(buf), "%s\n", msg);
+	stdout_write(buf);
+}
+
+static void keep_status(const chk_t *c, const char *msg) {
+	char buf[PATH_MAX + 32];
+	if (c->stdout_tty)
+		snprintf(buf, sizeof(buf), "\r\033[K%s\n", msg);
+	else
+		snprintf(buf, sizeof(buf), "%s\n", msg);
+	stdout_write(buf);
 }
 
 static void print_progress(chk_t *c, int force) {
@@ -762,12 +782,61 @@ static void print_progress(chk_t *c, int force) {
 		snprintf(line, sizeof(line), "...verified %d%% of %s, ETA: %s %c", pct, t, eta, sp);
 		overwrite_status(c, line);
 	}
+	fflush(stdout);
 }
 
 static void clear_progress(int tty) {
 	if (!tty) return;
-	fputs("\r                                                                                \r\033[K", stdout);
-	fflush(stdout);
+	stdout_write("\r                                                                                \r\033[K");
+}
+
+static pthread_mutex_t g_progress_mx = PTHREAD_MUTEX_INITIALIZER;
+static volatile int g_progress_stop = 0;
+
+static void print_progress_tick(chk_t *c, int force) {
+	pthread_mutex_lock(&g_progress_mx);
+	print_progress(c, force);
+	pthread_mutex_unlock(&g_progress_mx);
+}
+
+static void *progress_main(void *arg) {
+	chk_t *c = arg;
+	print_progress_tick(c, 0);
+	while (!g_progress_stop && !g_stop) {
+		struct pollfd pfd;
+		nfds_t nfd = 0;
+		int pr;
+		if (g_cancel_r >= 0) {
+			pfd.fd = g_cancel_r;
+			pfd.events = POLLIN;
+			nfd = 1;
+		}
+		pr = poll(nfd ? &pfd : NULL, nfd, 1000);
+		if (g_progress_stop || g_stop) break;
+		if (nfd && pr > 0 && (pfd.revents & POLLIN)) {
+			char buf[64];
+			while (read(g_cancel_r, buf, sizeof buf) > 0) {}
+		}
+		print_progress_tick(c, 0);
+	}
+	return NULL;
+}
+
+static int start_progress(chk_t *c, pthread_t *th) {
+	g_progress_stop = 0;
+	if (pthread_create(th, NULL, progress_main, c) != 0)
+		return 0;
+	return 1;
+}
+
+static void stop_progress(pthread_t th, int running) {
+	if (!running) return;
+	g_progress_stop = 1;
+	if (g_cancel_w >= 0) {
+		char one = 1;
+		(void)write(g_cancel_w, &one, 1);
+	}
+	pthread_join(th, NULL);
 }
 
 /* volume/data: chunk size, sector size, sector count. Needed to size slots. */
@@ -1111,7 +1180,7 @@ static void consume_decoded(chk_t *c, slot_t *s) {
 	sha256_update(&c->sha256, s->raw, s->raw_len);
 	c->done_bytes += s->raw_len;
 	c->chunks_seen++;
-	print_progress(c, 0);
+	print_progress_tick(c, 0);
 }
 
 /* Reader loads compressed chunks; workers inflate; hasher updates MD5/SHA-256. */
@@ -1595,7 +1664,8 @@ static int verify_image(const char *input, int write_report, int jobs) {
 	chk_t c;
 	char base[PATH_MAX], path[PATH_MAX];
 	FILE *fp = NULL;
-	int seg = 1, finished = 0, rc = 1, have_hashes = 0;
+	pthread_t progress;
+	int seg = 1, finished = 0, rc = 1, have_hashes = 0, progress_on = 0;
 	uint64_t pos, sectors_end = 0;
 	unsigned char md5[16], sha[32];
 	char md5s[40], md5c[40], shac[80], sizeh[64], dur[32];
@@ -1614,8 +1684,7 @@ static int verify_image(const char *input, int write_report, int jobs) {
 		return 1;
 	c.jobs = jobs < 1 ? 1 : jobs;
 	c.stdout_tty = isatty(STDOUT_FILENO);
-	if (c.stdout_tty)
-		setvbuf(stdout, NULL, _IONBF, 0);
+	setvbuf(stdout, NULL, _IONBF, 0);
 	c.file_pos = UINT64_MAX;
 	c.src_fd = -1;
 	start_watch();
@@ -1633,7 +1702,7 @@ static int verify_image(const char *input, int write_report, int jobs) {
 		snprintf(line, sizeof(line), "Verifying %s", path);
 		keep_status(&c, line);
 	}
-	print_progress(&c, 0);
+	progress_on = start_progress(&c, &progress);
 	pos = FILE_HEADER_SIZE;
 
 	while (!g_stop && !finished) {
@@ -1708,6 +1777,8 @@ static int verify_image(const char *input, int write_report, int jobs) {
 	}
 	human_bytes(sizeh, sizeof(sizeh), c.done_bytes);
 	human_duration(dur, sizeof(dur), elapsed);
+	stop_progress(progress, progress_on);
+	progress_on = 0;
 	clear_progress(c.stdout_tty);
 	printf("Image is OK\n\n");
 	printf("Image: %s.E01%s\n", base, seg > 1 ? " (+ further segments)" : "");
@@ -1723,6 +1794,7 @@ static int verify_image(const char *input, int write_report, int jobs) {
 	printf("SHA-256:      %s\n", shac);
 	rc = 0;
 out:
+	stop_progress(progress, progress_on);
 	if (rc)
 		clear_progress(c.stdout_tty);
 	detach_live(&c);

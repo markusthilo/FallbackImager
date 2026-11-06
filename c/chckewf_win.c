@@ -41,7 +41,7 @@
 #define PATH_MAX 4096
 #endif
 
-const char *VERSION = "1.0.0_2026-10-31";
+const char *VERSION = "1.0.0_2026-11-06";
 
 #include <ctype.h>
 #include <errno.h>

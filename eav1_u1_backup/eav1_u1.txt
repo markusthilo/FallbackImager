@@ -1,0 +1,56 @@
+EWFImager 0.7.0_2026-11-05
+Host: thinker (Linux 7.3.1-1-cachyos x86_64)
+Source: /dev/sda
+Size: 960.0MiB/1.01GB
+Type: disk
+Size: 960.0MiB/1.01GB
+Vendor: Sony
+Model: Storage Media
+Revision: 0100
+Serial number: OE07050411147
+Disk /dev/sda: 960 MiB, 1006632960 bytes, 1966080 sectors
+Disk model: Storage Media   
+Units: sectors of 1 * 512 = 512 bytes
+Sector size (logical/physical): 512 bytes / 512 bytes
+I/O size (minimum/optimal): 512 bytes / 512 bytes
+Disklabel type: dos
+Disk identifier: 0xb3c6b876
+
+Device     Boot Start     End Sectors Size Id Type
+/dev/sda1        2048 1966079 1964032 959M  c W95 FAT32 (LBA)
+
+/home/neo/Public/FallbackImager/mkewf -c 6 -m fixed -b 64 -M physical -P 512 -r 2 -C FallbackImager -E eav1 -e TESTUSER -D u1 -j 0 -S /40 -t /home/neo/Public/FallbackImager/eav1_u1_backup/eav1_u1 /dev/sda
+Forensic proof: /home/neo/Public/FallbackImager/eav1_u1_backup/eav1_u1.progs.zip
+Forensic proof: /home/neo/Public/FallbackImager/eav1_u1_backup/eav1_u1.progs.zip
+mkewf 1.0.0_2026-10-31
+Storage media information:
+Type: Device
+Media size: 960.0 MiB (1006632960 bytes)
+Bytes per sector: 512
+Model: Storage Media
+Acquiry started at: 2026-11-06T08:28:08+01:00
+This could take a while.
+Using 12 threads
+Writing /home/neo/Public/FallbackImager/eav1_u1_backup/eav1_u1.E01
+Acquiry completed at: 2026-11-06T08:29:16+01:00
+Acquiry took: 00:01:08
+MD5 hash: 643852c172f32b856067a14de8e731e8
+SHA256 hash: 09efac130bf9d6af4bba8bde62d48b8237d4c5bfd5721c91a0aa9206a5deb46a
+/home/neo/Public/FallbackImager/chckewf -j 0 /home/neo/Public/FallbackImager/eav1_u1_backup/eav1_u1
+Forensic proof: /home/neo/Public/FallbackImager/eav1_u1_backup/eav1_u1.progs.zip
+Forensic proof: /home/neo/Public/FallbackImager/eav1_u1_backup/eav1_u1.progs.zip
+chckewf 1.0.0_2026-10-31
+Using 12 threads
+Verifying /home/neo/Public/FallbackImager/eav1_u1_backup/eav1_u1.E01
+Image is OK
+Image: /home/neo/Public/FallbackImager/eav1_u1_backup/eav1_u1.E01
+Format: EnCase 6
+Media size: 960.0 MiB (1006632960 bytes)
+Sectors per chunk: 64
+Bytes per sector: 512
+Chunks: 30720
+Segments: 1
+Verify took: 00:00:10
+MD5 stored:   643852c172f32b856067a14de8e731e8
+MD5 computed: 643852c172f32b856067a14de8e731e8
+SHA-256:      09efac130bf9d6af4bba8bde62d48b8237d4c5bfd5721c91a0aa9206a5deb46a

@@ -33,4 +33,5 @@ if __name__ == "__main__":
 	if args.json:
 		inspector.infos.write()
 	inspector.close_log()
+	inspector.own_output()
 	exit(0)

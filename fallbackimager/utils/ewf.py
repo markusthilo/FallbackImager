@@ -3,6 +3,7 @@
 
 """Acquire and verify EnCase 6 EWF/E01 images with mkewf and chckewf."""
 
+import os
 from getpass import getuser
 from pathlib import Path
 from subprocess import PIPE, STDOUT
@@ -17,6 +18,9 @@ from .tools import deposit_tool_proof, find_tool
 
 __user__ = getuser()
 
+OUTPUT_FILE_MODE = 0o644
+OUTPUT_DIR_MODE = 0o755
+
 
 def strip_ewf_ext(path: Path | str) -> Path:
 	p = Path(path)
@@ -27,19 +31,82 @@ def strip_ewf_ext(path: Path | str) -> Path:
 
 
 def default_media_flags(source: Path | str, coreutils: CoreUtils | None = None) -> str:
-	"""physical for disks/optical, logical for partitions and regular files."""
+	"""physical for disks, partitions and optical; logical only for files."""
 	p = Path(source)
 	try:
 		if p.is_block_device():
-			if coreutils is not None:
-				kind = coreutils.dev_type(p)
-				return "physical" if kind in ("disk", "rom") else "logical"
 			return "physical"
 		if p.is_file():
 			return "logical"
 	except OSError:
 		pass
 	return "logical"
+
+
+def collect_output_paths(
+	target_file: Path | str,
+	target_dir: Path | str | None = None,
+	extra: tuple[Path | str, ...] = (),
+) -> list[Path]:
+	"""Files next to the image that belong to this job (E??, logs, zip, reports)."""
+	target_file = Path(target_file)
+	parent = Path(target_dir) if target_dir else target_file.parent
+	stem = target_file.name
+	found: list[Path] = []
+	try:
+		if parent.is_dir():
+			for path in parent.iterdir():
+				if path.name == stem or path.name.startswith(stem + "."):
+					found.append(path)
+	except OSError:
+		pass
+	for raw in extra:
+		if not raw:
+			continue
+		path = Path(raw)
+		if path in found:
+			continue
+		try:
+			if path.exists():
+				found.append(path)
+		except OSError:
+			pass
+	return found
+
+
+def _chown_as_starter(cu: CoreUtils) -> bool:
+	"""sudo chown after mkewf ran as root. Already-root chowns without sudo."""
+	if CoreUtils.i_am_root():
+		return False
+	return cu.has_sudo()
+
+
+def own_output_paths(cu: CoreUtils, paths: list[Path], recursive_dirs: bool = False) -> None:
+	"""Give output to the user who started FallbackImager, with normal rw."""
+	as_root = _chown_as_starter(cu)
+	for path in paths:
+		try:
+			if not path.exists():
+				continue
+		except OSError:
+			continue
+		is_dir = path.is_dir()
+		mode = OUTPUT_DIR_MODE if is_dir else OUTPUT_FILE_MODE
+		try:
+			cu.chown(path, as_root=as_root, recursive=bool(recursive_dirs and is_dir))
+		except Exception:
+			if not as_root:
+				try:
+					cu.chown(path, as_root=True, recursive=bool(recursive_dirs and is_dir))
+				except Exception:
+					pass
+		try:
+			path.chmod(mode)
+		except OSError:
+			try:
+				cu.chmod(path, mode, as_root=as_root)
+			except Exception:
+				pass
 
 
 class EWFImager:
@@ -188,10 +255,11 @@ class EWFImager:
 		self.ewf_cmd: list[str] = []
 		self.ewf_proc = None
 		self._acquired_as_root = False
+		self._created_dirs: list[Path] = []
 		self.infos = Json(self.json_file)
 		self.infos["application"] = f"EWFImager {__version__}"
 		self.infos["host"] = self._cu.get_host()
-		self.infos["examiner_user"] = __user__
+		self.infos["examiner_user"] = CoreUtils.login_user()
 		self.infos["case_number"] = self.case_number if self.case_number else ""
 		self.infos["evidence_number"] = self.evidence_number if self.evidence_number else ""
 		self.infos["description"] = self.description if self.description else ""
@@ -203,7 +271,15 @@ class EWFImager:
 		self.infos["target"] = f"{self.target_file}*"
 
 	def start_log(self) -> None:
+		created: list[Path] = []
+		walk = self.target_dir
+		while walk and walk != walk.parent and not walk.exists():
+			created.append(walk)
+			walk = walk.parent
 		self.target_dir.mkdir(parents=True, exist_ok=True)
+		self._created_dirs = [p for p in reversed(created) if p.exists()]
+		self._ensure_dir_writable(self.target_dir)
+		self.own_output()
 		self._logfh = self.log_file.open("w")
 		self.log(self.infos["application"])
 		self.log(f"Host: {self.infos['host']}")
@@ -302,7 +378,7 @@ class EWFImager:
 	def _iter_lines(self, proc) -> Generator[str, None, None]:
 		buf = ""
 		while True:
-			chunk = proc.stdout.read(256) if proc.stdout else ""
+			chunk = proc.stdout.readline() if proc.stdout else ""
 			if not chunk:
 				break
 			chunk = chunk.replace("\r\n", "\n").replace("\r", "\n")
@@ -316,34 +392,69 @@ class EWFImager:
 		if proc.wait() != 0 and not self.stderr:
 			self.stderr = f"exit {proc.returncode}"
 
-	def _chown_generated(self) -> None:
-		"""Give mkewf output to the login user before TUI or chckewf."""
-		if not self._acquired_as_root:
-			return
-		as_root = not CoreUtils.i_am_root()
-		paths: list[Path] = []
+	def _ensure_dir_writable(self, path: Path) -> None:
+		"""Do not leave the target directory write-protected."""
 		try:
-			if self.target_dir.is_dir():
-				stem = self.target_file.name
-				for path in self.target_dir.iterdir():
-					if path.name == stem or path.name.startswith(stem + "."):
-						paths.append(path)
+			path.mkdir(parents=True, exist_ok=True)
 		except OSError:
 			pass
-		for extra in (
-			self.log_file,
-			self.json_file,
-			Path(f"{self.target_file}.progs.zip"),
+		as_root = _chown_as_starter(self._cu)
+		try:
+			self._cu.chown(path, as_root=as_root)
+		except Exception:
+			pass
+		if os.access(path, os.W_OK | os.X_OK):
+			return
+		try:
+			self._cu.chmod(path, OUTPUT_DIR_MODE, as_root=as_root)
+		except Exception:
+			pass
+
+	def own_output(self) -> None:
+		"""sudo chown job files to the user who started FallbackImager."""
+		self._ensure_dir_writable(self.target_dir)
+		as_root = _chown_as_starter(self._cu) or getattr(self, "_acquired_as_root", False)
+		if as_root and not CoreUtils.i_am_root() and not self._cu.has_sudo():
+			as_root = False
+		try:
+			td = Path(self.target_dir)
+			if td.is_dir():
+				self._cu.chown(td, as_root=as_root, recursive=True)
+				self._cu.chmod(td, OUTPUT_DIR_MODE, as_root=as_root)
+		except Exception:
+			pass
+		paths = collect_output_paths(
+			self.target_file,
 			self.target_dir,
-		):
-			if extra and extra.exists() and extra not in paths:
-				paths.append(extra)
-		for path in paths:
-			try:
-				if path.stat().st_uid == 0:
-					self._cu.chown(path, as_root=as_root)
-			except Exception:
-				pass
+			extra=(
+				self.log_file,
+				self.json_file,
+				Path(f"{self.target_file}.progs.zip"),
+				Path(f"{self.target_file}.chck.txt"),
+				Path(f"{self.target_file}.chck.json"),
+			),
+		)
+		created = list(getattr(self, "_created_dirs", []))
+		try:
+			for path in Path(self.target_dir).iterdir():
+				if path not in paths:
+					paths.append(path)
+		except OSError:
+			pass
+		for d in created:
+			if d not in paths:
+				paths.append(d)
+		own_output_paths(self._cu, paths, recursive_dirs=True)
+
+	def write_infos(self) -> None:
+		"""Write .json after the target dir is owned by the starter user."""
+		self.own_output()
+		try:
+			self.infos.write()
+		except OSError:
+			self.own_output()
+			self.infos.write()
+		self.own_output()
 
 	def acquire(self) -> Generator[str, None, None]:
 		readable = CoreUtils.are_readable([self.source])
@@ -369,11 +480,11 @@ class EWFImager:
 						self.infos["acquire_sha256"] = line.split(":", 1)[1].strip()
 				yield self.log(line) if not line.startswith("...") else line
 		finally:
-			self._chown_generated()
+			self.own_output()
 			try:
 				deposit_tool_proof("mkewf", self.target_file, self.ewf_cmd[0])
 			finally:
-				self._chown_generated()
+				self.own_output()
 
 	def verify(self, write_report: bool = False) -> Generator[str, None, None]:
 		self.ewf_cmd = self._chckewf_cmd(write_report)
@@ -397,13 +508,17 @@ class EWFImager:
 					self.infos["verification"] = "SUCCESS"
 				yield self.log(line) if not line.startswith("...") else line
 		finally:
-			deposit_tool_proof("chckewf", self.target_file, self.ewf_cmd[0])
+			self.own_output()
+			try:
+				deposit_tool_proof("chckewf", self.target_file, self.ewf_cmd[0])
+			finally:
+				self.own_output()
 
 	def ewfacquire(self) -> Generator[str, None, None]:
 		return self.acquire()
 
 	def ewfverify(self) -> Generator[str, None, None]:
-		return self.verify(write_report=False)
+		return self.verify(write_report=True)
 
 
 class EWFInspector:
@@ -432,6 +547,29 @@ class EWFInspector:
 		self.infos["target"] = f"{self.target_file}"
 		self.stderr = ""
 		self.ewf_proc = None
+		self._created_dirs: list[Path] = []
+
+	def own_output(self) -> None:
+		"""Chown reports and proof zip to the user who started FallbackImager."""
+		parent = self.target_file.parent
+		as_root = _chown_as_starter(self._cu)
+		try:
+			if parent.is_dir():
+				self._cu.chown(parent, as_root=as_root)
+				self._cu.chmod(parent, OUTPUT_DIR_MODE, as_root=as_root)
+		except Exception:
+			pass
+		extra = [
+			Path(f"{self.target_file}.progs.zip"),
+			Path(f"{self.target_file}.chck.txt"),
+			Path(f"{self.target_file}.chck.json"),
+		]
+		if self.log_file:
+			extra.append(self.log_file)
+		if getattr(self.infos, "path", None):
+			extra.append(Path(self.infos.path))
+		paths = collect_output_paths(self.target_file, parent, extra=tuple(extra))
+		own_output_paths(self._cu, paths)
 
 	def start_log(self) -> None:
 		if self.log_file:
@@ -467,7 +605,7 @@ class EWFInspector:
 			self.ewf_proc = self._cu.popen(cmd, stdout=PIPE, stderr=STDOUT, as_root=False)
 			buf = ""
 			while True:
-				chunk = self.ewf_proc.stdout.read(256) if self.ewf_proc.stdout else ""
+				chunk = self.ewf_proc.stdout.readline() if self.ewf_proc.stdout else ""
 				if not chunk:
 					break
 				chunk = chunk.replace("\r\n", "\n").replace("\r", "\n")
@@ -484,7 +622,11 @@ class EWFInspector:
 			if self.ewf_proc.wait() != 0:
 				self.stderr = f"exit {self.ewf_proc.returncode}"
 		finally:
-			deposit_tool_proof("chckewf", self.target_file, exe)
+			self.own_output()
+			try:
+				deposit_tool_proof("chckewf", self.target_file, exe)
+			finally:
+				self.own_output()
 
 	def ewfverify(self) -> Generator[str, None, None]:
 		return self.verify()

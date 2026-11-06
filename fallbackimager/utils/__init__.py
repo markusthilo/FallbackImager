@@ -50,20 +50,26 @@ class CoreUtils:
 
 	@staticmethod
 	def login_user() -> str:
-		"""Login / sudo user, not root when the TUI was started with sudo."""
+		"""User who started FallbackImager (euid), not the tty or project-dir owner.
+
+		sudo python → SUDO_USER. su / normal run → getuid(). Never os.getlogin().
+		"""
+		if CoreUtils.i_am_root():
+			sudo_user = environ.get("SUDO_USER")
+			if sudo_user and sudo_user != "root":
+				return sudo_user
 		try:
-			name = getlogin()
+			from pwd import getpwuid
+			name = getpwuid(getuid()).pw_name
 			if name:
 				return name
-		except OSError:
+		except Exception:
 			pass
 		if env := environ.get("SUDO_USER"):
 			return env
-		try:
-			from pwd import getpwuid
-			return getpwuid(getuid()).pw_name
-		except Exception:
-			return "root" if CoreUtils.i_am_root() else "nobody"
+		return environ.get("USER") or environ.get("LOGNAME") or (
+			"root" if CoreUtils.i_am_root() else "nobody"
+		)
 
 	@staticmethod
 	def get_pid(name: str) -> Generator[int, ...]:
@@ -422,28 +428,40 @@ class CoreUtils:
 	def popen(self, cmd: list[str, ...],
 			stdout: int | None = PIPE,
 			stderr: int | None = PIPE,
+			stdin = None,
 			text: bool = True,
 			start_new_session: bool = False,
-			as_root: bool | None = None
+			as_root: bool | None = None,
+			cwd: Path | str | None = None
 		) -> Popen:
-		"""Launch process. as_root=False never uses sudo."""
+		"""Launch process. as_root=False never uses sudo.
+
+		A new session has no TTY, so sudo -n cannot use a tty timestamp.
+		If a password is stored, it is fed with -S in that case.
+		"""
 		plain = [f"{arg}" for arg in cmd]
 		use_root = self._use_root(as_root)
-		feed = bool(use_root and self._password and not self._sudo_cached)
+		feed = bool(use_root and self._password and (
+			not self._sudo_cached or start_new_session
+		))
 		argv = self._root_argv(plain, feed) if use_root else plain
 		proc = Popen(
 			argv,
-			stdin = PIPE if feed else None,
+			stdin = PIPE if feed else stdin,
 			stdout = stdout,
 			stderr = stderr,
 			text = text,
-			start_new_session = start_new_session
+			start_new_session = start_new_session,
+			cwd = f"{cwd}" if cwd else None
 		)
 		if feed:
 			secret = f"{self._password}\n"
-			proc.stdin.write(secret if text else secret.encode())
-			proc.stdin.flush()
-			proc.stdin.close()
+			try:
+				proc.stdin.write(secret if text else secret.encode())
+				proc.stdin.flush()
+				proc.stdin.close()
+			except Exception:
+				pass
 			self._sudo_cached = True
 		return proc
 
@@ -548,10 +566,21 @@ class CoreUtils:
 		stdout, stderr = self.run(cmd)
 		return stdout + stderr
 
-	def chown(self, path: Path | str, as_root: bool | None = None) -> None:
-		"""Set the login user as owner of given file or directory"""
+	def chown(self, path: Path | str, as_root: bool | None = None, recursive: bool = False) -> None:
+		"""Give path to the user who started FallbackImager (sudo chown after root mkewf)."""
 		user = self.login_user()
-		stdout, stderr = self.run(["chown", f"{user}:{user}", f"{path}"], as_root=as_root)
+		cmd = ["chown"]
+		if recursive:
+			cmd.append("-R")
+		cmd.extend([f"{user}:{user}", f"{path}"])
+		stdout, stderr = self.run(cmd, as_root=as_root)
+		if stderr:
+			raise ChildProcessError(stderr)
+
+	def chmod(self, path: Path | str, mode: int | str, as_root: bool | None = None) -> None:
+		"""Set permission bits. mode is 0o644 / 0o755 or a chmod string such as 644."""
+		mode_s = format(mode, "o") if isinstance(mode, int) else str(mode)
+		stdout, stderr = self.run(["chmod", mode_s, f"{path}"], as_root=as_root)
 		if stderr:
 			raise ChildProcessError(stderr)
 
@@ -577,11 +606,30 @@ class CoreUtils:
 			self.chown(path)
 		return Path(path)
 
+	def unmount_if_mounted(self, part: Path | str, lazy: bool = True) -> None:
+		"""Drop every mount of part (udisks automounts after mkfs)."""
+		part = Path(part)
+		for mp in tuple(self.get_mountpoints_of(part)):
+			try:
+				self.umount(mp, rmdir=False)
+			except Exception:
+				if not lazy:
+					raise
+				stdout, stderr = self.run(["umount", "-l", f"{mp}"], as_root=True)
+				if stderr:
+					raise ChildProcessError(stderr)
+
 	def mount(self, part: Path | str, mnt: Path | str | None = None, ro: bool = False) -> Path:
 		"""Create dir to mount and mount given partition"""
 		part = Path(part)
 		if part in self.get_mounted_partitions():
-			raise OSError(f"Unable to mount - '{part}' is already mounted")
+			if mnt:
+				mnt_path = Path(mnt)
+				if mnt_path in tuple(self.get_mountpoints_of(part)):
+					return mnt_path
+				self.unmount_if_mounted(part)
+			else:
+				raise OSError(f"Unable to mount - '{part}' is already mounted")
 		if not mnt:
 			parent = self.mkdir(f"/run/media/{getlogin()}", parents=True)
 			if label := self.get_label(part):
@@ -677,6 +725,10 @@ class CoreUtils:
 		if stderr:
 			raise ChildProcessError(stderr)
 		return dev
+
+	def get_blockdev_size(self, disk: Path | str) -> Size:
+		"""Size of a block device in bytes."""
+		return Size(Path(disk))
 
 	def losetup(self, path: Path | str) -> Path:
 		"""Create loop device and mount it"""

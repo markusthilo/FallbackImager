@@ -2,13 +2,78 @@
 # Copied to ~/.config/fallbackimager/config.toml on first launch.
 #
 # [definitions] is not changed by the application.
-#   target_path: used when Target is an existing directory.
-#     %C = case (-C), %E = evidence (-E), %D or %d = description (-D)
-#     Slashes in the template create extra directories under the parent.
-#   start_writeblocker: true starts the TUI with blckd on, false starts off.
+#
+#   target_path
+#     Used when Target is an existing directory. That directory name is
+#     the case number. This template is created under it (no .E01).
+#     Slashes make extra folders.
+#     Placeholders:
+#       %C        case number
+#       %E        evidence number
+#       %D or %d  description
+#       %e        examiner name
+#       %%        a literal %
+#     Example: "%E_%D_backup/%E_%D"
+#
+#   start_writeblocker
+#     true   TUI and --mkewf start with blckd on (sudo if you are not root)
+#     false  start with blckd off
+#     The TUI bottom switch can change this for the session only.
+#     Leaving the TUI always stops blckd. --mkewf stops blckd when the
+#     job ends. This is not a hardware write-blocker. New disks and
+#     partitions are set read-only while it is on. Devices already
+#     attached stay as they are.
 #
 # [settings] is updated when a task starts and when the app closes.
-# Case number, evidence number, source and target paths are not stored.
+# Case number, evidence number, description, source and target paths
+# are not stored. Media flags: physical for disks and partitions,
+# logical only for files.
+#
+#   examiner_name
+#     Examiner stored in the EWF header (-e). Empty string: the TUI
+#     uses the login name in uppercase.
+#
+#   notes
+#     Optional notes in the EWF header (-N), for example the write
+#     blocker used. Empty string is allowed.
+#
+#   compression
+#     mkewf zlib/libdeflate level (-c): integer 0 to 12.
+#     0 = none, 1 = fastest, 6 = default, 12 = slowest.
+#
+#   jobs
+#     Worker threads for mkewf and chckewf (-j).
+#     0     auto: half the CPU threads, but at least 3
+#     N     that many threads (positive integer)
+#     /n    CPU threads divided by n
+#
+#   sectors_per_chunk
+#     Sectors per compressed chunk (-b). Default 64.
+#     Allowed: 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192,
+#     16384, 32768. 0 omits -b (mkewf then uses 64).
+#
+#   bytes_per_sector
+#     Bytes per sector (-P). Default 512. 0 omits -P (mkewf detects,
+#     then 512).
+#
+#   segment_size
+#     E01 segment size (-S).
+#     /n     split the image into n segments (default /40)
+#     /1     one segment
+#     1GiB, 2GiB, 4GiB, or bytes / KiB / MiB / GiB / TiB
+#     Size is rounded to a multiple of 1 GiB. Minimum is 1 GiB, or
+#     the whole image if it is smaller.
+#
+#   read_error_retries
+#     Read retries after a source error (-r). Default 2. 0 means do
+#     not retry.
+#
+#   media
+#     Media type in the EWF header (mkewf -m, FallbackImager
+#     --media_type; CLI short -m is --mkewf):
+#     fixed, removable, optical, memory
+#     The TUI sets optical for CD/DVD and fixed for disks and
+#     partitions when you pick a source; you can still change it.
 
 [definitions]
 target_path = "%E_%D_backup/%E_%D"
@@ -16,7 +81,6 @@ start_writeblocker = true
 
 [settings]
 examiner_name = ""
-description = ""
 notes = ""
 compression = 6
 jobs = 0
@@ -25,4 +89,53 @@ bytes_per_sector = 512
 segment_size = "/40"
 read_error_retries = 2
 media = "fixed"
-flags = "physical"
+
+# Boot image (python3 make-fbimage/). Debian stable, GPT: EFI, system,
+# optional data partition (--data) for mkewf. On boot: blockdevsro, then
+# fallbackup.py acquires every disk except the boot media.
+# debootstrap_include is the minbase extra set. Signed shim/grub packages
+# are not listed here; they are downloaded and unpacked onto the image.
+
+[fallbackup]
+root_name = "FALLBACKIMAGER"
+efi_size = "1GiB"
+root_size = "8GiB"
+bu_name = "DATA"
+bu_fs = "ntfs"
+url = "http://deb.debian.org/debian"
+release = "stable"
+arch = "amd64"
+debootstrap_include = [
+	"linux-image-amd64",
+	"initramfs-tools",
+	"systemd-sysv",
+	"coreutils",
+	"bash",
+	"util-linux",
+	"util-linux-extra",
+	"kmod",
+	"kbd",
+	"console-data",
+	"python3",
+	"libdeflate0",
+	"e2fsprogs",
+	"ntfs-3g",
+	"exfatprogs",
+	"dosfstools",
+	"locales",
+	"ca-certificates",
+]
+local_debootstrap = "/var/cache/debootstrap"
+suggested_keymaps = ["us", "uk", "de-latin1", "fr", "es", "it", "ru", "dk"]
+info_text = "%C_BU/%E_info.txt"
+info_json = "%C_BU/%E_info.json"
+settings_path = "/etc/fallbackimager/settings.toml"
+settings_head = "# Settings for FallbackImager boot media\n\n"
+
+[fallbackup_settings]
+keymap = "us"
+examiner_name = ""
+notes = ""
+segment_size = "/40"
+verify = true
+

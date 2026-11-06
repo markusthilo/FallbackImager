@@ -45,7 +45,7 @@
 #define PATH_MAX 4096
 #endif
 
-const char *VERSION = "1.0.0_2026-10-31";
+const char *VERSION = "1.0.0_2026-11-06";
 
 #include <ctype.h>
 #include <errno.h>
@@ -2312,7 +2312,7 @@ int main(int argc, char **argv) {	/* parse, open source, proof copy, acquire, si
 	}
 	m.media_size = source_size(m.src_h, m.o.source, &m.is_blk);
 	if (!m.o.bytes_per_sector) m.o.bytes_per_sector = source_sector_size(m.src_h, m.is_blk);
-	if (!m.o.media_flags_set && (!m.is_blk || !is_physical_drive(m.o.source)))
+	if (!m.o.media_flags_set && !m.is_blk)
 		m.o.media_flags = FLAG_IMAGE;
 	if (m.is_blk)
 		read_storage_id(m.src_h, &m.o.model, &m.o.serial);

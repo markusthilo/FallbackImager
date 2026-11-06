@@ -1,4 +1,4 @@
-# Configuration for FallbackImager
+# Configuration for make-fbimage
 
 [settings]
 
@@ -147,8 +147,5 @@
 
 [fallbackup_settings]	# default settings for FALLBACKUP
 
-	keymap = "de-latin1"
-	examiner_name = ""
-	notes = "Backuped with libewf / FALLBACKUP"
-	segment_size = "/40:1GiB"
+
 	verify = false

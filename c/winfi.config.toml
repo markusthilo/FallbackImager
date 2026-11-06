@@ -9,6 +9,7 @@
 #
 # [settings] is updated when a task starts and when the app closes.
 # Case number, evidence number, source and target paths are not stored.
+# Examiner, description and notes are last-run values.
 
 [definitions]
 min_window = "640x640"

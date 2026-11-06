@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+"""On-boot acquire dialog for a FallbackImager portable Debian image.
+
+blockdevsro has already set every unmounted disk read-only. This dialog
+images all other disks with mkewf. If a data partition is mounted at
+/mnt/data, you can use it as the target or attach another drive.
+"""
 
 from pathlib import Path
 from time import sleep, strftime
@@ -7,265 +13,335 @@ from json import dump
 from traceback import format_exc
 from __version__ import __version__
 from utils import CoreUtils, Size, DetectBlockDevs, Mount
-from utils.config import Config, FallbackupSettings
+from utils.config import Config, FallbackupSettings, case_from_target_dir
 from utils.ewf import EWFImager
+from utils.tools import find_tool
+
+DATA_MNT = Path("/mnt/data")
+
+
+def _boot_disk(cu: CoreUtils) -> Path | None:
+	root_part = cu.get_device_of("/")
+	if not root_part:
+		return None
+	return cu.get_rootdev_of(root_part) or root_part
+
+
+def _ask(prompt: str) -> str:
+	return input(prompt).strip()
+
 
 while __name__ == "__main__":
-	try:	# catch all errors to restart or shutdown system if script fails
+	coreutils = None
+	try:
 		coreutils = CoreUtils()
 		config = Config()
 		settings = FallbackupSettings(config)
+		boot = _boot_disk(coreutils)
 		print()
 		print()
-		print(" _____ _    _     _     ____    _    ____ _  ___   _ ____")
-		print("|  ___/ \\  | |   | |   | __ )  / \\  / ___| |/ / | | |  _ \\")
-		print("| |_ / _ \\ | |   | |   |  _ \\ / _ \\| |   | ' /| | | | |_) |")
-		print("|  _/ ___ \\| |___| |___| |_) / ___ \\ |___| . \\| |_| |  __/")
-		print("|_|/_/   \\_\\_____|_____|____/_/   \\_\\____|_|\\_\\____/|_|")
+		print(r"""
+ _____     _ _ _                _    ___
+|  ___|_ _| | | |__   __ _  ___| | _|_ _|_ __ ___   __ _  __ _  ___ _ __
+| |_ / _` | | | '_ \ / _` |/ __| |/ /| || '_ ` _ \ / _` |/ _` |/ _ \ '__|
+|  _| (_| | | | |_) | (_| | (__|   < | || | | | | | (_| | (_| |  __/ |
+|_|  \__,_|_|_|_.__/ \__,_|\___|_|\_\___|_| |_| |_|\__,_|\__, |\___|_|
+                                                         |___/""")
 		print()
-		print(f"Forenic Backup Software, Version {__version__}, MIT License")
-		print("This is part of the FallbackImager project: https://codeberg.org/markusthilo/FallbackImager")
+		print("FallbackImager %s, MIT License" % __version__)
+		print("Boot media acquire dialog. Ctrl+C returns here.")
 		print()
-		print("Hint: Ctr+C will interrupt and return here to start over.")
-		print()
+		if boot:
+			print("Boot disk (not acquired): %s" % boot)
+			print()
+
 		selected = settings.keymap
-		keymaps = ", ".join(config.fallbackup.suggested_keymaps)
-		if stderr := coreutils.loadkeys(settings.keymap):
+		keymaps = ", ".join(getattr(getattr(config, "fallbackup", None), "suggested_keymaps", None) or ("us", "uk", "de-latin1"))
+		if stderr := coreutils.loadkeys(settings.keymap or "us"):
 			selected = None
-		while True:	########## Keymap ##########
+		while True:
 			if selected:
-				print(f"Current keymap: {selected}, hit enter to keep or select another from {keymaps} - use line to test")
+				print("Current keymap: %s. Enter to keep, or pick from %s" % (selected, keymaps))
 			else:
-				print(f"Select keymap from {keymaps} - use line to test")
-			if inp := input("> ").strip().lower():
+				print("Select keymap from %s" % keymaps)
+			if inp := _ask("> "):
 				if stderr := coreutils.loadkeys(inp):
-					print(f"Invalid keymap: {inp}")
+					print("Invalid keymap: %s" % inp)
 					selected = None
 				else:
 					selected = inp
 			elif selected:
 				break
+
 		print()
-		rootdevs = tuple(coreutils.get_not_mounted_rootdevs(no_zram=True, no_loop=True))
-		if not rootdevs:
-			raise RuntimeWarning("Did not find block devices to backup")
-		print(f"Enter actual date and time including time zone, e.g. {strftime('%Y-%m-%d %H:%M %Z')}")
-		print("The entry is stored in the info file without being checked for validity. You might add other brief infos.")
-		print("The moment you hit Enter the hardware time is read and will also be stored in the info file.")
-		while True:	########## Date & Time ##########
+		print("Enter actual date and time including time zone, e.g. %s" % strftime("%Y-%m-%d %H:%M %Z"))
+		print("Stored in the info file without checking. You may add a short note.")
+		while True:
 			try:
-				real_date = input("> ").strip()
-				system_time = strftime('%Y-%m-%d %H:%M:%S %Z')
+				real_date = _ask("> ")
+				system_time = strftime("%Y-%m-%d %H:%M:%S %Z")
 				hw_clock = coreutils.hwclock()
-				print(f"{hw_clock}")
-				print(f"Your entry: {real_date}")
-				if not input(f"Hit Enter to continue or type anything followed by Enter to repeat: ").strip():
+				print("%s" % hw_clock)
+				print("Your entry: %s" % real_date)
+				if not _ask("Hit Enter to continue or type anything to repeat: "):
 					break
 			except KeyboardInterrupt:
 				continue
+
+		rootdevs = [
+			dev for dev in coreutils.get_not_mounted_rootdevs(no_zram=True, no_loop=True)
+			if boot is None or dev != boot
+		]
+		if not rootdevs:
+			raise RuntimeWarning("Did not find block devices to acquire (boot media is skipped)")
 		print()
-		devtree = coreutils.devtree(no_zram=True, no_loop=True, no_mounted=True)
+		print("Block devices:\n%s" % coreutils.devtree(no_zram=True, no_loop=True, no_mounted=True))
 		if len(rootdevs) == 1:
-			sources = [rootdevs[0]]
-			print(f"The following block device will be backuped:\n/dev/{devtree}")
+			sources = list(rootdevs)
+			print("This disk will be acquired: %s" % sources[0])
 		else:
-			while True:	########## Source ############
+			while True:
 				sources = list(rootdevs)
-				print(f"Block devices: /dev/...\n{coreutils.devtree(no_zram=True, no_loop=True, no_mounted=True)}")
-				print()
-				print("The following will be backuped: ", " ".join(src.name for src in sources))
-				if inp := input("\nHit Enter to continue or type a list to exclude (delimiter: ',')\n> ").strip():
+				print("The following will be acquired: %s" % " ".join(src.name for src in sources))
+				if inp := _ask("Hit Enter to continue, or type names to exclude (comma): "):
 					exclude = tuple(dev.strip() for dev in inp.split(","))
-					sources = [dev for dev in sources if dev.name not in exclude]
-					print("The following block device(s) will still be backuped: ", " ".join(src.name for src in sources))
-					if input(f"\nHit Enter to continue or type anything followed by Enter to repeat: ").strip():
+					sources = [dev for dev in sources if dev.name not in exclude and str(dev) not in exclude]
+					print("Still acquiring: %s" % " ".join(src.name for src in sources))
+					if _ask("Hit Enter to continue or type anything to repeat: "):
 						continue
 				if sources:
 					break
-		while True:	########## Details ##########
+
+		while True:
 			print()
-			print("Details:")
-			print("Examiner name, case number, evidence number, segment size, description")
-			question = "\nExaminer name" + f" (leave empty for '{settings.examiner_name}'): " if settings.examiner_name else ": "
-			if inp := input(question).strip():
-				examiner_name = inp
-			else:
-				examiner_name = settings.examiner_name
+			print("Case, evidence, examiner, description")
+			question = "Examiner name"
+			if settings.examiner_name:
+				question += " (empty for '%s')" % settings.examiner_name
+			question += ": "
+			examiner_name = _ask(question) or (settings.examiner_name or "")
+			if not examiner_name:
+				print("Examiner name required")
+				continue
+			case_number = _ask("Case number (empty: name of the target directory): ")
 			while True:
-				if case_number := input("Case number: ").strip():
+				if evidence_number := _ask("Evidence number: "):
 					break
-			while True:
-				if evidence_number := input("Evidence number: ").strip():
-					break
-			while True:
-				if segment_size := input(f"Segment size (leave empty for '{settings.segment_size}'): ").strip():
-					try:
-						if inp.startswith('/'):
-							quot, size_step = segment_size[1:].split(':', 1)
-							if Size(size_step) < Size("1MiB"):
-								raise ValueError("Size step must be at least 1MiB")
-							if int(quot) <= 0:
-								raise ValueError("Quotient must be greater than 0")
-							break
+			segment_size = _ask("Segment size (empty for '%s'): " % (settings.segment_size or "/40"))
+			if segment_size:
+				try:
+					if not str(segment_size).startswith("/"):
 						segment_size = Size(segment_size)
-						break
-					except:
-						print(f"Invalid segment size: {segment_size}")
-						continue
-				else:
-					segment_size = settings.segment_size
-					break
-			default = "yes" if settings.verify else "no"
-			inp = input(f"Run ewfverify after acquisition? (yes/no, just hit Enter for {default}): ").strip().lower()
+				except Exception:
+					print("Invalid segment size: %s" % segment_size)
+					continue
+			else:
+				segment_size = settings.segment_size or "/40"
+			default = "yes" if getattr(settings, "verify", False) else "no"
+			inp = _ask("Run chckewf -w after mkewf? (yes/no, empty for %s): " % default).lower()
 			if inp in ("y", "yes"):
 				verify = True
 			elif inp in ("n", "no"):
 				verify = False
 			else:
-				verify = settings.verify
-			descriptions = dict()
-			notes = dict()
+				verify = bool(getattr(settings, "verify", False))
+			descriptions = {}
+			notes = {}
 			for source in sources:
-				print(f"\n{coreutils.get_short_infos(source)}")
+				print()
+				print("%s" % coreutils.get_short_infos(source))
 				while True:
-					if inp := input("    Description: ").strip():
+					if inp := _ask("    Description: "):
 						descriptions[source] = inp
 						break
-				print(f"    Notes (leave empty for '{settings.notes}')")
-				if inp := input("    > ").strip():
-					notes[source] = inp
-				else:
-					notes[source] = settings.notes
-			print("\nSummary:")
-			print(f"Examiner name: {examiner_name}")
-			print(f"Case number: {case_number}")
-			print(f"Evidence number: {evidence_number}")
-			print(f"Segment size: {segment_size}")
-			print(f"Verify after acquisition: {'yes' if verify else 'no'}")
+				print("    Notes (empty for '%s')" % (settings.notes or ""))
+				notes[source] = _ask("    > ") or (settings.notes or "")
+			print()
+			print("Summary:")
+			print("Examiner name: %s" % examiner_name)
+			print("Case number: %s" % (case_number or "(from target directory)"))
+			print("Evidence number: %s" % evidence_number)
+			print("Segment size: %s" % segment_size)
+			print("Verify after acquire: %s" % ("yes" if verify else "no"))
 			for source in sources:
-				print(f"{coreutils.get_short_infos(source)}")
-				print(f"    Description: {descriptions[source]}")
-				print(f"    Notes:       {notes[source]}")
-			if not input(f"\nHit Enter to continue or type anything to restart settings dialog: ").strip():
+				print("%s" % coreutils.get_short_infos(source))
+				print("    Description: %s" % descriptions[source])
+				print("    Notes:       %s" % notes[source])
+			if not _ask("Hit Enter to continue or type anything to restart: "):
 				break
+
 		settings.examiner_name = examiner_name
 		settings.segment_size = segment_size
 		settings.verify = verify
-		settings.save()
-		print()	########## Target device ##########
+		try:
+			settings.save()
+		except Exception:
+			pass
+
+		print()
 		print("Target")
+		mount = None
 		while True:
-			dst_partition = None
-			if coreutils.is_mounted("/mnt"):
-				print("Do you want to use the data partition on the boot drive? (yes/no)")
-				inp = input("yes/no: ").strip().lower()
-				if inp in ("y", "yes"):
-					dst_partition = Path("/mnt")
-				elif inp in ("n", "no"):
-					dst_partition = None
-				else:
+			dst = None
+			data_up = coreutils.get_device_of(DATA_MNT) is not None
+			if data_up:
+				print("A data partition is mounted at %s on the boot media." % DATA_MNT)
+				print("Use this, or attach another drive? (boot/attach)")
+				inp = _ask("boot/attach: ").lower()
+				if inp in ("b", "boot", "y", "yes"):
+					dst = DATA_MNT
+				elif inp not in ("a", "attach", "n", "no"):
 					continue
-			if not dst_partition:
+			if dst is None:
 				blockdevs = DetectBlockDevs()
-				print("Attach drive to write EWF/E01\n")
-				while not any(blockdevs.get_new()):
-					sleep(1)
-				new_partitions = [dev for dev in blockdevs.get_new() if coreutils.is_partition(dev)]
+				print("Attach a drive to write EWF/E01")
+				print()
+				try:
+					while not any(blockdevs.get_new()):
+						sleep(1)
+				except KeyboardInterrupt:
+					raise
+				new_devs = blockdevs.get_new()
+				new_partitions = [dev for dev in new_devs if coreutils.is_partition(dev)]
 				if not new_partitions:
 					print("Attached device has no partitions")
 					continue
 				if len(new_partitions) == 1:
-					dst_partition = new_partitions[0]
+					dst = new_partitions[0]
 				else:
 					print()
 					for part in new_partitions:
 						print(coreutils.get_short_infos(part))
 					print()
 					while True:
-						if inp:= input("Target device/partition (e.g. sdc1), leave empty to restart: /dev/").strip():
-							dst_partition = Path("/dev", inp)
-							if dst_partition in new_partitions:
-								break
-							print(f"Invalid target device: {dst_partition}")
+						raw = _ask("Target partition (e.g. sdc1), empty to restart: ")
+						if not raw:
+							dst = None
+							break
+						if raw.startswith("/dev/"):
+							cand = Path(raw)
+						else:
+							cand = Path("/dev") / raw.lstrip("/")
+						if cand in new_partitions:
+							dst = cand
+							break
+						print("Invalid target: %s" % cand)
+					if dst is None:
+						continue
 			try:
-				mount = Mount(dst_partition, coreutils, rw=True)
+				if dst == DATA_MNT:
+					class _Mnt:
+						mnt = DATA_MNT
+						def umount(self):
+							pass
+					mount = _Mnt()
+				else:
+					mount = Mount(dst, coreutils, rw=True)
 			except Exception as e:
-				print(f"Error mounting target device: {e}")
+				print("Error mounting target: %s" % e)
 				continue
 			break
-		print()	########## Acquisition ##########
+
+		case = (case_number or "").strip() or case_from_target_dir(mount.mnt)
+		if not case:
+			raise RuntimeWarning("Case number required (-C or target directory name)")
+		if not find_tool("mkewf"):
+			raise RuntimeWarning("mkewf not found on this boot media")
+
+		print()
 		print("Acquisition")
 		print()
 		while True:
-			inp = input("Start ewfacquire (yes/no): ").strip().lower()
+			inp = _ask("Start mkewf (yes/no): ").lower()
 			if inp in ("y", "yes"):
 				break
-			elif inp in ("n", "no"):
+			if inp in ("n", "no"):
 				raise KeyboardInterrupt
-		errors = list()
+
+		errors = []
+		fb = getattr(config, "fallbackup", None)
+		info_text = getattr(fb, "info_text", None) or "%C_BU/%E_info.txt"
+		info_json = getattr(fb, "info_json", None) or "%C_BU/%E_info.json"
 		for source in sources:
 			stderr = ""
-			imager = EWFImager([source], mount.mnt,
-				case_number = case_number,
-				evidence_number = evidence_number,
-				description = descriptions[source],
-				examiner_name = settings.examiner_name,
-				notes = notes[source],
-				segment_size = settings.segment_size,
-				config = config,
-				coreutils = coreutils
+			imager = EWFImager(
+				source,
+				case_number=case,
+				evidence_number=evidence_number,
+				description=descriptions[source],
+				examiner_name=examiner_name,
+				notes=notes[source],
+				segment_size=segment_size,
+				target_dir=mount.mnt,
+				config=config,
+				coreutils=coreutils,
 			)
 			imager.start_log()
-			for line in imager.ewfacquire():
-				print(line)
-			if imager.stderr:
-				stderr += imager.stderr
-			if settings.verify:
-				for line in imager.ewfverify():
-					print(line)
+			try:
+				for line in imager.acquire():
+					print(line, end="" if line.startswith("...") else "\n", flush=True)
+				if verify and find_tool("chckewf"):
+					for line in imager.verify(write_report=True):
+						print(line, end="" if line.startswith("...") else "\n", flush=True)
 				if imager.stderr:
 					stderr += imager.stderr
-			imager.infos.write()
-			imager.close_log()
+			finally:
+				try:
+					imager.write_infos()
+				finally:
+					imager.close_log()
+					imager.own_output()
 			if stderr:
-				errors.append(source, stderr)
-		text_file = Path(mount.mnt, config.fallbackup.info_text.replace("%C", case_number).replace("%e", examiner_name).replace("%E", evidence_number))
-		json_file = Path(mount.mnt, config.fallbackup.info_json.replace("%C", case_number).replace("%e", examiner_name).replace("%E", evidence_number))
-		text = f"Case number: {case_number}\nEvidence number: {evidence_number}\nExaminer name: {settings.examiner_name}\n"
-		text += f"Acquisition date: {real_date}\nSystem time: {system_time}\nHardware clock: {hw_clock}\nDevice:\n\n"
-		text += coreutils.inxi()
+				errors.append((source, stderr))
+
+		text_file = Path(
+			mount.mnt,
+			info_text.replace("%C", case).replace("%e", examiner_name).replace("%E", evidence_number),
+		)
+		json_file = Path(
+			mount.mnt,
+			info_json.replace("%C", case).replace("%e", examiner_name).replace("%E", evidence_number),
+		)
+		text = "Case number: %s\nEvidence number: %s\nExaminer name: %s\n" % (
+			case, evidence_number, examiner_name,
+		)
+		text += "Acquisition date: %s\nSystem time: %s\nHardware clock: %s\nDevice:\n\n" % (
+			real_date, system_time, hw_clock,
+		)
+		try:
+			text += coreutils.inxi()
+		except Exception:
+			pass
+		error_text = ""
 		if errors:
 			error_text = "\n\nErrors and warnings while acquiring:\n"
-			for dev, stderr in errors:
-				error_text += f"\n{dev}:\n{stderr}\n"
+			for dev, err in errors:
+				error_text += "\n%s:\n%s\n" % (dev, err)
 			text += error_text
-		else:
-			error_text = ""
 		try:
 			text_file.parent.mkdir(parents=True, exist_ok=True)
 			text_file.write_text(text)
-		except:
+		except Exception:
 			pass
 		try:
 			json_file.parent.mkdir(parents=True, exist_ok=True)
-			with json_file.open('w') as fh:
+			with json_file.open("w") as fh:
 				dump({
-					"case_number": case_number,
+					"case_number": case,
 					"evidence_number": evidence_number,
-					"examiner_name": settings.examiner_name,
+					"examiner_name": examiner_name,
 					"acquisition_date": real_date,
 					"system_time": system_time,
 					"hardware_clock": hw_clock,
-					"hardware_details": coreutils.inxi(json=True),
-					"errors": errors if errors else None
+					"errors": [{"device": str(d), "stderr": e} for d, e in errors] or None,
 				}, fh)
-		except:
+		except Exception:
 			pass
 		try:
 			mount.umount()
 		except Exception as e:
-			error_text += f"\n{type(e).__name__}: {e}"
-		print()	########## Finished ##########
+			error_text += "\n%s: %s" % (type(e).__name__, e)
+		print()
 		print("Finished")
 		if error_text:
 			print(error_text)
@@ -278,9 +354,13 @@ while __name__ == "__main__":
 			print(format_exc())
 	print()
 	while True:
-		inp = input("Exit and shutdown or restart acquisition? (exit/restart): ").strip().lower()
+		inp = _ask("Exit and shutdown or restart acquisition? (exit/restart): ").lower()
 		if inp == "exit":
-			coreutils.poweroff()
+			if coreutils:
+				try:
+					coreutils.poweroff()
+				except Exception:
+					pass
 			sleep(10)
 		elif inp == "restart":
 			break

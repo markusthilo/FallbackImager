@@ -69,9 +69,9 @@ fi
 echo "ready: $OUT/"
 ls -l "$OUT"
 
-VERSION=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' fallbackimager/__version__.py)
+VERSION=$(sed -n 's/^const char \*VERSION = "\([^"]*\)".*/\1/p' c/winfi.c | head -n 1)
 if [ -z "$VERSION" ]; then
-	echo "cannot read fallbackimager/__version__.py" >&2
+	echo "cannot read VERSION from c/winfi.c" >&2
 	exit 1
 fi
 ZIP="winfi_v${VERSION}.zip"

@@ -19,12 +19,12 @@ except ImportError:  # Debian: apt install python3-curses
 	curses = None
 
 from utils import CoreUtils, DetectBlockDevs, Mount
-from utils.config import Config, Settings, format_target_path
+from utils.config import Config, Settings, case_from_target_dir, format_target_path
 from utils.ewf import EWFImager, EWFInspector
 from utils.interfaces import BlckD
 from utils.tools import find_tool
 
-MIN_W, MIN_H = 80, 16
+MIN_W, MIN_H = 80, 18
 MIN_DISK_H = 3
 NEXT_LABEL = "USE NEXT BLOCK DEVICE PLUGGED IN"
 SCROLL_UP_LABEL = "Scroll up"
@@ -37,23 +37,25 @@ JOBS_CHOICES = ("auto", "1", "2", "3", "4", "6", "8", "12", "16")
 SEG_CHOICES = ("/40", "/20", "/10", "1GiB", "2GiB", "4GiB")
 RETRY_CHOICES = ("0", "1", "2", "4", "8")
 MEDIA_CHOICES = ("fixed", "removable", "optical", "memory")
-FLAGS_CHOICES = ("physical", "logical")
+SPC_CHOICES = ("0", "16", "32", "64", "128", "256", "512", "1024", "2048", "4096", "8192", "16384", "32768")
+BPS_CHOICES = ("0", "512", "1024", "2048", "4096")
 
 FOCUS_ORDER = (
 	"disks", "refresh", "scroll_up", "scroll_down",
 	"source", "target",
 	"case", "evidence", "examiner", "desc", "notes",
-	"compression", "jobs", "segment", "retries", "media", "flags",
+	"compression", "jobs", "segment", "retries", "media", "spc", "bps",
 	"acq", "acqver", "ver", "blk", "wb", "help", "quit",
 )
 
 TEXT_KEYS = ("source", "target", "case", "evidence", "examiner", "desc", "notes")
-COMBO_KEYS = ("compression", "jobs", "segment", "retries", "media", "flags")
+COMBO_KEYS = ("compression", "jobs", "segment", "retries", "media", "spc", "bps")
 
 HELP_BODY = """\
 FallbackImager Linux TUI writes and checks EnCase 6 EWF/E01
 images with mkewf, chckewf and blckd from the same tree or
-PATH. It does not use libewf. Last settings are stored in
+PATH. ./fallbackimager.sh with no -m/-k starts this screen.
+It does not use libewf. Last settings are stored in
 ~/.config/fallbackimager/config.toml.
 
 Disks and volumes
@@ -62,7 +64,7 @@ and is selected by default. Make EWF with that source
 closes this screen and waits for a newly attached drive,
 then lists it so you can select the device or partition.
 Refresh the list, then highlight a disk, volume or
-partition to fill Source, media type and flags.
+partition to fill Source and media type.
 The Access column shows RO or RW for each device.
 If the list does not fit, [ Scroll up ] and
 [ Scroll down ] page it. Click them, or focus with
@@ -71,8 +73,9 @@ A file path can be typed into Source. Tab completes
 files and directories (from the current directory if
 Source is empty or the next-plugged line). Make EWF
 needs an existing file or block device (or the
-next-plugged line). That sets Flags (-M) to logical
-for a file.
+next-plugged line). Media flags (-M) are set from
+the source: physical for disks, partitions and
+optical drives, logical only for files.
 
 Target
 Starts as the current working directory. Tab completes
@@ -82,32 +85,43 @@ the image path is built from [definitions] target_path:
   %C = case    %E = evidence    %D = description
 Slashes in target_path create extra directories under the
 parent. Enter on a file (new or existing) uses that path
-as the image target (without .E01). Arrow keys move
+as the image target (without .E01). Make EWF does the
+same if Target is still a directory. Arrow keys move
 between fields and buttons. [definitions] is not changed
 by the application.
 
-Required for acquisition: case number, examiner, description.
-Evidence and notes are optional.
+Required for acquisition: case number, evidence number,
+examiner name, description. Notes are optional. If Case
+is empty, the target directory name is used. Examiner
+defaults to the login name in uppercase.
 
 Options
 Arrow keys move between fields and buttons. Tab completes
 Source files and directories, and Target directories.
 Type into a field when it is focused.
-Enter cycles Compression, Jobs, Segment, Retries, Media
-and Flags.
+Enter cycles Compression, Jobs, Segment, Retries, Media,
+Sectors at once and Sector size.
 Compression (-c): zlib level 0-12 (default 6).
 Jobs (-j): worker threads. auto (0) uses max(3, CPUs/2).
 Segment size (-S): a leading slash such as /40 splits the
 image into that many segments. Retries (-r) on read errors.
-Media (-m) and Flags (-M) are stored in the EWF header.
+Media type is stored in the EWF header (mkewf -m).
+On the FallbackImager command line that value is
+--media_type, because -m is --mkewf. Flags (-M)
+are physical for disks and partitions, logical
+only for files.
+Sectors at once (-b): sectors per compressed chunk.
+Sector size (-P): bytes per sector. 0 omits -P (mkewf
+detects, then 512).
 Write block
 [definitions] start_writeblocker in config.toml selects whether
-the TUI starts with blckd on (true) or off (false). The bottom
-switch [ Writeblocker off ] / [ Writeblocker on ] starts or stops
-blckd for this session only. New disks and partitions are set
-read-only while it is on. Turn it off to handle devices as usual.
-Already attached devices stay as they are. This is not a hardware
-write-blocker. Leaving the TUI always stops blckd.
+the TUI (and --mkewf) start with blckd on (true) or off (false).
+The bottom switch [ Writeblocker off ] / [ Writeblocker on ]
+starts or stops blckd for this session only. New disks and
+partitions are set read-only while it is on. Turn it off to
+handle devices as usual. Already attached devices stay as they
+are. This is not a hardware write-blocker. Leaving the TUI
+always stops blckd.
 
 Blockdevs R/W
 Opens a list of disks and partitions like the top of
@@ -123,12 +137,19 @@ SHA-256 is written to <target>.txt and, on success, .json.
 Every mkewf run writes itself, mkewf.c and LICENSE into
 <target>.progs.zip next to the E?? files.
 That zip stays if the job fails.
-Sudo is asked only when you start Make EWF and you cannot
-read the source. mkewf then runs as root, and every file it
-wrote is chowned to you before the TUI or Check EWF.
+Sudo is asked at start if start_writeblocker is true
+and you are not root, so blckd can run. It is also
+asked when you start Make EWF and you cannot read
+the source, or when you open Blockdevs R/W. mkewf
+then runs as root, and every file it wrote is
+chowned to you with normal read/write access
+before the TUI or Check EWF. All job files in
+the target directory get that same owner and
+mode.
 
 Make and check EWF
-Writes the image, then checks it with chckewf.
+Writes the image, then checks it with chckewf -w
+(<target>.chck.txt and <target>.chck.json).
 
 Check EWF
 Checks an existing image. Uses Target if it is an image
@@ -141,9 +162,9 @@ MD5 and SHA-256, and compares MD5 to the stored value.
 SHA-256 is printed only (not stored in EnCase 6).
 
 While a job runs, the screen shows the tool output.
-Stop or Esc asks for confirmation, then aborts.
-.txt / .json / .chck reports from an aborted job are not
-kept. <target>.progs.zip stays.
+[ Stop ] or Ctrl+C asks for confirmation, then aborts.
+Esc asks to quit the TUI. .txt / .json / .chck reports
+from an aborted job are not kept. <target>.progs.zip stays.
 
 Mouse
 In xterm, konsole and other graphical terminals you can click
@@ -153,7 +174,7 @@ A plain tty without a mouse still works with the keyboard.
 Esc and Ctrl+C always ask to quit the TUI. A second Esc or
 Ctrl+C confirms. During a job they abort the tool and leave.
 
-See README.md in the FallbackImager tree.
+See README.md and ./fallbackimager.sh -h.
 """
 
 
@@ -440,6 +461,11 @@ def cycle_value(cur: str, choices: tuple[str, ...], step: int) -> str:
 def jobs_display(raw: str | int | None) -> str:
 	s = "auto" if raw in (None, "", "0", 0, "auto") else str(raw)
 	return s
+
+
+def _combo_or_default(raw, choices: tuple[str, ...], default: str) -> str:
+	s = default if raw in (None, "") else str(raw)
+	return s if s in choices else default
 
 
 def jobs_store(disp: str) -> str:
@@ -1075,12 +1101,35 @@ def modal_blockdevs_rw(stdscr, app: App) -> None:
 			continue
 
 
-def run_lines(stdscr, title: str, lines_iter, proc_holder, abort_label: str) -> int:
+def run_lines(
+	stdscr, title: str, lines_iter, proc_holder, abort_label: str,
+	auto_continue: bool = False,
+) -> int:
 	out: list[str] = []
 	finished = False
 	user_abort = False
 	rc = 0
+	stop_lab = btn("Stop")
+	close_lab = btn("Close")
 	stdscr.nodelay(True)
+
+	def kill_job() -> None:
+		proc = getattr(proc_holder, "ewf_proc", None)
+		if proc and proc.poll() is None:
+			try:
+				proc.send_signal(signal.SIGINT)
+				proc.wait(timeout=2)
+			except Exception:
+				try:
+					proc.kill()
+				except Exception:
+					pass
+
+	def confirm_stop() -> bool:
+		return modal_choice(
+			stdscr, "FallbackImager", abort_label, ("Yes", "No"), interrupt_as="Yes",
+		) == "Yes"
+
 	try:
 		it = iter(lines_iter)
 		while True:
@@ -1091,12 +1140,10 @@ def run_lines(stdscr, title: str, lines_iter, proc_holder, abort_label: str) -> 
 			shown = out[-view:]
 			for i, line in enumerate(shown):
 				addclip(stdscr, 2 + i, 1, line)
-			if finished:
-				put_btn(stdscr, h - 1, 1, btn("Close"), focused=True)
-				addclip(stdscr, h - 1, 1 + len(btn("Close")) + 2, "Enter/q")
-			else:
-				put_btn(stdscr, h - 1, 1, btn("Stop"), focused=True)
-				addclip(stdscr, h - 1, 1 + len(btn("Stop")) + 2, "s   Esc/Ctrl+C quit")
+			bar = close_lab if finished else stop_lab
+			put_btn(stdscr, h - 1, 1, bar, focused=True)
+			hint = "Enter" if finished else "or  Ctrl+C"
+			addclip(stdscr, h - 1, 1 + len(bar) + 2, hint)
 			stdscr.noutrefresh()
 			curses.doupdate()
 			if not finished:
@@ -1126,52 +1173,51 @@ def run_lines(stdscr, title: str, lines_iter, proc_holder, abort_label: str) -> 
 						title = "ERROR - exit %d" % rc
 					else:
 						title = "SUCCESS"
+					if auto_continue and not user_abort and not rc:
+						break
 			ch = stdscr.getch()
-			intr = is_exit_key(None if ch == curses.ERR else ch)
-			if ch == curses.ERR and not intr:
+			ctrl = is_ctrl_c(None if ch in (curses.ERR, curses.KEY_MOUSE) else ch)
+			esc = is_esc(ch)
+			if ch == curses.ERR and not ctrl and not esc:
 				continue
-			if intr:
+			if esc:
 				if request_quit(stdscr):
 					if not finished:
 						user_abort = True
-						proc = getattr(proc_holder, "ewf_proc", None)
-						if proc and proc.poll() is None:
-							try:
-								proc.send_signal(signal.SIGINT)
-								proc.wait(timeout=2)
-							except Exception:
-								try:
-									proc.kill()
-								except Exception:
-									pass
+						kill_job()
+					raise TuiQuit
+				continue
+			if not finished and ctrl:
+				if confirm_stop():
+					user_abort = True
+					kill_job()
+					finished = True
+					title = "Stopped"
+					rc = 130
+				continue
+			if finished and ctrl:
+				if request_quit(stdscr):
 					raise TuiQuit
 				continue
 			ev = mouse_event(ch)
 			if ev:
 				kind, my, mx, _step = ev
-				if kind in ("click", "double") and my >= h - 1:
+				if kind in ("click", "double") and my == h - 1 and 1 <= mx < 1 + len(bar):
 					if finished:
 						break
-					ch = ord("s")
-				else:
-					continue
+					if confirm_stop():
+						user_abort = True
+						kill_job()
+						finished = True
+						title = "Stopped"
+						rc = 130
+				continue
 			if finished and ch in (10, 13, ord("q"), curses.KEY_ENTER):
 				break
-			if (not finished) and ch in (ord("s"), ord("q")):
-				if modal_choice(
-					stdscr, "FallbackImager", abort_label, ("Yes", "No"), interrupt_as="Yes",
-				) == "Yes":
+			if (not finished) and ch in (10, 13, curses.KEY_ENTER):
+				if confirm_stop():
 					user_abort = True
-					proc = getattr(proc_holder, "ewf_proc", None)
-					if proc and proc.poll() is None:
-						try:
-							proc.send_signal(signal.SIGINT)
-							proc.wait(timeout=2)
-						except Exception:
-							try:
-								proc.kill()
-							except Exception:
-								pass
+					kill_job()
 					finished = True
 					title = "Stopped"
 					rc = 130
@@ -1209,14 +1255,15 @@ class App:
 			"case": "",
 			"evidence": "",
 			"examiner": str(getattr(self.settings, "examiner_name", "") or getuser().upper()),
-			"desc": str(getattr(self.settings, "description", "") or ""),
+			"desc": "",
 			"notes": str(getattr(self.settings, "notes", "") or ""),
 			"compression": EWFImager.compression_level(getattr(self.settings, "compression", None)),
 			"jobs": jobs_display(getattr(self.settings, "jobs", None)),
 			"segment": EWFImager.segment_arg(getattr(self.settings, "segment_size", None)),
-			"retries": str(getattr(self.settings, "read_error_retries", 2) or 2),
+			"retries": str(getattr(self.settings, "read_error_retries", 2) if getattr(self.settings, "read_error_retries", None) is not None else 2),
 			"media": str(getattr(self.settings, "media", None) or "fixed"),
-			"flags": str(getattr(self.settings, "flags", None) or "physical"),
+			"spc": _combo_or_default(getattr(self.settings, "sectors_per_chunk", 64), SPC_CHOICES, "64"),
+			"bps": _combo_or_default(getattr(self.settings, "bytes_per_sector", 512), BPS_CHOICES, "512"),
 		}
 		self.refresh_disks()
 
@@ -1291,7 +1338,6 @@ class App:
 		if row.get("next"):
 			self.fields["source"] = NEXT_LABEL
 			self.fields["media"] = "fixed"
-			self.fields["flags"] = "physical"
 			return
 		self.fields["source"] = str(row["path"])
 		kind = row["type"]
@@ -1299,7 +1345,6 @@ class App:
 			self.fields["media"] = "optical"
 		elif kind in ("disk", "part"):
 			self.fields["media"] = "fixed"
-		self.fields["flags"] = "physical" if kind in ("disk", "rom") else "logical"
 
 	def apply_path_to_source(self, path: Path | str) -> None:
 		src = Path(path)
@@ -1314,11 +1359,45 @@ class App:
 			self.fields["media"] = "optical"
 		else:
 			self.fields["media"] = "fixed"
-		self.fields["flags"] = "physical" if kind in ("disk", "rom", "") else "logical"
+
+	def apply_cli_args(self, args) -> None:
+		"""Prefill TUI fields from command-line options (no --mkewf / -k)."""
+		if getattr(args, "source", None):
+			src = Path(args.source).expanduser()
+			self.apply_path_to_source(src)
+			for i, row in enumerate(self.disks):
+				if not row.get("next") and Path(row["path"]) == src:
+					self.sel = i
+					break
+		if getattr(args, "target", None):
+			self.fields["target"] = str(Path(args.target).expanduser())
+		if getattr(args, "case_number", None):
+			self.fields["case"] = str(args.case_number)
+		if getattr(args, "evidence_number", None):
+			self.fields["evidence"] = str(args.evidence_number)
+		if getattr(args, "examiner_name", None):
+			self.fields["examiner"] = str(args.examiner_name)
+		if getattr(args, "description", None):
+			self.fields["desc"] = str(args.description)
+		if getattr(args, "notes", None):
+			self.fields["notes"] = str(args.notes)
+		if getattr(args, "compression", None) is not None:
+			self.fields["compression"] = EWFImager.compression_level(args.compression)
+		if getattr(args, "jobs", None) is not None:
+			self.fields["jobs"] = jobs_display(args.jobs)
+		if getattr(args, "segment_size", None):
+			self.fields["segment"] = EWFImager.segment_arg(args.segment_size)
+		if getattr(args, "retries", None) is not None:
+			self.fields["retries"] = str(int(args.retries))
+		if getattr(args, "media_type", None):
+			self.fields["media"] = str(args.media_type)
+		if getattr(args, "sectors_at_once", None) is not None:
+			self.fields["spc"] = _combo_or_default(args.sectors_at_once, SPC_CHOICES, "64")
+		if getattr(args, "sector_size", None) is not None:
+			self.fields["bps"] = _combo_or_default(args.sector_size, BPS_CHOICES, "512")
 
 	def persist_settings(self) -> None:
 		self.settings.examiner_name = self.fields["examiner"]
-		self.settings.description = self.fields["desc"]
 		self.settings.notes = self.fields["notes"]
 		self.settings.compression = self.fields["compression"]
 		self.settings.jobs = jobs_store(self.fields["jobs"])
@@ -1328,7 +1407,14 @@ class App:
 		except (TypeError, ValueError):
 			self.settings.read_error_retries = 2
 		self.settings.media = self.fields["media"]
-		self.settings.flags = self.fields["flags"]
+		try:
+			self.settings.sectors_per_chunk = int(self.fields["spc"] or 0)
+		except (TypeError, ValueError):
+			self.settings.sectors_per_chunk = 64
+		try:
+			self.settings.bytes_per_sector = int(self.fields["bps"] or 0)
+		except (TypeError, ValueError):
+			self.settings.bytes_per_sector = 512
 		self.settings.save()
 
 	def ensure_cu(self, stdscr, sudo: bool = False) -> bool:
@@ -1369,30 +1455,35 @@ class App:
 			return False
 		return True
 
-	def init_blckd(self) -> None:
+	def init_blckd(self, stdscr) -> None:
 		if self.cu is None:
 			self.cu = CoreUtils(sudo=False)
-		if not CoreUtils.i_am_root() and CoreUtils.no_pw_sudo():
-			try:
-				self.cu.set_sudo()
-			except OSError:
-				pass
 		self.blckd = BlckD(self.cu)
 		if not self.blckd.is_available():
 			self.set_msg("blckd not found; write block unavailable", True)
 			return
+		want = self.config.start_writeblocker()
+		if want and not CoreUtils.i_am_root():
+			if not self.ensure_cu(stdscr, sudo=True):
+				self.set_msg("Need sudo to start writeblocker", True)
+				return
+		elif not CoreUtils.i_am_root() and CoreUtils.no_pw_sudo():
+			try:
+				self.cu.set_sudo()
+			except OSError:
+				pass
 		try:
 			self.blckd.stop()
 		except Exception:
 			pass
-		if not self.config.start_writeblocker():
+		if not want:
 			return
-		if self.blckd.start() and self.blckd.is_alive():
+		if self.blckd.start():
 			self.set_msg("Writeblocker on: new block devices are read-only")
 		else:
 			self.set_msg("blckd failed to start", True)
 
-	def toggle_blckd(self) -> None:
+	def toggle_blckd(self, stdscr=None) -> None:
 		if not self.blckd or not self.blckd.is_available():
 			self.set_msg("blckd not found", True)
 			return
@@ -1400,7 +1491,11 @@ class App:
 			self.blckd.stop()
 			self.set_msg("Writeblocker: off: new devices are handled as usual")
 			return
-		if self.blckd.start() and self.blckd.is_alive():
+		if not CoreUtils.i_am_root():
+			if stdscr is None or not self.ensure_cu(stdscr, sudo=True):
+				self.set_msg("Need sudo to start writeblocker", True)
+				return
+		if self.blckd.start():
 			self.set_msg("Writeblocker on: new block devices are read-only")
 		else:
 			self.set_msg("blckd failed to start", True)
@@ -1410,18 +1505,6 @@ class App:
 		if val is not None:
 			self.fields[key] = val
 			self.cur = len(val)
-
-	def apply_file_source_flags(self) -> None:
-		src = (self.fields.get("source") or "").strip()
-		if not src or is_next_source(src):
-			return
-		p = Path(src).expanduser()
-		try:
-			is_file = p.is_file() and not p.is_block_device()
-		except OSError:
-			is_file = not src.startswith("/dev/")
-		if is_file:
-			self.fields["flags"] = "logical"
 
 	def complete_path_field(self, key: str, dirs_only: bool) -> None:
 		val = self.fields.get(key) or ""
@@ -1443,8 +1526,6 @@ class App:
 			self._tab_i = (self._tab_i + 1) % len(matches)
 		self.fields[key] = matches[self._tab_i]
 		self.cur = len(self.fields[key])
-		if key == "source":
-			self.apply_file_source_flags()
 		if len(matches) == 1:
 			self.set_msg("%s %s" % (key.capitalize(), self.fields[key]))
 		else:
@@ -1473,17 +1554,22 @@ class App:
 		if not case:
 			self.set_msg("Cannot use / as parent", True)
 			return False
-		ev = self.fields["evidence"]
-		desc = self.fields["desc"]
+		ev = self.fields["evidence"].strip()
+		desc = self.fields["desc"].strip()
 		if not ev or not desc:
 			ev_in = modal_text(stdscr, "Evidence and description", "Evidence number (-E):", ev)
 			if ev_in is None:
 				return False
 			desc_in = modal_text(stdscr, "Evidence and description", "Description (-D):", desc)
-			if desc_in is None or not desc_in.strip():
+			if desc_in is None:
+				return False
+			ev, desc = ev_in.strip(), desc_in.strip()
+			if not ev:
+				self.set_msg("Evidence number required", True)
+				return False
+			if not desc:
 				self.set_msg("Description required", True)
 				return False
-			ev, desc = ev_in, desc_in
 		exam = self.fields["examiner"]
 		if not exam.strip():
 			exam_in = modal_text(stdscr, "Examiner", "Examiner name (-e):", getuser().upper())
@@ -1578,8 +1664,6 @@ class App:
 		if ch in (10, 13, curses.KEY_ENTER):
 			if key == "target":
 				self.commit_target(stdscr)
-			elif key == "source":
-				self.apply_file_source_flags()
 			return True
 		chs = None
 		if isinstance(ch, str) and len(ch) == 1 and ch.isprintable() and ch not in "\t\n\r":
@@ -1590,8 +1674,6 @@ class App:
 			self.fields[key] = val[:cur] + chs + val[cur:]
 			self.cur = cur + 1
 			self._tab_matches = []
-			if key == "source":
-				self.apply_file_source_flags()
 			return True
 		return False
 
@@ -1657,10 +1739,10 @@ class App:
 
 	def _label_width(self) -> int:
 		labels = (
-			"Source", "Target", "Case * (-C)", "Evidence (-E)",
-			"Examiner * (-e)", "Description *", "Notes (-N)",
+			"Source", "Target", "Case * (-C)", "Evidence * (-E)",
+			"Examiner * (-e)", "Description * (-D)", "Notes (-N)",
 			"Compression (-c)", "Jobs (-j)", "Segment (-S)", "Retries (-r)",
-			"Media (-m)", "Flags (-M)",
+			"Media (-m)", "Sectors at once (-b)", "Sector size (-P)",
 		)
 		return max(len(s) for s in labels)
 
@@ -1814,24 +1896,25 @@ class App:
 			(0, "field", "source", "Source", f["source"], None),
 			(1, "field", "target", "Target", f["target"], None),
 			(2, "field", "case", "Case * (-C)", f["case"], None),
-			(3, "field", "evidence", "Evidence (-E)", f["evidence"], None),
+			(3, "field", "evidence", "Evidence * (-E)", f["evidence"], None),
 			(4, "field", "examiner", "Examiner * (-e)", f["examiner"], None),
-			(5, "field", "desc", "Description *", f["desc"], None),
+			(5, "field", "desc", "Description * (-D)", f["desc"], None),
 			(6, "field", "notes", "Notes (-N)", f["notes"], None),
 			(7, "field", "compression", "Compression (-c)", f["compression"], None),
 			(8, "field", "jobs", "Jobs (-j)", f["jobs"], None),
 			(9, "field", "segment", "Segment (-S)", f["segment"], None),
 			(10, "field", "retries", "Retries (-r)", f["retries"], None),
 			(11, "field", "media", "Media (-m)", f["media"], None),
-			(12, "field", "flags", "Flags (-M)", f["flags"], None),
-			(13, "blank", "", None, None, None),
-			(14, "btns", "acq", (
+			(12, "field", "spc", "Sectors at once (-b)", f["spc"], None),
+			(13, "field", "bps", "Sector size (-P)", f["bps"], None),
+			(14, "blank", "", None, None, None),
+			(15, "btns", "acq", (
 				("acq", btn("Make EWF")),
 				("acqver", btn("Make and check EWF")),
 				("ver", btn("Check EWF")),
 				("blk", btn("Blockdevs R/W")),
 			), None, None),
-			(15, "blank", "", None, None, None),
+			(16, "blank", "", None, None, None),
 		]
 
 	def _focus_keys(self) -> list[str]:
@@ -1877,7 +1960,8 @@ class App:
 			"segment": SEG_CHOICES,
 			"retries": RETRY_CHOICES,
 			"media": MEDIA_CHOICES,
-			"flags": FLAGS_CHOICES,
+			"spc": SPC_CHOICES,
+			"bps": BPS_CHOICES,
 		}
 		if key not in table:
 			return False
@@ -1899,12 +1983,10 @@ class App:
 		elif f in TEXT_KEYS:
 			if f == "target":
 				self.commit_target(stdscr)
-			elif f == "source":
-				self.apply_file_source_flags()
 		elif f in COMBO_KEYS:
 			self.combo_step(1)
 		elif f == "wb":
-			self.toggle_blckd()
+			self.toggle_blckd(stdscr)
 		elif f == "acq":
 			self.do_acquire(stdscr, verify_after=False)
 		elif f == "acqver":
@@ -1959,8 +2041,16 @@ class App:
 
 	def require_acquire_fields(self) -> bool:
 		if not self.fields["case"].strip():
-			self.set_msg("Case number required", True)
+			self.fields["case"] = case_from_target_dir(
+				self.fields.get("target") or cwd_target()
+			)
+		if not self.fields["case"].strip():
+			self.set_msg("Case number required (-C or target directory name)", True)
 			self.focus = "case"
+			return False
+		if not self.fields["evidence"].strip():
+			self.set_msg("Evidence number required", True)
+			self.focus = "evidence"
 			return False
 		if not self.fields["examiner"].strip():
 			self.set_msg("Examiner required", True)
@@ -2046,7 +2136,6 @@ class App:
 				examiner_name=self.fields["examiner"].strip(),
 				notes=self.fields["notes"].strip(),
 				media_type=self.fields["media"],
-				media_flags=self.fields["flags"],
 				segment_size=self.fields["segment"],
 				compression=self.fields["compression"],
 				jobs=jobs_store(self.fields["jobs"]),
@@ -2056,19 +2145,21 @@ class App:
 				coreutils=self.cu,
 			)
 			imager.start_log()
-			run_lines(
+			acq_rc = run_lines(
 				stdscr, "Acquiring (mkewf)...", imager.acquire(), imager,
 				"Are you sure you want to abort the acquisition?",
+				auto_continue=bool(verify_after),
 			)
-			if verify_after and find_tool("chckewf"):
+			if verify_after and acq_rc == 0 and find_tool("chckewf"):
 				run_lines(
-					stdscr, "Verifying (chckewf)...", imager.verify(), imager,
+					stdscr, "Verifying (chckewf)...", imager.verify(write_report=True), imager,
 					"Are you sure you want to abort the verification?",
 				)
 			try:
-				imager.infos.write()
+				imager.write_infos()
 			finally:
 				imager.close_log()
+				imager.own_output()
 			self.fields["target"] = str(imager.target_file)
 		except TuiQuit:
 			raise
@@ -2122,6 +2213,7 @@ class App:
 				"Are you sure you want to abort the verification?",
 			)
 			insp.close_log()
+			insp.own_output()
 		except TuiQuit:
 			raise
 		except Exception as e:
@@ -2151,7 +2243,7 @@ def main_loop(stdscr, app: App) -> None:
 		old_term = None
 	try:
 		app.ensure_cu(stdscr, sudo=False)
-		app.init_blckd()
+		app.init_blckd(stdscr)
 		_main_keys(stdscr, app)
 	except (KeyboardInterrupt, TuiQuit):
 		pass
@@ -2238,7 +2330,7 @@ def _main_keys_loop(stdscr, app: App) -> None:
 			app.do_verify(stdscr)
 			continue
 		if ch == ord("b"):
-			app.toggle_blckd()
+			app.toggle_blckd(stdscr)
 			continue
 		if ch == ord("r"):
 			app.refresh_disks()
@@ -2340,7 +2432,7 @@ def _ensure_utf8_locale() -> None:
 		pass
 
 
-def run_tui(config: Config | None = None, title: str | None = None) -> int:
+def run_tui(config: Config | None = None, title: str | None = None, args=None) -> int:
 	if curses is None:
 		print(
 			"Need the curses module. On Debian stable: sudo apt install python3 python3-curses",
@@ -2353,6 +2445,8 @@ def run_tui(config: Config | None = None, title: str | None = None) -> int:
 		print("FallbackImager TUI needs a terminal (local, SSH, or a tty).", file=sys.stderr)
 		return 1
 	app = App(config or Config(), title)
+	if args is not None:
+		app.apply_cli_args(args)
 	atexit.register(stop_blckd, app)
 	try:
 		curses.wrapper(lambda stdscr: main_loop(stdscr, app))

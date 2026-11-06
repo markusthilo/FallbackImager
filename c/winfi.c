@@ -52,7 +52,7 @@
 #endif
 #define PATH_MAX 4096
 
-const char *VERSION = "0.1.0_2026-10-31";
+const char *VERSION = "0.1.0_2026-11-06";
 
 /* Dialog / control IDs. Negative IDs in layout() are static labels. */
 #define IDI_APPICON	2
@@ -245,6 +245,17 @@ static const char *exe_dir(char *dir, size_t n) {
 static int file_exists(const char *p) {
 	DWORD a = GetFileAttributesA(p);
 	return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static int source_is_device_path(const char *p) {
+	return p && (strncmp(p, "\\\\.\\", 4) == 0 || strncmp(p, "\\\\?\\", 4) == 0);
+}
+
+/* logical only for regular files; disks, volumes and partitions are physical. */
+static int flags_logical(const char *path) {
+	if (source_is_device_path(path))
+		return 0;
+	return file_exists(path);
 }
 
 static void tool_path(char *dst, size_t n, const char *dir,
@@ -468,6 +479,7 @@ static void save_config(HWND hwnd) {
 		"#\n"
 		"# [settings] is updated when a task starts and when the app closes.\n"
 		"# Case number, evidence number, source and target paths are not stored.\n"
+		"# Examiner, description and notes are last-run values.\n"
 		"\n"
 		"[definitions]\n"
 		"min_window = \"%dx%d\"\n"
@@ -1417,8 +1429,9 @@ static const char k_help_body[] =
 	"\r\n"
 	"Disks and volumes\r\n"
 	"Refresh the list, then click a disk, volume or partition to fill\r\n"
-	"Source, bytes per sector, media type and physical/logical flags.\r\n"
-	"File... can set Source to a file instead of a device.\r\n"
+	"Source, bytes per sector and media type. Flags (-M) are physical\r\n"
+	"for disks, volumes and partitions, logical only for files.\r\n"
+	"File... always opens a file picker for Source.\r\n"
 	"\r\n"
 	"Target\r\n"
 	"Output path without extension (.E01 is added). Browse target\r\n"
@@ -1437,8 +1450,9 @@ static const char k_help_body[] =
 	"Jobs (-j): worker threads. auto (0) uses max(3, CPUs/2).\r\n"
 	"Sectors/chunk (-b), bytes/sector (-P), segment size (-S).\r\n"
 	"A leading slash such as /40 splits the image into that many\r\n"
-	"segments. Retries (-r) on read errors. Media (-m) and Flags (-M)\r\n"
-	"are stored in the EWF header.\r\n"
+	"segments. Retries (-r) on read errors. Media (-m) is stored in\r\n"
+	"the EWF header. Flags (-M) are physical for disks and partitions,\r\n"
+	"logical only for files.\r\n"
 	"\r\n"
 	"Make EWF\r\n"
 	"Writes an EnCase 6 E01 image. MD5 is stored in the image.\r\n"
@@ -1448,7 +1462,8 @@ static const char k_help_body[] =
 	"the job fails.\r\n"
 	"\r\n"
 	"Make and check EWF\r\n"
-	"Writes the image, then checks it with chckewf.\r\n"
+	"Writes the image, then checks it with chckewf -w\r\n"
+	"(<target>.chck.txt and <target>.chck.json).\r\n"
 	"\r\n"
 	"Check EWF\r\n"
 	"Checks an existing image. Uses Target if set, otherwise asks\r\n"
@@ -1686,10 +1701,29 @@ static DWORD WINAPI worker_main(void *arg) {
 	return 0;
 }
 
+static int is_device_path(const char *p) {
+	/* \\.\PhysicalDriveN, \\.\X:, \\?\Volume{...} — not a file dialog path */
+	if (!p || !*p) return 0;
+	if (p[0] == '\\' && p[1] == '\\' && (p[2] == '.' || p[2] == '?') && p[3] == '\\')
+		return 1;
+	return 0;
+}
+
 static int browse_file(HWND hwnd, int save, char *dst, size_t n, const char *filter) {
 	OPENFILENAMEA of;
 	char buf[PATH_MAX];
-	snprintf(buf, sizeof(buf), "%s", dst);
+	char initdir[PATH_MAX];
+	DWORD attr;
+
+	memset(buf, 0, sizeof(buf));
+	initdir[0] = '\0';
+	if (dst && dst[0] && !is_device_path(dst)) {
+		attr = GetFileAttributesA(dst);
+		if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY))
+			snprintf(initdir, sizeof(initdir), "%s", dst);
+		else if (save || (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)))
+			snprintf(buf, sizeof(buf), "%s", dst);
+	}
 	memset(&of, 0, sizeof(of));
 	of.lStructSize = sizeof(of);
 	of.hwndOwner = hwnd;
@@ -1697,7 +1731,9 @@ static int browse_file(HWND hwnd, int save, char *dst, size_t n, const char *fil
 	of.nMaxFile = sizeof(buf);
 	of.lpstrFilter = filter;
 	of.nFilterIndex = 1;
-	of.Flags = OFN_PATHMUSTEXIST | (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
+	of.lpstrInitialDir = initdir[0] ? initdir : NULL;
+	of.Flags = OFN_EXPLORER | OFN_HIDEREADONLY | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST |
+		(save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
 	if (save) {
 		if (!GetSaveFileNameA(&of)) return 0;
 	} else {
@@ -2110,8 +2146,8 @@ static void build_cmds(HWND hwnd, job_t *j, int write_report) {
 	if (spc < 0) spc = 2;
 	media = (int)SendDlgItemMessage(hwnd, ID_MEDIA, CB_GETCURSEL, 0, 0);
 	if (media < 0) media = 0;
-	flags = (int)SendDlgItemMessage(hwnd, ID_FLAGS, CB_GETCURSEL, 0, 0);
-	if (flags < 0) flags = 0;
+	flags = flags_logical(source) ? 1 : 0;
+	SendDlgItemMessage(hwnd, ID_FLAGS, CB_SETCURSEL, flags, 0);
 
 	quote(qexe, sizeof(qexe), j->mkewf);
 	snprintf(j->cmd_mk, sizeof(j->cmd_mk), "%s -c %d -b %s -m %s -M %s",
@@ -2151,16 +2187,17 @@ static int start_job(HWND hwnd, int verify_only, int verify_after, int write_rep
 		MessageBoxA(hwnd, "Select a disk or source file.", "winfi", MB_OK | MB_ICONWARNING);
 		return 0;
 	}
+	if (!target[0]) {
+		SetFocus(GetDlgItem(hwnd, ID_TARGET));
+		MessageBoxA(hwnd, "Set a target path (without extension).", "winfi", MB_OK | MB_ICONWARNING);
+		return 0;
+	}
 	if (!verify_only && (!cas[0] || !exam[0] || !desc[0])) {
 		int focus = !cas[0] ? ID_CASE : (!exam[0] ? ID_EXAMINER : ID_DESC);
 		SetFocus(GetDlgItem(hwnd, focus));
 		MessageBoxA(hwnd,
 			"Case number, description and examiner name are required.",
 			"winfi", MB_OK | MB_ICONWARNING);
-		return 0;
-	}
-	if (!target[0]) {
-		MessageBoxA(hwnd, "Set a target path (without extension).", "winfi", MB_OK | MB_ICONWARNING);
 		return 0;
 	}
 	if (!ensure_parent_dirs(target)) {
@@ -2534,7 +2571,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {	/* 
 				refresh_disks(hwnd);
 			else if (id == ID_BROWSESRC) {
 				char p[PATH_MAX];
-				get_text(hwnd, ID_SOURCE, p, sizeof(p));
+				p[0] = '\0';
 				if (browse_file(hwnd, 0, p, sizeof(p), "All files\0*.*\0\0")) {
 					SetDlgItemTextA(hwnd, ID_SOURCE, p);
 					SendDlgItemMessage(hwnd, ID_FLAGS, CB_SETCURSEL, 1, 0);
@@ -2551,7 +2588,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {	/* 
 			else if (id == ID_START)
 				start_job(hwnd, 0, 0, 0);
 			else if (id == ID_VERIFY)
-				start_job(hwnd, 0, 1, 0);
+				start_job(hwnd, 0, 1, 1);
 			else if (id == ID_VERIFYONLY)
 				start_verify(hwnd);
 			else if (id == ID_HELP)
@@ -2569,8 +2606,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {	/* 
 				SetDlgItemTextA(hwnd, ID_SOURCE, d->path);
 				if (d->sector)
 					SetDlgItemInt(hwnd, ID_BPS, d->sector, FALSE);
-				SendDlgItemMessage(hwnd, ID_FLAGS, CB_SETCURSEL,
-					d->kind == KIND_PHYS ? 0 : 1, 0);
+				SendDlgItemMessage(hwnd, ID_FLAGS, CB_SETCURSEL, 0, 0);
 				if (d->dtype == DRIVE_CDROM)
 					SendDlgItemMessage(hwnd, ID_MEDIA, CB_SETCURSEL, 2, 0);
 				else if (d->dtype == DRIVE_REMOVABLE || _stricmp(d->bus, "USB") == 0)

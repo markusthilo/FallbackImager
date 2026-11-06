@@ -66,7 +66,7 @@
 
 #define _GNU_SOURCE
 
-const char *VERSION = "1.0.0_2026-10-31";
+const char *VERSION = "1.0.0_2026-11-06";
 
 #include <ctype.h>
 #include <endian.h>
@@ -1354,20 +1354,40 @@ static void segment_path(char *dst, size_t dstsz, const char *target, int number
 		die("target path too long");
 }
 
-static void overwrite_status(const mkewf_t *m, const char *msg) {
-	if (m->stdout_tty)
-		printf("\r%s\033[K", msg);
-	else
-		printf("%s\n", msg);
+/* write() so a pipe (Linux TUI) sees each progress line; fflush as well. */
+static void stdout_write(const char *s) {
+	size_t n, off = 0;
+	if (!s || !s[0]) return;
+	n = strlen(s);
+	while (off < n) {
+		ssize_t w = write(STDOUT_FILENO, s + off, n - off);
+		if (w < 0) {
+			if (errno == EINTR) continue;
+			fputs(s, stdout);
+			break;
+		}
+		if (w == 0) break;
+		off += (size_t)w;
+	}
 	fflush(stdout);
 }
 
-static void keep_status(const mkewf_t *m, const char *msg) {
+static void overwrite_status(const mkewf_t *m, const char *msg) {
+	char buf[PATH_MAX + 32];
 	if (m->stdout_tty)
-		printf("\r\033[K%s\n", msg);
+		snprintf(buf, sizeof(buf), "\r%s\033[K", msg);
 	else
-		printf("%s\n", msg);
-	fflush(stdout);
+		snprintf(buf, sizeof(buf), "%s\n", msg);
+	stdout_write(buf);
+}
+
+static void keep_status(const mkewf_t *m, const char *msg) {
+	char buf[PATH_MAX + 32];
+	if (m->stdout_tty)
+		snprintf(buf, sizeof(buf), "\r\033[K%s\n", msg);
+	else
+		snprintf(buf, sizeof(buf), "%s\n", msg);
+	stdout_write(buf);
 }
 
 /* Create <target>.E0n, write file header, header/header2, volume. */
@@ -2052,12 +2072,12 @@ static void print_status(mkewf_t *m, uint64_t done_bytes, int force) {
 		snprintf(line, sizeof(line), "...acquired %d%% of %s, ETA: %s %c", pct, t, eta, sp);
 		overwrite_status(m, line);
 	}
+	fflush(stdout);
 }
 
 static void clear_progress(int tty) {
 	if (!tty) return;
-	fputs("\r                                                                                \r\033[K", stdout);
-	fflush(stdout);
+	stdout_write("\r                                                                                \r\033[K");
 }
 
 static void *progress_main(void *arg) {
@@ -2082,8 +2102,10 @@ static void *progress_main(void *arg) {
 			wake_pipeline(m);
 			continue;
 		}
-		if (!m->progress_stop)
+		if (!m->progress_stop) {
 			print_status(m, atomic_load_explicit(&m->done_bytes, memory_order_relaxed), 0);
+			fflush(stdout);
+		}
 	}
 	return NULL;
 }

@@ -12,14 +12,79 @@ CONFIG_HEAD = """\
 # Copied to ~/.config/fallbackimager/config.toml on first launch.
 #
 # [definitions] is not changed by the application.
-#   target_path: used when Target is an existing directory.
-#     %C = case (-C), %E = evidence (-E), %D or %d = description (-D)
-#     Slashes in the template create extra directories under the parent.
-#   start_writeblocker: true starts the TUI with blckd on, false starts off.
+#
+#   target_path
+#     Used when Target is an existing directory. That directory name is
+#     the case number. This template is created under it (no .E01).
+#     Slashes make extra folders.
+#     Placeholders:
+#       %C        case number
+#       %E        evidence number
+#       %D or %d  description
+#       %e        examiner name
+#       %%        a literal %
+#     Example: "%E_%D_backup/%E_%D"
+#
+#   start_writeblocker
+#     true   TUI and --mkewf start with blckd on (sudo if you are not root)
+#     false  start with blckd off
+#     The TUI bottom switch can change this for the session only.
+#     Leaving the TUI always stops blckd. --mkewf stops blckd when the
+#     job ends. This is not a hardware write-blocker. New disks and
+#     partitions are set read-only while it is on. Devices already
+#     attached stay as they are.
 #
 # [settings] is updated when a task starts and when the app closes.
-# Case number, evidence number, source and target paths are not stored.
-
+# Case number, evidence number, description, source and target paths
+# are not stored. Media flags: physical for disks and partitions,
+# logical only for files.
+#
+#   examiner_name
+#     Examiner stored in the EWF header (-e). Empty string: the TUI
+#     uses the login name in uppercase.
+#
+#   notes
+#     Optional notes in the EWF header (-N), for example the write
+#     blocker used. Empty string is allowed.
+#
+#   compression
+#     mkewf zlib/libdeflate level (-c): integer 0 to 12.
+#     0 = none, 1 = fastest, 6 = default, 12 = slowest.
+#
+#   jobs
+#     Worker threads for mkewf and chckewf (-j).
+#     0     auto: half the CPU threads, but at least 3
+#     N     that many threads (positive integer)
+#     /n    CPU threads divided by n
+#
+#   sectors_per_chunk
+#     Sectors per compressed chunk (-b). Default 64.
+#     Allowed: 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192,
+#     16384, 32768. 0 omits -b (mkewf then uses 64).
+#
+#   bytes_per_sector
+#     Bytes per sector (-P). Default 512. 0 omits -P (mkewf detects,
+#     then 512).
+#
+#   segment_size
+#     E01 segment size (-S).
+#     /n     split the image into n segments (default /40)
+#     /1     one segment
+#     1GiB, 2GiB, 4GiB, or bytes / KiB / MiB / GiB / TiB
+#     Size is rounded to a multiple of 1 GiB. Minimum is 1 GiB, or
+#     the whole image if it is smaller.
+#
+#   read_error_retries
+#     Read retries after a source error (-r). Default 2. 0 means do
+#     not retry.
+#
+#   media
+#     Media type in the EWF header (mkewf -m, FallbackImager
+#     --media_type; CLI short -m is --mkewf):
+#     fixed, removable, optical, memory
+#     The TUI sets optical for CD/DVD and fixed for disks and
+#     partitions when you pick a source; you can still change it.
+#
 """
 
 DEFAULT_DEFINITIONS = {
@@ -29,7 +94,6 @@ DEFAULT_DEFINITIONS = {
 
 DEFAULT_SETTINGS = {
 	"examiner_name": "",
-	"description": "",
 	"notes": "",
 	"compression": 6,
 	"jobs": 0,
@@ -38,7 +102,6 @@ DEFAULT_SETTINGS = {
 	"segment_size": "/40",
 	"read_error_retries": 2,
 	"media": "fixed",
-	"flags": "physical",
 }
 
 
@@ -60,6 +123,8 @@ def _as_bool(value, default: bool = False) -> bool:
 def _toml_value(value) -> str:
 	if isinstance(value, bool):
 		return "true" if value else "false"
+	if isinstance(value, (list, tuple)):
+		return "[" + ", ".join(_toml_value(v) for v in value) + "]"
 	if isinstance(value, int) and not isinstance(value, bool):
 		return str(value)
 	if isinstance(value, float):
@@ -111,6 +176,42 @@ def format_target_path(tmpl: str, case: str, evidence: str, description: str, ex
 	rel = "".join(out).strip("/")
 	parts = [p for p in rel.split("/") if p and p != "."]
 	return Path(*parts) if parts else Path("%E_%D")
+
+
+def _is_ewf_suffix(path: Path) -> bool:
+	suf = path.suffix
+	return (
+		len(suf) == 4
+		and suf[1] in "Ee"
+		and suf[2].isalnum()
+		and suf[3].isalnum()
+	)
+
+
+def case_from_target_dir(dest: Path | str | None) -> str:
+	"""Case number from the target directory name when -C is omitted.
+
+	Existing directory or block device: that name.
+	Existing file or *.E01 path: the parent directory name.
+	A path that does not exist yet: the last component (the case folder).
+	"""
+	p = Path(dest).expanduser() if dest else Path.cwd()
+	try:
+		p = p.resolve()
+	except OSError:
+		pass
+	try:
+		if p.exists() and p.is_file():
+			p = p.parent
+		elif not p.exists() and _is_ewf_suffix(p):
+			p = p.parent
+	except OSError:
+		if p.parent and p.parent != p:
+			p = p.parent
+	name = p.name
+	if name in (".", ".."):
+		name = ""
+	return name or ""
 
 
 class Config:
@@ -233,7 +334,6 @@ class Config:
 			"\n"
 			"[settings]\n"
 			'examiner_name = ""\n'
-			'description = ""\n'
 			'notes = ""\n'
 			"compression = 6\n"
 			"jobs = 0\n"
@@ -242,7 +342,6 @@ class Config:
 			'segment_size = "/40"\n'
 			"read_error_retries = 2\n"
 			'media = "fixed"\n'
-			'flags = "physical"\n'
 		)
 
 	def target_path_template(self) -> str:
@@ -315,6 +414,14 @@ class Settings:
 				except (TypeError, ValueError):
 					value = DEFAULT_SETTINGS[key]
 			lines.append(f"{key} = {_toml_value(value)}")
+		for extra in ("fallbackup", "fallbackup_settings"):
+			obj = getattr(self._config, extra, None)
+			data = _as_dict(obj)
+			if not data:
+				continue
+			lines += ["", f"[{extra}]"]
+			for key, value in data.items():
+				lines.append(f"{key} = {_toml_value(value)}")
 		lines.append("")
 		return "\n".join(lines)
 
