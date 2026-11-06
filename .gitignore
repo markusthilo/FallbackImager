@@ -6,6 +6,7 @@ build/
 winfi/
 bin/
 *.log
+*.zip
 *.img
 *.E??
 *.e??
