@@ -80,10 +80,12 @@
 #     partitions when you pick a source; you can still change it.
 
 [definitions]
+
 target_path = "%E_%D_backup/%E_%D"
 start_writeblocker = true
 
 [settings]
+
 examiner_name = ""
 notes = ""
 compression = 6
@@ -93,4 +95,3 @@ bytes_per_sector = 512
 segment_size = "/40"
 read_error_retries = 2
 media = "fixed"
-

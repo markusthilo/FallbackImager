@@ -1420,26 +1420,23 @@ class App:
 			self.cu = CoreUtils(sudo=False)
 		if not sudo or self.cu.has_sudo():
 			return True
+		if CoreUtils.i_am_root():
+			return True
 		if CoreUtils.no_pw_sudo():
 			try:
 				self.cu.set_sudo()
 				return True
 			except OSError:
 				pass
-		for attempt, prompt in enumerate(
-			("sudo password", "Wrong password, try again", "Last try")
-		):
-			pw = modal_text(stdscr, "sudo", prompt + ":", password=True)
-			if pw is None:
-				return False
-			try:
-				self.cu.set_sudo(password=pw)
-				return True
-			except OSError:
-				if attempt >= 2:
-					self.set_msg("sudo failed", True)
-					return False
-		return False
+		pw = modal_text(stdscr, "sudo", "sudo password:", password=True)
+		if pw is None:
+			return False
+		try:
+			self.cu.set_sudo(password=pw)
+			return True
+		except OSError:
+			self.set_msg("sudo failed", True)
+			return False
 
 	def ensure_source_access(self, stdscr, source: str) -> bool:
 		"""Ask for sudo only when the current user cannot read the source."""

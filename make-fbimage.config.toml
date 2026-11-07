@@ -5,20 +5,18 @@
 #   /etc/fallbackimager/make-fbimage.config.toml
 #   this file in the project directory (development)
 #
-# [defaults] Debian tree, GPT layout, debootstrap cache, image path/size
-# -i/--image and -t/--target are not stored; -i is this run only.
-# image_size is used only for -i without -t (override with -s).
+# [defaults] Debian tree, GPT layout, debootstrap cache
+# Target (image file or whole disk, not a partition) is a positional
+# argument, not stored. A data partition is offered only for a disk.
 # [mkewf]    acquire defaults stored on the boot image
 # [chckewf]  verify after mkewf (fallbackup.py)
 
 [defaults]
 
 	root_name = "FALLBACKIMAGER"
-	image_size = "4GiB"
 	efi_size = "1GiB"
 	root_size = "1GiB"
 	bu_name = "BACKUP"
-	bu_size = "rest"
 	bu_fs = "ntfs"
 	url = "http://deb.debian.org/debian"
 	release = "stable"
@@ -68,12 +66,11 @@
 		"locales",
 		"ca-certificates",
 	]
-	image = "/tmp/fbimage.raw"
 
 [mkewf]
 
 	examiner_name = ""
-	notes = "Backup created with mkewf / FallbackImager"
+	notes = "Backup created with FallbackImager"
 	segment_size = "/40"
 	compression = "6"
 	block_size = "512"

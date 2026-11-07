@@ -5,8 +5,9 @@ import atexit
 import os
 import signal
 from pathlib import Path
-from time import sleep
-from subprocess import DEVNULL, Popen
+from select import select
+from time import monotonic, sleep
+from subprocess import DEVNULL, PIPE
 from getpass import getuser
 from collections.abc import Generator
 from . import CoreUtils, LoopDevice
@@ -210,6 +211,12 @@ class Disk:
 		cmd.append(f"{part}")
 		self._cu.run(cmd)
 
+	@staticmethod
+	def _pos(size: Size | str | int) -> str:
+		"""parted start/end as whole MiB (avoids Size.string rounding down)."""
+		mib = max(1, (int(Size(size)) + (1 << 20) - 1) >> 20)
+		return "%dMiB" % mib
+
 	def init_as_boot(self,
 		name: str = "FALLBACKIMAGER",
 		efi_size: Size | str = "1GiB",
@@ -218,25 +225,36 @@ class Disk:
 		bu_fs: str = "ntfs",
 		with_data: bool = False,
 	) -> tuple[Path, Path, Path | None]:
-		"""GPT: EFI, system, and optionally a data partition for mkewf."""
+		"""GPT: EFI, system, and optionally a data partition for mkewf.
+
+		efi_size and root_size are partition sizes. EFI starts at 1MiB.
+		Without a data partition, root_size 100% (or empty) uses the rest
+		of the disk; any other root_size is an explicit end.
+		"""
+		gap = Size("1MiB")
 		efi_size = efi_size if isinstance(efi_size, Size) else Size(efi_size)
+		efi_end = gap + efi_size
+		self.run_parted(["mklabel", "gpt"])
+		self.run_parted(["mkpart", "EFI", "fat32", "1MiB", self._pos(efi_end)])
+		self.run_parted(["set", "1", "esp", "on"])
+		efi_part = self.wait_new_partition()
 		if with_data:
 			if root_size in (None, "", "100%"):
 				raise ValueError("A data partition needs a root size less than 100%")
 			root_size = root_size if isinstance(root_size, Size) else Size(root_size)
-		self.run_parted(["mklabel", "gpt"])
-		efi_end = efi_size.string(precision=0)
-		self.run_parted(["mkpart", "EFI", "fat32", "1MiB", efi_end])
-		self.run_parted(["set", "1", "esp", "on"])
-		efi_part = self.wait_new_partition()
-		if with_data:
-			root_end = (efi_size + root_size).string(precision=0)
-			self.run_parted(["mkpart", "system", "ext4", efi_end, root_end])
+			root_end = efi_end + root_size
+			self.run_parted(["mkpart", "system", "ext4", self._pos(efi_end), self._pos(root_end)])
 			root_part = self.wait_new_partition({efi_part})
-			self.run_parted(["mkpart", "data", bu_fs, root_end, "100%"])
+			self.run_parted(["mkpart", "data", bu_fs, self._pos(root_end), "100%"])
 			bu_part = self.wait_new_partition({efi_part, root_part})
+		elif root_size in (None, "", "100%"):
+			self.run_parted(["mkpart", "system", "ext4", self._pos(efi_end), "100%"])
+			root_part = self.wait_new_partition({efi_part})
+			bu_part = None
 		else:
-			self.run_parted(["mkpart", "system", "ext4", efi_end, "100%"])
+			root_size = root_size if isinstance(root_size, Size) else Size(root_size)
+			root_end = efi_end + root_size
+			self.run_parted(["mkpart", "system", "ext4", self._pos(efi_end), self._pos(root_end)])
 			root_part = self.wait_new_partition({efi_part})
 			bu_part = None
 		self.run_mkfs(efi_part, "fat32", "EFI")
@@ -311,11 +329,11 @@ class Installer:
 		self._fb = config if config else MakeFbimageConfig()
 		inst = self._fb.defaults
 		self.name = name or inst.get("root_name") or "FALLBACKIMAGER"
-		self.efi_size = efi_size or inst.get("efi_size") or inst.get("ewf_size") or "1GiB"
+		self.efi_size = efi_size or inst.get("efi_size") or "1GiB"
 		self.root_size = root_size or inst.get("root_size") or "8GiB"
 		self.bu_name = bu_name or inst.get("bu_name") or "DATA"
 		self.bu_fs = (bu_fs or inst.get("bu_fs") or "ntfs").lower()
-		self.with_data = bool(with_data) or MakeFbimageConfig.has_data_partition(inst.get("bu_size"))
+		self.with_data = bool(with_data)
 		self.debian_path = Path(inst.get("local_debootstrap") or "/var/cache/debootstrap")
 		self.debian_release = inst.get("release") or "stable"
 		self.debian_url = inst.get("url") or "http://deb.debian.org/debian"
@@ -346,8 +364,11 @@ class Installer:
 				self._cu.unmount_if_mounted(part)
 
 	def init_disk(self, disk: Path | str) -> Path:
-		"""Initialize device to use as bootable disk"""
+		"""Initialize a whole disk as bootable media. Partitions are refused."""
 		self.disk = Path(disk).resolve()
+		parent = self._cu.get_rootdev_of(self.disk)
+		if self._cu.is_partition(self.disk) or (parent and parent.resolve() != self.disk):
+			raise ValueError("Need a whole disk, not a partition: %s" % self.disk)
 		self.efi_partition, self.root_partition, self.bu_partition = Disk(self.disk, coreutils=self._cu).init_as_boot(
 			name = self.name,
 			efi_size = self.efi_size,
@@ -358,27 +379,24 @@ class Installer:
 		)
 		return self.disk
 
-	def init_image(self, image: Path | str, image_size: Size | None = None, disk: Path | str | None = None) -> Path:
-		"""Initialize image and loop device"""
-		if disk:
-			self.disk = Path(disk).resolve()
-		if image_size:
-			self.image_size = Size(image_size)
-		elif disk:
-			self.image_size = self._cu.get_blockdev_size(self.disk)
-		else:
-			raise ValueError("Either disk or image_size must be provided")
+	@staticmethod
+	def min_image_size(efi_size: Size | str, root_size: Size | str) -> Size:
+		"""Smallest GPT image that holds EFI and root at the given sizes."""
+		return Size("1MiB") + Size(efi_size) + Size(root_size) + Size("1MiB")
+
+	def init_image(self, image: Path | str, image_size: Size | str) -> Path:
+		"""Initialize image file and loop device (EFI + root, no data partition)."""
+		self.image_size = Size(image_size)
 		self.image = Path(image).expanduser().resolve()
-		self.image.parent.mkdir(parents=True, exist_ok=True)
-		self.image.open("wb").truncate(int(self.image_size))
-		self._loop = LoopDevice(self.image)
+		self._cu.truncate_file(self.image, int(self.image_size))
+		self._loop = LoopDevice(self.image, coreutils=self._cu)
 		self.efi_partition, self.root_partition, self.bu_partition = Disk(self._loop.dev, coreutils=self._cu).init_as_boot(
 			name = self.name,
 			efi_size = self.efi_size,
-			root_size = self.root_size if self.with_data else "100%",
+			root_size = self.root_size,
 			bu_name = self.bu_name,
 			bu_fs = self.bu_fs,
-			with_data = self.with_data,
+			with_data = False,
 		)
 		return self._loop.dev
 
@@ -391,6 +409,7 @@ class Installer:
 		"""
 		self._drop_automounts()
 		root_mnt = self.root_mnt or Path("/mnt/fallbackimager")
+		self._cu.unmount_path(root_mnt)
 		self.root_mnt = self._cu.mount(self.root_partition, mnt=root_mnt, ro=False)
 		efi_dir = self.root_mnt / "boot" / "efi"
 		self._cu.mkdir(efi_dir, parents=True, chown=False)
@@ -760,14 +779,88 @@ fi
 		if exceptions:
 			raise Exception("Errors occured while unmounting:\n" + "\n".join(f"{type(e).__name__}: {e}" for e in exceptions))
 
+	@staticmethod
+	def _dd_progress(raw: str, total: int) -> str:
+		"""Turn a GNU dd status=progress line into an ASCII indicator."""
+		parts = raw.split()
+		copied = int(parts[0]) if parts and parts[0].isdigit() else None
+		speed = raw.rsplit(",", 1)[-1].strip() if "," in raw else ""
+		if copied is None:
+			return raw
+		if total > 0:
+			pct = min(100, int(100 * copied / total))
+			width = 20
+			fill = min(width, (pct * width) // 100)
+			tip = ">" if fill < width else ""
+			bar = "=" * fill + tip + " " * (width - fill - len(tip))
+			return "%3d%% [%s] %s/%s %s" % (
+				pct,
+				bar,
+				Size(copied).string(precision=1),
+				Size(total).string(precision=1),
+				speed,
+			)
+		return "%s copied %s" % (Size(copied).string(precision=1), speed)
+
 	def dd(self, bs: Size | str = "4M") -> Generator[str, ...]:
-		"""Run dd command to copy image to disk"""
+		"""Copy image to disk. Yields a progress line about once per second."""
 		if self.image is None or self.disk is None:
 			raise ValueError("dd needs an image and a target disk")
 		if Path(self.image).resolve() == Path(self.disk).resolve():
 			raise ValueError("Refusing to dd image onto itself: %s" % self.image)
 		if isinstance(bs, Size):
 			bs = bs.string(precision=0)
-		proc = self._cu.popen(["dd", f"if={self.image}", f"of={self.disk}", f"bs={bs}", "conv=fsync", "status=progress"])
-		for line in proc.stdout:
-			yield line.strip()
+		total = int(self.image_size) if self.image_size else Path(self.image).stat().st_size
+		proc = self._cu.popen(
+			["dd", f"if={self.image}", f"of={self.disk}", f"bs={bs}", "conv=fsync", "status=progress"],
+			stdout=DEVNULL,
+			stderr=PIPE,
+			text=False,
+		)
+		err = proc.stderr
+		fd = err.fileno() if err else None
+		buf = b""
+		last_raw = ""
+		last_fmt = self._dd_progress("0 bytes copied, 0 s, 0 B/s", total)
+		spin = "|/-\\"
+		tick = 0
+		eof = fd is None
+		next_tick = monotonic()
+		while True:
+			timeout = max(0.0, next_tick - monotonic())
+			ready = []
+			if not eof and fd is not None:
+				ready, _, _ = select([fd], [], [], timeout)
+			elif timeout:
+				select([], [], [], timeout)
+			if ready:
+				chunk = os.read(fd, 4096)
+				if not chunk:
+					eof = True
+				else:
+					buf += chunk.replace(b"\r", b"\n")
+					while b"\n" in buf:
+						raw, buf = buf.split(b"\n", 1)
+						line = raw.decode("utf-8", "replace").strip()
+						if not line:
+							continue
+						last_raw = line
+						last_fmt = self._dd_progress(line, total)
+				if not eof:
+					continue
+			tail = buf.decode("utf-8", "replace").strip()
+			buf = b""
+			if tail:
+				last_raw = tail
+				last_fmt = self._dd_progress(tail, total)
+			yield "%s %s" % (spin[tick % 4], last_fmt)
+			tick += 1
+			next_tick = monotonic() + 1.0
+			if eof:
+				break
+		rc = proc.wait()
+		if rc != 0:
+			raise ChildProcessError("dd failed (exit %s)%s" % (
+				rc,
+				(": " + last_raw) if last_raw else "",
+			))

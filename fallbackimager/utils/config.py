@@ -517,24 +517,22 @@ class FallbackupSettings(Settings):
 MAKE_FBIMAGE_HEAD = """\
 # Defaults for make-fbimage
 # CLI flags override these values and are written back to this file.
-# -i/--image and -t/--target are not stored; -i is this run only.
-# image_size is used only for -i without -t (override with -s).
+# The target (image file or whole disk, not a partition) is a positional
+# argument and is not stored. A data partition is offered only for a disk.
 # Looked up in this order:
 #   ~/.config/fallbackimager/make-fbimage.config.toml
 #   /etc/fallbackimager/make-fbimage.config.toml
 #   make-fbimage.config.toml in the project directory (development)
 #
-# [defaults] Debian tree, GPT layout, debootstrap cache, image path/size
+# [defaults] Debian tree, GPT layout, debootstrap cache
 # [mkewf]    acquire defaults stored on the boot image
 # [chckewf]  verify after mkewf (fallbackup.py)
 """
 MAKE_FBIMAGE_DEFAULTS = {
 	"root_name": "FALLBACKIMAGER",
-	"image_size": "4GiB",
 	"efi_size": "1GiB",
-	"root_size": "100%",
+	"root_size": "1GiB",
 	"bu_name": "DATA",
-	"bu_size": 0,
 	"bu_fs": "ntfs",
 	"url": "http://deb.debian.org/debian",
 	"release": "stable",
@@ -567,11 +565,10 @@ MAKE_FBIMAGE_DEFAULTS = {
 		"python3", "libdeflate0", "e2fsprogs", "ntfs-3g", "exfatprogs",
 		"dosfstools", "locales", "ca-certificates",
 	],
-	"image": "/tmp/fbimage.raw",
 }
 MAKE_FBIMAGE_MKEWF_DEFAULTS = {
 	"examiner_name": "",
-	"notes": "Backup created with mkewf / FallbackImager",
+	"notes": "Backup created with FallbackImager",
 	"segment_size": "/40",
 	"compression": "6",
 	"block_size": "512",
@@ -611,7 +608,8 @@ class MakeFbimageConfig:
 		if path.is_file():
 			data = loads(path.read_text())
 			obj.defaults.update(data.get("defaults") or data.get("install") or {})
-			obj.defaults.pop("target", None)
+			for drop in ("target", "image", "image_size", "bu_size"):
+				obj.defaults.pop(drop, None)
 			obj.mkewf.update(data.get("mkewf") or {})
 			obj.chckewf.update(data.get("chckewf") or {})
 		obj.install = obj.defaults
@@ -636,12 +634,6 @@ class MakeFbimageConfig:
 	def ck(self, key: str, default=None):
 		value = self.chckewf.get(key, default)
 		return default if value in (None, "") else value
-
-	@staticmethod
-	def has_data_partition(bu_size) -> bool:
-		if bu_size in (None, "", 0, False):
-			return False
-		return str(bu_size).strip().lower() not in ("0", "0b", "0mib", "0gib", "0tib")
 
 	def image_bundle_toml(self, keymap: str, examiner: str) -> str:
 		"""config.toml copied onto the boot image for fallbackup.py."""
@@ -747,12 +739,8 @@ class MakeFbimageConfig:
 			value = getattr(args, arg_name, None)
 			if value is not None:
 				self.defaults[key] = self._store_value(value)
-		if getattr(args, "size", None) is not None and getattr(args, "target", None) is None:
-			self.defaults["image_size"] = self._store_value(args.size)
 		if getattr(args, "examiner", None) is not None:
 			self.mkewf["examiner_name"] = args.examiner
-		if getattr(args, "data", False) and not self.has_data_partition(self.defaults.get("bu_size")):
-			self.defaults["bu_size"] = "rest"
 
 	def generate_text(self) -> str:
 		lines = [MAKE_FBIMAGE_HEAD.rstrip(), "", "[defaults]", ""]
@@ -760,7 +748,7 @@ class MakeFbimageConfig:
 			k for k in self.defaults if k not in MAKE_FBIMAGE_DEFAULTS
 		]
 		for key in keys:
-			if key not in self.defaults or key == "target":
+			if key not in self.defaults or key in ("target", "image", "image_size", "bu_size"):
 				continue
 			if key == "debootstrap_include":
 				lines.append("	# minbase extras for fallbackup.py. Signed shim/grub are")

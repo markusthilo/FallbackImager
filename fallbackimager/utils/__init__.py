@@ -37,8 +37,11 @@ class CoreUtils:
 	@staticmethod
 	def no_pw_sudo() -> bool:
 		"""Return True if sudo does not need password"""
-		ret = run(["sudo", "-n", "whoami"], capture_output=True, text=True)
-		return not ret.stderr
+		try:
+			ret = run(["sudo", "-n", "whoami"], capture_output=True, text=True)
+		except FileNotFoundError:
+			return False
+		return ret.returncode == 0 and ret.stdout.strip() == "root"
 
 	@staticmethod
 	def are_readable(paths: list[Path | str]) -> bool:
@@ -398,7 +401,7 @@ class CoreUtils:
 		raise OSError("Password for sudo does not work")
 
 	def ensure_sudo(self) -> bool:
-		"""Enable sudo. Ask for a password at most three times."""
+		"""Enable sudo. Ask for a password at most once. No-op if already root."""
 		if self.i_am_root() or self.has_sudo():
 			return True
 		if self.no_pw_sudo():
@@ -407,23 +410,29 @@ class CoreUtils:
 				return True
 			except OSError:
 				pass
-		for prompt in ("sudo password: ", "Wrong password, try again: ", "Last try: "):
-			try:
-				self.set_sudo(password=getpass(prompt))
-				return True
-			except (OSError, EOFError, KeyboardInterrupt):
-				continue
-		return False
+		try:
+			self.set_sudo(password=getpass("sudo password: "))
+			return True
+		except (OSError, EOFError, KeyboardInterrupt):
+			return False
+
+	@classmethod
+	def with_root(cls) -> "CoreUtils":
+		"""Privileged commands: no sudo if already root, else sudo (password at most once)."""
+		cu = cls(sudo=False)
+		if cls.i_am_root():
+			return cu
+		if not cu.ensure_sudo():
+			raise OSError("Root privileges required")
+		return cu
 
 	def _use_root(self, as_root: bool | None) -> bool:
-		"""Whether to prefix sudo. Already-root never uses a sudo wrapper."""
+		"""Whether to prefix sudo. Already-root and sudo=False never wrap sudo."""
 		if self.i_am_root():
 			return False
-		if as_root is False:
+		if as_root is False or not self._sudo:
 			return False
-		if as_root is True:
-			return True
-		return bool(self._sudo)
+		return True
 
 	def _root_argv(self, cmd: list[str], feed_password: bool) -> list[str]:
 		"""sudo argv. Cached ticket uses -n. Password is fed with -S, never -k."""
@@ -434,6 +443,17 @@ class CoreUtils:
 			argv.append("-n")
 		argv.extend(f"{arg}" for arg in cmd)
 		return argv
+
+	@staticmethod
+	def _strip_sudo_prompt(stderr: str) -> str:
+		"""Drop sudo's password prompt; it is not a command error."""
+		keep = []
+		for line in (stderr or "").splitlines():
+			s = line.strip()
+			if s.startswith("[sudo] password for "):
+				continue
+			keep.append(line)
+		return "\n".join(keep)
 
 	def popen(self, cmd: list[str],
 			stdout: int | None = PIPE,
@@ -451,9 +471,8 @@ class CoreUtils:
 		"""
 		plain = [f"{arg}" for arg in cmd]
 		use_root = self._use_root(as_root)
-		feed = bool(use_root and self._password and (
-			not self._sudo_cached or start_new_session
-		))
+		# Always feed a stored password. sudo -n after -S often has no tty ticket.
+		feed = bool(use_root and self._password)
 		argv = self._root_argv(plain, feed) if use_root else plain
 		proc = Popen(
 			argv,
@@ -476,12 +495,16 @@ class CoreUtils:
 		return proc
 
 	def run(self, cmd: list[str], as_root: bool | None = None) -> tuple[str, str]:
-		"""Run command. as_root=False never uses sudo."""
+		"""Run command. as_root=False never uses sudo.
+
+		A stored password is always fed with -S. sudo -n after -S has no
+		tty ticket and expires during a long copy (Debian tree).
+		"""
 		plain = [f"{arg}" for arg in cmd]
 		if not self._use_root(as_root):
 			ret = run(plain, capture_output=True, text=True)
 			return ret.stdout, ret.stderr
-		feed = bool(self._password) and not self._sudo_cached
+		feed = bool(self._password)
 		if feed:
 			ret = run(
 				self._root_argv(plain, True),
@@ -489,20 +512,12 @@ class CoreUtils:
 				capture_output=True,
 				text=True,
 			)
-			if ret.returncode == 0:
-				self._sudo_cached = True
-			return ret.stdout, ret.stderr
-		ret = run(self._root_argv(plain, False), capture_output=True, text=True)
-		if ret.returncode != 0 and self._password:
-			ret = run(
-				self._root_argv(plain, True),
-				input=f"{self._password}\n",
-				capture_output=True,
-				text=True,
-			)
-			if ret.returncode == 0:
-				self._sudo_cached = True
-		return ret.stdout, ret.stderr
+		else:
+			ret = run(self._root_argv(plain, False), capture_output=True, text=True)
+		if ret.returncode == 0:
+			self._sudo_cached = True
+			return ret.stdout, self._strip_sudo_prompt(ret.stderr)
+		return ret.stdout, ret.stderr or ("command failed with status %s" % ret.returncode)
 
 	def _sudo_works(self) -> bool:
 		"""Return True if given sudo password is correct"""
@@ -601,6 +616,41 @@ class CoreUtils:
 			self.chown(path)
 		return Path(path)
 
+	def truncate_file(self, path: Path | str, size: int) -> Path:
+		"""Create or resize a regular file as the current user.
+
+		A leftover in sticky /tmp that this user does not own cannot be
+		overwritten, even by root (fs.protected_regular). Remove it, then
+		create a new file. Refuses block devices.
+		"""
+		path = Path(path).expanduser()
+		if path.exists() and (path.is_block_device() or path.is_char_device()):
+			raise ValueError("Refusing to truncate device: %s" % path)
+		try:
+			path.parent.mkdir(parents=True, exist_ok=True)
+		except PermissionError:
+			self.mkdir(path.parent, parents=True, chown=False)
+
+		def _create() -> None:
+			with path.open("wb") as fh:
+				fh.truncate(int(size))
+
+		try:
+			_create()
+			return path
+		except PermissionError:
+			pass
+		try:
+			path.unlink(missing_ok=True)
+		except PermissionError:
+			if not self.i_am_root() and not self.has_sudo():
+				raise
+			stdout, stderr = self.run(["rm", "-f", f"{path}"], as_root=True)
+			if stderr:
+				raise ChildProcessError(stderr)
+		_create()
+		return path
+
 	def write_text(self, text: str, path: Path | str, as_root: bool | None = None) -> Path:
 		"""Write text to path. Uses sudo cp when root is required."""
 		path = Path(path)
@@ -631,6 +681,26 @@ class CoreUtils:
 				stdout, stderr = self.run(["umount", "-l", f"{mp}"], as_root=True)
 				if stderr:
 					raise ChildProcessError(stderr)
+
+	def unmount_path(self, mnt: Path | str, lazy: bool = True) -> None:
+		"""Unmount this directory if it is a mount (including nested mounts).
+
+		A leftover /mnt/fallbackimager from a previous run is often a stale
+		mount of a partition that was just rewritten, so chown/mkdir hit EIO.
+		"""
+		mnt = Path(mnt)
+		try:
+			is_mnt = mnt.is_mount()
+		except OSError:
+			is_mnt = True
+		if not is_mnt:
+			return
+		cmd = ["umount", "-R", f"{mnt}"]
+		if lazy:
+			cmd.insert(1, "-l")
+		stdout, stderr = self.run(cmd, as_root=True)
+		if stderr and "not mounted" not in stderr.lower() and not lazy:
+			raise ChildProcessError(stderr)
 
 	def mount(self, part: Path | str, mnt: Path | str | None = None, ro: bool = False) -> Path:
 		"""Create dir to mount and mount given partition"""
@@ -672,7 +742,9 @@ class CoreUtils:
 				except:
 					raise OSError("Cannot create mountpoint")
 		else:
-			mnt = self.mkdir(mnt, parents=True)
+			mnt = Path(mnt)
+			self.unmount_path(mnt)
+			mnt = self.mkdir(mnt, parents=True, chown=False)
 		cmd = ["mount", "-o"]
 		if self.get_fs(part) in ("ntfs", "exfat", "vfat"):
 			cmd.append("ro,umask=0222" if ro else "rw,umask=0000")

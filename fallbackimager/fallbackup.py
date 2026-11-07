@@ -49,6 +49,15 @@ def _ask(prompt: str) -> str:
 	return input(prompt).strip()
 
 
+def _show_job(lines) -> None:
+	"""Print job progress. Skip command lines and proof notes that name the tools."""
+	for line in lines:
+		low = line.lower()
+		if line.startswith("Forensic proof") or "mkewf" in low or "chckewf" in low:
+			continue
+		print(line, end="\r" if line.startswith("...") else "\n", flush=True)
+
+
 def _print_blockdevs(cu: CoreUtils) -> None:
 	"""Print disks in aligned columns."""
 	header = ("Device", "Size", "Type", "FS", "Label / model", "Mount", "Access")
@@ -90,7 +99,10 @@ while __name__ == "__main__":
 	coreutils = None
 	mount = None
 	try:
-		coreutils = CoreUtils()
+		try:
+			coreutils = CoreUtils.with_root()
+		except OSError as e:
+			raise RuntimeWarning("%s" % e)
 		config = Config()
 		settings = FallbackupSettings(config)
 		boot = _boot_disk(coreutils)
@@ -135,8 +147,8 @@ while __name__ == "__main__":
 		print("Keymap: %s" % selected)
 
 		print()
-		print("Enter actual date and time including time zone, e.g. %s" % strftime("%Y-%m-%d %H:%M %Z"))
-		print("Stored in the info file without checking. You may add a short note.")
+		print("Enter the real date and time, including time zone, e.g. %s" % strftime("%Y-%m-%d %H:%M %Z"))
+		print("This is stored as you type it. You may add a short note.")
 		while True:
 			real_date = _ask("> ")
 			system_time = strftime("%Y-%m-%d %H:%M:%S %Z")
@@ -151,17 +163,17 @@ while __name__ == "__main__":
 			if boot is None or dev != boot
 		]
 		if not rootdevs:
-			raise RuntimeWarning("Did not find block devices to acquire (boot media is skipped)")
+			raise RuntimeWarning("No disks found to image (boot drive is skipped)")
 		print()
-		print("Block devices:\n%s" % coreutils.devtree(no_zram=True, no_loop=True, no_mounted=True))
+		print("Disks:\n%s" % coreutils.devtree(no_zram=True, no_loop=True, no_mounted=True))
 		labels = [coreutils.get_short_infos(dev) or str(dev) for dev in rootdevs]
 		chosen = pick(
 			labels,
-			title="Select disks to acquire (Up/Down, Space to toggle, Enter)",
+			title="Select disks to image (Up/Down, Space to toggle, Enter)",
 			checked=[True] * len(rootdevs),
 		)
 		sources = [rootdevs[i] for i in chosen]
-		print("Acquiring: %s" % " ".join(src.name for src in sources))
+		print("Disks to image: %s" % " ".join(src.name for src in sources))
 
 		while True:
 			print()
@@ -196,12 +208,12 @@ while __name__ == "__main__":
 				seg_choices.insert(0, seg_default)
 			seg_label = seg_choices[pick(
 				seg_choices,
-				title="Segment size (Up/Down, Enter)",
+				title="Split image into files of (Up/Down, Enter)",
 				cursor=cursor,
 			)]
 			segment_size = EWFImager.segment_arg(seg_label)
 			verify = pick_yes_no(
-				"Run chckewf -w after mkewf?",
+				"Verify image after acquisition?",
 				default=bool(getattr(settings, "verify", False)),
 			)
 			descriptions = {}
@@ -220,8 +232,8 @@ while __name__ == "__main__":
 			print("Examiner name: %s" % examiner_name)
 			print("Case number: %s" % case_number)
 			print("Evidence number: %s" % evidence_number)
-			print("Segment size: %s" % seg_label)
-			print("Verify after acquire: %s" % ("yes" if verify else "no"))
+			print("Split image into files of: %s" % seg_label)
+			print("Verify image after acquisition: %s" % ("yes" if verify else "no"))
 			for source in sources:
 				print("%s" % coreutils.get_short_infos(source))
 				print("    Description: %s" % descriptions[source])
@@ -238,30 +250,30 @@ while __name__ == "__main__":
 			pass
 
 		print()
-		print("Target")
+		print("Where to save the image")
 		while True:
 			dst = None
 			data_up = coreutils.get_device_of(DATA_MNT) is not None
 			if data_up:
-				print("A data partition is mounted at %s on the boot media." % DATA_MNT)
+				print("This boot drive has space for images.")
 				if pick(
-					("Use data partition on boot media", "Attach another drive"),
-					title="Target (Up/Down, Enter)",
+					("Save on this boot drive", "Use another drive"),
+					title="Save the image (Up/Down, Enter)",
 				) == 0:
 					dst = DATA_MNT
 			if dst is None:
 				blockdevs = DetectBlockDevs()
-				print("Attach a drive to write EWF/E01")
+				print("Plug in a drive for the image")
 				print()
 				while not any(blockdevs.get_new()):
 					sleep(1)
 				new_devs = blockdevs.get_new()
 				new_partitions = [dev for dev in new_devs if coreutils.is_partition(dev)]
 				if not new_partitions:
-					print("Attached device has no partitions")
+					print("That drive has no partitions")
 					continue
 				part_labels = [coreutils.get_short_infos(part) or str(part) for part in new_partitions]
-				dst = new_partitions[pick(part_labels, title="Select target partition (Up/Down, Enter)")]
+				dst = new_partitions[pick(part_labels, title="Select where to save (Up/Down, Enter)")]
 			try:
 				if dst == DATA_MNT:
 					class _Mnt:
@@ -272,7 +284,7 @@ while __name__ == "__main__":
 				else:
 					mount = Mount(dst, coreutils, rw="force")
 			except Exception as e:
-				print("Error mounting target: %s" % e)
+				print("Could not use that drive: %s" % e)
 				continue
 			break
 
@@ -280,12 +292,10 @@ while __name__ == "__main__":
 		if not case:
 			raise RuntimeWarning("Case number required")
 		if not find_tool("mkewf"):
-			raise RuntimeWarning("mkewf not found on this boot media")
+			raise RuntimeWarning("Cannot start imaging (tool missing on this boot drive)")
 
 		print()
-		print("Acquisition")
-		print()
-		if not pick_yes_no("Start mkewf?", default=True):
+		if not pick_yes_no("Start imaging?", default=True):
 			raise KeyboardInterrupt
 
 		errors = []
@@ -307,11 +317,14 @@ while __name__ == "__main__":
 				config=config,
 				coreutils=coreutils,
 			)
-			for line in imager.acquire():
-				print(line, end="\r" if line.startswith("...") else "\n", flush=True)
-			if verify and find_tool("chckewf"):
-				for line in imager.verify(write_report=True):
-					print(line, end="\r" if line.startswith("...") else "\n", flush=True)
+			print("Imaging %s" % source)
+			_show_job(imager.acquire())
+			if verify:
+				if find_tool("chckewf"):
+					print("Verifying image")
+					_show_job(imager.verify(write_report=True))
+				else:
+					print("Could not verify: verification tool missing")
 			if imager.stderr:
 				stderr += imager.stderr
 			jobs.append({
@@ -406,7 +419,7 @@ while __name__ == "__main__":
 	while True:
 		try:
 			choice = pick(
-				("Exit and shutdown", "Restart acquisition"),
+				("Exit and shutdown", "Start over"),
 				title="Finished (Up/Down, Enter)",
 			)
 			if choice == 1:

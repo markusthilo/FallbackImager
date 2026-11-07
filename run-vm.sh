@@ -24,7 +24,7 @@ SIZE_2GIB=$((2 * 1024 * 1024 * 1024))
 
 usage() {
 	echo "Usage: $0 IMAGE" >&2
-	echo "  IMAGE   raw FallbackImager boot image (make-fbimage.py -i)" >&2
+	echo "  IMAGE   raw FallbackImager boot image (make-fbimage.py IMAGE)" >&2
 	echo "Starts Fallbackup with IMAGE + test/testsource.vdi." >&2
 	echo "Rebuilds test/testbackup.raw. Enter hot-plugs it; Esc skips attach." >&2
 	echo "Waits until the VM is shut down, then deletes it from VirtualBox." >&2
@@ -160,7 +160,7 @@ if [[ ! -e "$IMAGE" ]]; then
 fi
 if [[ ! -s "$IMAGE" ]]; then
 	echo "Boot image is empty: $IMAGE" >&2
-	echo "Rebuild it with: python3 make-fbimage.py -i $1" >&2
+	echo "Rebuild it with: python3 make-fbimage.py $1" >&2
 	exit 1
 fi
 VBOX=$(command -v VBoxManage || command -v vboxmanage || true)

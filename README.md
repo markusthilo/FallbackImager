@@ -19,8 +19,8 @@ plus Windows and build notes.
 
 | Tool | Platform | Role | Manual |
 | --- | --- | --- | --- |
-| `mkewf` / `mkewf.exe` | Linux / Windows | Acquire a file or device as EnCase 6 E01 | `mkewf(1)` |
-| `chckewf` / `chckewf.exe` | Linux / Windows | Verify an E01 (structure, zlib, MD5) | `chckewf(1)` |
+| `mkewf` / `mkewf_win.exe` | Linux / Windows | Acquire a file or device as EnCase 6 E01 | `mkewf(1)` |
+| `chckewf` / `chckewf_win.exe` | Linux / Windows | Verify an E01 (structure, zlib, MD5) | `chckewf(1)` |
 | `fallbackimager` | Linux | TUI/CLI frontend for mkewf, chckewf and blckd | `fallbackimager(1)` |
 | `make-fbimage` | Linux | Debian stable boot image for a portable drive | `make-fbimage(1)` |
 | `blckd` | Linux | Background software write-blocker for newly attached disks | `blckd(8)` |
@@ -106,8 +106,8 @@ If `-t` does not exist and `-C` is omitted, that path is created as the
 case directory.
 
 SOURCE is optional. If omitted, blckd starts, you plug in a source
-drive, then type the kernel name (`sda`, `sda1`, ...) at the `/dev/:`
-prompt. If SOURCE is given, it is a block device or a file.
+drive, then select it from the list (Up/Down, Enter). If SOURCE is
+given, it is a block device or a file.
 
 ```
 fallbackimager
@@ -132,37 +132,39 @@ supports it.
 ### Boot image (portable drive)
 
 `make-fbimage` (or `python3 make-fbimage.py` from a checkout) builds a
-Debian stable USB image. Config is looked up in
+Debian stable USB image. The last argument is the target: an image
+file, or a whole disk (not a partition). Config is looked up in
 `~/.config/fallbackimager`, `/etc/fallbackimager`, then
 `make-fbimage.config.toml` in the project directory. CLI flags are
 written back to the user file, or to the project file when that is the
-copy that was loaded. `-i` and `-t` are not stored. At least one of
-`-i` or `-t` is required. Pass `-t` each time to copy the image onto
-a drive (if `-i` is omitted, the image is built in `/tmp/fbimage.raw`).
-GPT layout is always EFI, then the system partition. `--data` adds a
-third partition that mkewf can use as the acquire target.
+copy that was loaded. The target is not stored.
 
-Needs root, `debootstrap`, `parted`, and the filesystems tools. Build
-the C tools first (`./make-c.sh`). With `-t`, image size is the
-device (`-s` overrides it). `[defaults] image_size` in
-`make-fbimage.config.toml` (4GiB) is used only for `-i` without `-t`
-(`-s` overrides that too). Pass
-`--download` to fetch Debian into `/var/cache/debootstrap` (or `-l`).
-Later runs reuse that cache.
+GPT layout is EFI, then the system partition. A file target is sized
+to those partitions (`-z` / `-o`, or the config) and has no data
+partition. A whole disk (not a partition, e.g. `/dev/sdb` not
+`/dev/sdb1`) is partitioned in place. Confirm overwrite with arrow
+keys (starts on No). You are offered a data partition for the
+image(s); `-a` accepts without asking.
+
+If already root, no sudo. Otherwise sudo is used for an image file and
+for a whole disk (password at most once, only if sudo needs one). Needs
+`debootstrap`, `parted`, and the filesystems tools. Build
+the C tools first (`./make-c.sh`). Pass `--download` to fetch Debian
+into `/var/cache/debootstrap` (or `-l`). Later runs reuse that cache.
 
 ```
 sudo apt install debootstrap parted dosfstools e2fsprogs ntfs-3g
 make-fbimage -h
-make-fbimage --download -i /tmp/fbimage.raw
-make-fbimage --download -t /dev/sdX
+make-fbimage --download /tmp/fbimage.raw
+make-fbimage --download /dev/sdX
 ```
 
 On boot the media runs `blockdevsro` (mounted boot disk stays writable)
-and then the acquire dialog. Every other disk is offered to mkewf. If a
-data partition is on the boot media you can use it or attach another
-drive. The image only gets `fallbackup.py`, its Python helpers, `mkewf`,
-`chckewf`, and `blockdevsro` (not the TUI or `blckd`). Full option
-list: `man make-fbimage`.
+and then the acquire dialog. Other disks are offered for imaging. If a
+data partition is on the boot media you can save there or plug in
+another drive. The image only gets `fallbackup.py`, its Python helpers,
+`mkewf`, `chckewf`, and `blockdevsro` (not the TUI or `blckd`). Full
+option list: `man make-fbimage`.
 
 ### Low-level CLI
 
