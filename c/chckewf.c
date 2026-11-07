@@ -39,7 +39,7 @@
  *   reports and main()
  *
  * Build with ./make-c.sh (embeds this source).
- *   gcc -O2 -pthread -o chckewf chckewf.c -ldeflate
+ *   gcc -O2 -pthread -I c -o chckewf c/chckewf.c -ldeflate
  */
 
 #define _GNU_SOURCE

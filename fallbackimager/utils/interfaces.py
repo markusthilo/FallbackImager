@@ -252,7 +252,7 @@ class Disk:
 class Installer:
 	"""Build a Debian-stable FallbackImager boot image (EFI + system [+ data])."""
 
-	DEFAULT_IMAGE_PATH = (repo_root() or Path.cwd()) / "fallbackimager.img"
+	DEFAULT_IMAGE_PATH = Path("/tmp/fbimage.raw")
 	REPO_ROOT = repo_root() or package_dir()
 	PKG_ROOT = package_dir()
 	TOOLS = ("mkewf", "chckewf", "blockdevsro")
@@ -368,7 +368,8 @@ class Installer:
 			self.image_size = self._cu.get_blockdev_size(self.disk)
 		else:
 			raise ValueError("Either disk or image_size must be provided")
-		self.image = Path(image).resolve()
+		self.image = Path(image).expanduser().resolve()
+		self.image.parent.mkdir(parents=True, exist_ok=True)
 		self.image.open("wb").truncate(int(self.image_size))
 		self._loop = LoopDevice(self.image)
 		self.efi_partition, self.root_partition, self.bu_partition = Disk(self._loop.dev, coreutils=self._cu).init_as_boot(

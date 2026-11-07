@@ -61,7 +61,7 @@
  *   sidecar log/json and main()
  *
  * Build with ./make-c.sh (embeds this source).
- *   gcc -O2 -pthread -o mkewf mkewf.c -ldeflate
+ *   gcc -O2 -pthread -I c -o mkewf c/mkewf.c -ldeflate
  */
 
 #define _GNU_SOURCE

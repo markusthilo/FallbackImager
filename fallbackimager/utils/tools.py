@@ -30,7 +30,7 @@ def deposit_tool_proof(tool: str, target: Path | str, exe: str | None = None) ->
 		if src is not None:
 			break
 	if src is None:
-		raise FileNotFoundError(f"{tool}.c not found next to {exe_path} or in the FallbackImager tree")
+		raise FileNotFoundError(f"{tool}.c not found in c/, next to {exe_path}, or in the FallbackImager tree")
 	license_path = find_data("LICENSE")
 	if license_path is None:
 		cand = exe_dir / "LICENSE"

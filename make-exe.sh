@@ -44,10 +44,10 @@ python3 ./embed-proof.py build/proof_mkewf_win.c c/mkewf_win.c LICENSE
 python3 ./embed-proof.py build/proof_chckewf_win.c c/chckewf_win.c LICENSE
 
 # Static PE so the folder has no MinGW DLLs. -mwindows = GUI, double-click, no console.
-echo "$MINGW_CC" -O2 -pthread -static "${MINGW_DEFLATE_INC[@]}" -o "$OUT/mkewf_win.exe" c/mkewf_win.c build/proof_mkewf_win.c "${MINGW_DEFLATE_LIB[@]}"
-"$MINGW_CC" -O2 -pthread -static "${MINGW_DEFLATE_INC[@]}" -o "$OUT/mkewf_win.exe" c/mkewf_win.c build/proof_mkewf_win.c "${MINGW_DEFLATE_LIB[@]}"
-echo "$MINGW_CC" -O2 -pthread -static "${MINGW_DEFLATE_INC[@]}" -o "$OUT/chckewf_win.exe" c/chckewf_win.c build/proof_chckewf_win.c "${MINGW_DEFLATE_LIB[@]}"
-"$MINGW_CC" -O2 -pthread -static "${MINGW_DEFLATE_INC[@]}" -o "$OUT/chckewf_win.exe" c/chckewf_win.c build/proof_chckewf_win.c "${MINGW_DEFLATE_LIB[@]}"
+echo "$MINGW_CC" -O2 -pthread -static -I c "${MINGW_DEFLATE_INC[@]}" -o "$OUT/mkewf_win.exe" c/mkewf_win.c build/proof_mkewf_win.c "${MINGW_DEFLATE_LIB[@]}"
+"$MINGW_CC" -O2 -pthread -static -I c "${MINGW_DEFLATE_INC[@]}" -o "$OUT/mkewf_win.exe" c/mkewf_win.c build/proof_mkewf_win.c "${MINGW_DEFLATE_LIB[@]}"
+echo "$MINGW_CC" -O2 -pthread -static -I c "${MINGW_DEFLATE_INC[@]}" -o "$OUT/chckewf_win.exe" c/chckewf_win.c build/proof_chckewf_win.c "${MINGW_DEFLATE_LIB[@]}"
+"$MINGW_CC" -O2 -pthread -static -I c "${MINGW_DEFLATE_INC[@]}" -o "$OUT/chckewf_win.exe" c/chckewf_win.c build/proof_chckewf_win.c "${MINGW_DEFLATE_LIB[@]}"
 rm -f "$OUT/mkewf.exe" "$OUT/chckewf.exe"
 
 # c/winfi.rc embeds c/winfi.manifest (UAC requireAdministrator) and the app icon

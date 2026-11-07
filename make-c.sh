@@ -21,7 +21,7 @@ for src in c/*.c; do
 	*_win.c|*/winfi.c) continue ;;
 	esac
 	name=$(basename "$src" .c)
-	flags=("${cflags[@]}")
+	flags=("${cflags[@]}" -I c)
 	libs=()
 	if grep -q 'libdeflate.h' "$src"; then
 		libs+=(-ldeflate)
@@ -35,7 +35,6 @@ for src in c/*.c; do
 		python3 ./embed-proof.py "build/proof_${name}.c" "$src" LICENSE
 		echo gcc "${flags[@]}" -o "./$name" "$src" "build/proof_${name}.c" "${libs[@]}" "${ldflags[@]}"
 		gcc "${flags[@]}" -o "./$name" "$src" "build/proof_${name}.c" "${libs[@]}" "${ldflags[@]}"
-		cp -f "$src" "./${name}.c"
 		;;
 	*)
 		echo gcc "${flags[@]}" -o "./$name" "$src" "${libs[@]}" "${ldflags[@]}"

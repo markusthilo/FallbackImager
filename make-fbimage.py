@@ -28,6 +28,7 @@ from __version__ import __version__
 from utils import CoreUtils, Size
 from utils.config import MakeFbimageConfig
 from utils.interfaces import Installer
+from utils.paths import repo_root
 
 __user__ = getuser()
 
@@ -70,9 +71,11 @@ if __name__ == "__main__":
 			"written back to the user file, or to the project file when that\n"
 			"is the copy that was loaded.\n"
 			"Layout is GPT: EFI, then the system partition. --data or\n"
-			"defaults.bu_size adds a third partition for mkewf. Give -i/--image\n"
-			"and/or -t/--target. Image size is -s/--size, defaults.image_size,\n"
-			"or the size of -t.\n"
+			"defaults.bu_size adds a third partition for mkewf. Need -i/--image\n"
+			"and/or -t/--target. If only -t is given, the image is built in\n"
+			"defaults.image (/tmp/fbimage.raw). -i and -t are not stored.\n"
+			"With -t, image size is the device (override with -s/--size).\n"
+			"With -i only, defaults.image_size (or -s).\n"
 			"On boot: blockdevsro, then fallbackup.py.\n"
 			"See man make-fbimage and README.md.\n"
 		),
@@ -117,11 +120,7 @@ if __name__ == "__main__":
 	arg_parser.add_argument(
 		"-i", "--image",
 		type=Path,
-		help=(
-			f"Image file to write (default: {fb.inst('image')})"
-			if fb.inst("image") else
-			"Image file to write (omit to install to -t only)"
-		),
+		help=f"Image file to write (required unless -t; default with -t: {fb.inst('image') or '/tmp/fbimage.raw'}; not stored)",
 		metavar="FILE",
 	)
 	arg_parser.add_argument(
@@ -157,17 +156,16 @@ if __name__ == "__main__":
 	arg_parser.add_argument(
 		"-s", "--size",
 		type=Size,
-		help=f"Size of the image file (default: {fb.inst('image_size') or 'size of -t/--target'})",
+		help=(
+			"Size of the image file (with -t: size of the device; "
+			f"with -i only: {fb.inst('image_size') or 'defaults.image_size'})"
+		),
 		metavar="SIZE",
 	)
 	arg_parser.add_argument(
 		"-t", "--target",
 		type=Path,
-		help=(
-			f"Target block device (default: {fb.inst('target')})"
-			if fb.inst("target") else
-			"Target block device (size is used if -s and defaults.image_size are unset)"
-		),
+		help="Block device to copy the image onto (CLI only, not stored)",
 		metavar="DEVICE",
 	)
 	arg_parser.add_argument(
@@ -185,23 +183,38 @@ if __name__ == "__main__":
 	args = arg_parser.parse_args()
 	if args.config:
 		fb = MakeFbimageConfig.load(args.config)
-	fb.apply_cli(args)
-	if not args.image and not args.target and not fb.inst("image") and not fb.inst("target"):
+	if not args.image and not args.target:
 		raise SystemExit("Need -i/--image and/or -t/--target")
-	image = args.image or (Path(fb.inst("image")) if fb.inst("image") else None)
-	target = args.target or (Path(fb.inst("target")) if fb.inst("target") else None)
+	fb.apply_cli(args)
+	if args.image:
+		image = args.image.expanduser()
+	else:
+		image = Path(fb.inst("image") or "/tmp/fbimage.raw").expanduser()
+		if not image.is_absolute():
+			root = repo_root()
+			image = (root / image) if root else image
+	target = args.target.expanduser() if args.target else None
 	if image and target and image.expanduser().resolve() == target.expanduser().resolve():
 		# Same path as -i: not a copy destination. dd if=of= would wipe the image.
 		target = None
-		fb.defaults["target"] = ""
-	image_size = args.size if args.size is not None else fb.inst("image_size")
-	if image_size is not None:
+	if args.size is not None:
 		try:
-			image_size = Size(image_size)
+			image_size = Size(args.size)
 		except Exception:
-			raise SystemExit("Invalid image size: %s" % image_size)
-	if image and image_size is None and target is None:
-		raise SystemExit("Need -s/--size, defaults.image_size, or -t/--target to set the image size")
+			raise SystemExit("Invalid image size: %s" % args.size)
+	elif target is not None:
+		image_size = None
+		if not (target.exists() and target.is_block_device()):
+			raise SystemExit("Need -s/--size, or a block device as -t/--target")
+	else:
+		image_size = fb.inst("image_size")
+		if image_size is not None:
+			try:
+				image_size = Size(image_size)
+			except Exception:
+				raise SystemExit("Invalid image size: %s" % image_size)
+		if image_size is None:
+			raise SystemExit("Need -s/--size or defaults.image_size")
 	with_data = args.data or MakeFbimageConfig.has_data_partition(fb.inst("bu_size"))
 	if with_data:
 		rs = args.rootsize or fb.inst("root_size") or "8GiB"

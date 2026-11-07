@@ -517,6 +517,8 @@ class FallbackupSettings(Settings):
 MAKE_FBIMAGE_HEAD = """\
 # Defaults for make-fbimage
 # CLI flags override these values and are written back to this file.
+# -i/--image and -t/--target are not stored; -i is this run only.
+# image_size is used only for -i without -t (override with -s).
 # Looked up in this order:
 #   ~/.config/fallbackimager/make-fbimage.config.toml
 #   /etc/fallbackimager/make-fbimage.config.toml
@@ -565,8 +567,7 @@ MAKE_FBIMAGE_DEFAULTS = {
 		"python3", "libdeflate0", "e2fsprogs", "ntfs-3g", "exfatprogs",
 		"dosfstools", "locales", "ca-certificates",
 	],
-	"image": "",
-	"target": "",
+	"image": "/tmp/fbimage.raw",
 }
 MAKE_FBIMAGE_MKEWF_DEFAULTS = {
 	"examiner_name": "",
@@ -610,6 +611,7 @@ class MakeFbimageConfig:
 		if path.is_file():
 			data = loads(path.read_text())
 			obj.defaults.update(data.get("defaults") or data.get("install") or {})
+			obj.defaults.pop("target", None)
 			obj.mkewf.update(data.get("mkewf") or {})
 			obj.chckewf.update(data.get("chckewf") or {})
 		obj.install = obj.defaults
@@ -740,14 +742,13 @@ class MakeFbimageConfig:
 			"release": "release",
 			"url": "url",
 			"efisize": "efi_size",
-			"image": "image",
-			"target": "target",
-			"size": "image_size",
 		}
 		for arg_name, key in install_map.items():
 			value = getattr(args, arg_name, None)
 			if value is not None:
 				self.defaults[key] = self._store_value(value)
+		if getattr(args, "size", None) is not None and getattr(args, "target", None) is None:
+			self.defaults["image_size"] = self._store_value(args.size)
 		if getattr(args, "examiner", None) is not None:
 			self.mkewf["examiner_name"] = args.examiner
 		if getattr(args, "data", False) and not self.has_data_partition(self.defaults.get("bu_size")):
@@ -759,7 +760,7 @@ class MakeFbimageConfig:
 			k for k in self.defaults if k not in MAKE_FBIMAGE_DEFAULTS
 		]
 		for key in keys:
-			if key not in self.defaults:
+			if key not in self.defaults or key == "target":
 				continue
 			if key == "debootstrap_include":
 				lines.append("	# minbase extras for fallbackup.py. Signed shim/grub are")

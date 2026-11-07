@@ -29,7 +29,7 @@
  *   Console Ctrl+C via SetConsoleCtrlHandler
  *
  * Build with ./make-exe.sh (embeds this source).
- *   x86_64-w64-mingw32-gcc -O2 -pthread -static -o mkewf.exe mkewf_win.c -ldeflate
+ *   x86_64-w64-mingw32-gcc -O2 -pthread -static -I c -o mkewf_win.exe c/mkewf_win.c -ldeflate
  */
 
 #ifndef _WIN32_WINNT

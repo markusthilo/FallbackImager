@@ -124,11 +124,11 @@ def find_data(rel: str) -> Path | None:
 	cands: list[Path] = []
 	root = repo_root()
 	if root:
-		cands.extend((root / rel, root / "c" / base, root / base))
+		cands.extend((root / "c" / base, root / rel, root / base))
 	pkg = package_dir()
-	cands.extend((pkg / rel, pkg / "c" / base, pkg / base))
-	cands.extend((SHARE_DIR / rel, SHARE_DIR / "c" / base, SHARE_DIR / base))
-	cands.extend((Path.cwd() / rel, Path.cwd() / "c" / base, Path.cwd() / base))
+	cands.extend((pkg / "c" / base, pkg / rel, pkg / base))
+	cands.extend((SHARE_DIR / "c" / base, SHARE_DIR / rel, SHARE_DIR / base))
+	cands.extend((Path.cwd() / "c" / base, Path.cwd() / rel, Path.cwd() / base))
 	seen: set[Path] = set()
 	for cand in cands:
 		key = cand

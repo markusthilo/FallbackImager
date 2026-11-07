@@ -19,16 +19,33 @@ and the filesystem tools for the chosen partitions.
 Build the C tools first with
 .BR ./make\-c.sh .
 .PP
-Give
+Needs
 .B \-i
 and/or
 .BR \-t .
-Image size is
-.BR \-s ,
-then
+If neither is given, make-fbimage exits with an error.
+If only
+.B \-t
+is given, the image is built in
+.I /tmp/fbimage.raw
+.RB ( [defaults] image )
+and then copied onto the drive.
+.B \-i
+and
+.B \-t
+are this run only and are not stored.
+With
+.BR \-t ,
+image size is the size of the device
+.RB ( \-s
+overrides it).
 .B [defaults] image_size
-in the config (4GiB), then the size of
-.BR \-t .
+(4GiB) is used only when
+.B \-i
+is given without
+.BR \-t
+.RB ( \-s
+overrides that too).
 .B \-\-download
 fetches Debian into
 .I /var/cache/debootstrap
@@ -37,6 +54,10 @@ fetches Debian into
 Later runs reuse that cache.
 .PP
 CLI flags override the loaded config and are written back to the user file, or to the project file when that is the copy that was loaded.
+.B \-i
+and
+.B \-t
+are never written.
 .PP
 On boot the media runs
 .BR blockdevsro (8)
@@ -89,9 +110,14 @@ Filesystem for the data partition (default from config, typically ntfs).
 .TP
 .BI \-i ", " \-\-image " FILE"
 Image file to write.
-Omit to install to
+Required unless
 .B \-t
-only.
+is given.
+This run only; not stored.
+If omitted,
+.I /tmp/fbimage.raw
+.RB ( [defaults] image )
+is used.
 If
 .B \-i
 and
@@ -119,14 +145,21 @@ Debian release for debootstrap (default
 .TP
 .BI \-s ", " \-\-size " SIZE"
 Size of the image file.
+With
+.B \-t
+this overrides the device size.
+With
+.B \-i
+only, it overrides
+.B [defaults] image_size
+and is written back to the config.
 .TP
 .BI \-t ", " \-\-target " DEVICE"
-Target block device.
-Its size is used if
+Block device to copy the image onto.
+Must be given on the command line; it is not stored.
+Its size is used for the image unless
 .B \-s
-and
-.B defaults.image_size
-are unset.
+is given.
 .TP
 .BI \-u ", " \-\-url " URL"
 Debian mirror (default
@@ -138,7 +171,11 @@ Size of the EFI partition (default 1GiB).
 .TP
 .I ~/.config/fallbackimager/make\-fbimage.config.toml
 User copy.
-CLI flags are written here when the user file is the save target.
+CLI flags are written here when the user file is the save target
+.RB ( \-i
+and
+.B \-t
+are not stored).
 .TP
 .I /etc/fallbackimager/make\-fbimage.config.toml
 System template.
@@ -156,8 +193,9 @@ Missing image/target, bad size, sudo failed, or install error.
 .nf
 sudo apt install debootstrap parted dosfstools e2fsprogs ntfs\-3g
 make\-fbimage \-h
-make\-fbimage \-\-download \-i fallbackimager.img \-s 16GiB
-make\-fbimage \-\-download \-\-data \-o 8GiB \-i fallbackimager.img \-t /dev/sdX
+make\-fbimage \-\-download \-i /tmp/fbimage.raw
+make\-fbimage \-\-download \-t /dev/sdX
+make\-fbimage \-\-download \-\-data \-o 8GiB \-i /tmp/fbimage.raw \-t /dev/sdX
 .fi
 .PP
 From a source tree:

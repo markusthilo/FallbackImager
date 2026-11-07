@@ -1,8 +1,10 @@
+dist/
 __pycache__/
 *.py[cod]
 *$py.class
 debootstrap/
 build/
+test/
 winfi/
 bin/
 *.log
@@ -10,4 +12,10 @@ bin/
 *.img
 *.E??
 *.e??
-test*
+/test*.raw
+/test*.vdi
+# C source lives in c/; do not keep copies or old proof sidecars at the root
+/*.c
+/.mkewf
+/.mkewf.c
+/.mkewf.LICENSE

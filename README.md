@@ -136,21 +136,25 @@ Debian stable USB image. Config is looked up in
 `~/.config/fallbackimager`, `/etc/fallbackimager`, then
 `make-fbimage.config.toml` in the project directory. CLI flags are
 written back to the user file, or to the project file when that is the
-copy that was loaded. GPT layout is always EFI, then the system
-partition. `--data` adds a third partition that mkewf can use as the
-acquire target.
+copy that was loaded. `-i` and `-t` are not stored. At least one of
+`-i` or `-t` is required. Pass `-t` each time to copy the image onto
+a drive (if `-i` is omitted, the image is built in `/tmp/fbimage.raw`).
+GPT layout is always EFI, then the system partition. `--data` adds a
+third partition that mkewf can use as the acquire target.
 
 Needs root, `debootstrap`, `parted`, and the filesystems tools. Build
-the C tools first (`./make-c.sh`). Image size is `-s`, then
-`[defaults] image_size` in `make-fbimage.config.toml` (4GiB), then the
-size of `-t`. Pass `--download` to fetch Debian into
-`/var/cache/debootstrap` (or `-l`). Later runs reuse that cache.
+the C tools first (`./make-c.sh`). With `-t`, image size is the
+device (`-s` overrides it). `[defaults] image_size` in
+`make-fbimage.config.toml` (4GiB) is used only for `-i` without `-t`
+(`-s` overrides that too). Pass
+`--download` to fetch Debian into `/var/cache/debootstrap` (or `-l`).
+Later runs reuse that cache.
 
 ```
 sudo apt install debootstrap parted dosfstools e2fsprogs ntfs-3g
 make-fbimage -h
-make-fbimage --download -i fallbackimager.img -s 16GiB
-make-fbimage --download --data -o 8GiB -i fallbackimager.img -t /dev/sdX
+make-fbimage --download -i /tmp/fbimage.raw
+make-fbimage --download -t /dev/sdX
 ```
 
 On boot the media runs `blockdevsro` (mounted boot disk stays writable)

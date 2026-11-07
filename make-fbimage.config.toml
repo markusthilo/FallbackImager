@@ -6,6 +6,8 @@
 #   this file in the project directory (development)
 #
 # [defaults] Debian tree, GPT layout, debootstrap cache, image path/size
+# -i/--image and -t/--target are not stored; -i is this run only.
+# image_size is used only for -i without -t (override with -s).
 # [mkewf]    acquire defaults stored on the boot image
 # [chckewf]  verify after mkewf (fallbackup.py)
 
@@ -66,8 +68,7 @@
 		"locales",
 		"ca-certificates",
 	]
-	image = "testimage.raw"
-	target = ""
+	image = "/tmp/fbimage.raw"
 
 [mkewf]
 
