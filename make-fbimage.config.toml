@@ -1,7 +1,9 @@
-# Defaults for python3 make-fbimage.py
+# Defaults for make-fbimage
 # CLI flags override these values and are written back to this file.
-# If ~/.config/fallbackimager/make-fbimage.config.toml exists, that file
-# is used instead of the copy in the project directory.
+# Looked up in this order:
+#   ~/.config/fallbackimager/make-fbimage.config.toml
+#   /etc/fallbackimager/make-fbimage.config.toml
+#   this file in the project directory (development)
 #
 # [defaults] Debian tree, GPT layout, debootstrap cache, image path/size
 # [mkewf]    acquire defaults stored on the boot image

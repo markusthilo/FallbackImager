@@ -1,0 +1,53 @@
+.TH BLCKD 8 "7 November 2026" "FallbackImager 1.0.0" "FallbackImager"
+.SH NAME
+blckd \- software write-blocker for newly attached disks
+.SH SYNOPSIS
+.B blckd
+.SH DESCRIPTION
+Software write-blocker daemon.
+Polls
+.I /proc/diskstats
+and sets any newly attached block device read-only
+.RB ( BLKROSET ).
+Devices already present at start are left as they are.
+Skips zram and loop.
+Needs root.
+.PP
+This is not a hardware write-blocker.
+Do not mount evidence disks.
+.PP
+The Linux TUI starts blckd in the background when write block is on
+.RB ( fallbackimager (1)).
+Leaving the TUI always stops blckd.
+.B fallbackimager \-\-mkewf
+starts blckd when
+.B [definitions] start_writeblocker
+is true, and stops it when the job ends.
+.PP
+Installed in
+.IR /usr/sbin .
+Use the full path if sbin is not on
+.BR PATH .
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show help.
+.SH NOTES
+Poll interval is 10000 microseconds.
+BLKROSET is retried until udev creates
+.IR /dev/NAME .
+Already-present devices are never changed.
+.SH SEE ALSO
+.BR blockdevsro (8),
+.BR fallbackimager (1),
+.BR mkewf (1)
+.SH AUTHOR
+Markus Thilo <markus.thilo@proton.me>
+.SH COPYRIGHT
+MIT License.
+The author is not responsible for any loss of data.
+.PP
+https://codeberg.org/markusthilo/FallbackImager
+.PP
+Build:
+.B ./make\-c.sh

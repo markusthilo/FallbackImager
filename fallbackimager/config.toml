@@ -1,5 +1,9 @@
 # Settings for FallbackImager
-# Copied to ~/.config/fallbackimager/config.toml on first launch.
+# Looked up in this order:
+#   ~/.config/fallbackimager/config.toml
+#   /etc/fallbackimager/config.toml
+#   this file in the source tree (development)
+# [settings] is written to ~/.config/fallbackimager/config.toml.
 #
 # [definitions] is not changed by the application.
 #

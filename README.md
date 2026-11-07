@@ -1,24 +1,31 @@
 # FallbackImager
 
-Forensic acquire and verify for EnCase 6 EWF/E01. A fallback when commercial
+Acquire and verify EnCase 6 EWF/E01 images. A fallback when commercial
 tools are missing, broken, or not allowed.
 
-Version 1.0.0. Linux TUI/CLI and Windows GUI. Does not use libewf. Chunks
-use libdeflate zlib only. MD5 is stored in the image. SHA-256 is always
-computed and written next to the image (EnCase 6 has no SHA-256 field).
+Version 1.0.0 (Alpha). Linux TUI/CLI and Windows GUI. Does not use
+libewf. Chunks use libdeflate zlib. MD5 is stored in the image. SHA-256
+of the same bytes is written next to the image (EnCase 6 has no SHA-256
+field).
 
-Work in progress. Use at your own risk.
+Work in progress. Use at your own risk. The author is not responsible
+for any loss of data.
+
+After a Linux install, the man pages are the reference for each command
+(`man fallbackimager`). This README is the same facts in one place,
+plus Windows and build notes.
 
 ## Tools
 
-| Tool | Platform | Role |
-| --- | --- | --- |
-| `mkewf` / `mkewf.exe` | Linux / Windows | Acquire a file or device as EnCase 6 E01 |
-| `chckewf` / `chckewf.exe` | Linux / Windows | Verify an E01 (structure, zlib, MD5) |
-| `blckd` | Linux | Background software write-blocker for newly attached disks |
-| `blockdevsro` | Linux | One-shot: set unmounted block devices read-only |
-| Linux TUI/CLI (`./fallbackimager.sh`) | Linux | Disks, options, acquire / verify, or `-m`/`-k` without the TUI |
-| `winfi.exe` | Windows 10/11 | Same job from a portable GUI folder |
+| Tool | Platform | Role | Manual |
+| --- | --- | --- | --- |
+| `mkewf` / `mkewf.exe` | Linux / Windows | Acquire a file or device as EnCase 6 E01 | `mkewf(1)` |
+| `chckewf` / `chckewf.exe` | Linux / Windows | Verify an E01 (structure, zlib, MD5) | `chckewf(1)` |
+| `fallbackimager` | Linux | TUI/CLI frontend for mkewf, chckewf and blckd | `fallbackimager(1)` |
+| `make-fbimage` | Linux | Debian stable boot image for a portable drive | `make-fbimage(1)` |
+| `blckd` | Linux | Background software write-blocker for newly attached disks | `blckd(8)` |
+| `blockdevsro` | Linux | One-shot: set unmounted block devices read-only | `blockdevsro(8)` |
+| `winfi.exe` | Windows 10/11 | Same job from a portable GUI folder | Help in the GUI |
 
 `blckd` and `blockdevsro` are not hardware write-blockers. Do not mount
 evidence disks.
@@ -40,7 +47,7 @@ The zip stays if the run fails or is cancelled. `.txt` / `.json` /
 
 ## Linux
 
-Needs Python 3.11+ (Debian stable: python3 / 3.13), `python3-curses`,
+Needs Python 3.13+ (Debian stable: python3), `python3-curses`,
 `gcc`, and `libdeflate`. No pip packages.
 
 ```
@@ -50,14 +57,43 @@ sudo apt install python3 python3-curses gcc libdeflate-dev
 ```
 
 `./fallbackimager.sh` runs `python3 fallbackimager/`. With no `-m`/`-k`
-the TUI starts. On first launch the bundled
-`fallbackimager/config.toml` is copied to
+the TUI starts. Other flags prefill the main screen.
+
+Config files are looked up in this order: `~/.config/fallbackimager`,
+`/etc/fallbackimager`, then the source tree. `[settings]` is written to
 `~/.config/fallbackimager/config.toml`. `[definitions]` (including
-`target_path` for an existing Target directory and `start_writeblocker`
-for whether the TUI and `--mkewf` start with blckd on) is not rewritten.
-`[settings]` is updated when a task starts and when the TUI closes.
-Case number, evidence number, description, source and target paths are
-not stored. Leaving the TUI always stops blckd.
+`target_path` and `start_writeblocker`) is not rewritten. Case number,
+evidence number, description, source and target paths are not stored.
+Leaving the TUI always stops blckd.
+
+To install on an Arch or Debian host (not the boot image):
+
+```
+./make-c.sh
+sudo ./install-linux.sh
+```
+
+That puts `fallbackimager`, `make-fbimage`, `mkewf`, and `chckewf` in
+`/usr/bin`, `blckd` and `blockdevsro` in `/usr/sbin`, man pages in
+`/usr/share/man`, the Python tree in `/usr/lib/fallbackimager`, and the
+TOML templates in `/etc/fallbackimager`. `winfi` and Windows
+executables are not installed. `PREFIX` and `DESTDIR` work as usual
+(`PREFIX=/usr/local sudo ./install-linux.sh`).
+
+Arch AUR: `packaging/arch/PKGBUILD` is a `fallbackimager-git` package
+(`makepkg -si` from that directory after the PKGBUILD is on the AUR).
+When you want to publish: `./packaging/arch/push-aur.sh`
+(`--dry-run` prepares files and does not push). It builds the Linux
+tools only. Python on Arch already includes curses.
+
+Debian `.deb` (python3 >= 3.13):
+
+```
+./packaging/debian/make-deb.sh
+sudo dpkg -i dist/fallbackimager_*.deb
+```
+
+### TUI and CLI
 
 Acquire (TUI Make EWF, or `-m` / `--mkewf`) needs case number, evidence
 number, examiner and description. Notes are optional. If `-C` / Case is
@@ -74,58 +110,68 @@ drive, then type the kernel name (`sda`, `sda1`, ...) at the `/dev/:`
 prompt. If SOURCE is given, it is a block device or a file.
 
 ```
-./fallbackimager.sh
-./fallbackimager.sh -h
-./fallbackimager.sh -m -D "PC01 HD01" -E EV1 /dev/sda
-./fallbackimager.sh -m -k -t /cases/26-001 -D "PC01 HD01" -E EV1
-./fallbackimager.sh -k -t case/image
+fallbackimager
+fallbackimager -h
+fallbackimager -m -D "PC01 HD01" -E EV1 /dev/sda
+fallbackimager -m -k -t /cases/26-001 -D "PC01 HD01" -E EV1
+fallbackimager -k -t case/image
 ```
+
+From a checkout, use `./fallbackimager.sh` the same way.
 
 `-m` / `--mkewf` runs mkewf without the TUI. `-k` / `--chckewf` runs
 chckewf without the TUI. Both together run mkewf first, then chckewf
 `-w` (writes `<target>.chck.txt` and `<target>.chck.json`). Media type
 is `--media_type` (short `-m` is make). Config is `--config` only
-(`-c` is compression).
+(`-c` is compression). Full option list: `man fallbackimager`.
+
+Esc and Ctrl+C ask to quit the TUI. A second press confirms. During a
+job they abort the tool, then leave. Mouse works when the terminal
+supports it.
 
 ### Boot image (portable drive)
 
-`python3 make-fbimage.py` builds a Debian stable USB image. Config is
-`make-fbimage.config.toml` in the project directory, or
-`~/.config/fallbackimager/make-fbimage.config.toml` if that file exists.
-CLI flags are written back to that file. GPT layout is
-always EFI, then the system partition. `--data` adds a third partition
-that mkewf can use as the acquire target.
+`make-fbimage` (or `python3 make-fbimage.py` from a checkout) builds a
+Debian stable USB image. Config is looked up in
+`~/.config/fallbackimager`, `/etc/fallbackimager`, then
+`make-fbimage.config.toml` in the project directory. CLI flags are
+written back to the user file, or to the project file when that is the
+copy that was loaded. GPT layout is always EFI, then the system
+partition. `--data` adds a third partition that mkewf can use as the
+acquire target.
 
 Needs root, `debootstrap`, `parted`, and the filesystems tools. Build
 the C tools first (`./make-c.sh`). Image size is `-s`, then
 `[defaults] image_size` in `make-fbimage.config.toml` (4GiB), then the
-size of `-t`. Pass `--download` to fetch Debian
-into `/var/cache/debootstrap` (or `-l`). Later runs reuse that cache.
+size of `-t`. Pass `--download` to fetch Debian into
+`/var/cache/debootstrap` (or `-l`). Later runs reuse that cache.
 
 ```
 sudo apt install debootstrap parted dosfstools e2fsprogs ntfs-3g
-python3 make-fbimage.py -h
-python3 make-fbimage.py --download -i fallbackimager.img -s 16GiB
-python3 make-fbimage.py --download --data -o 8GiB -i fallbackimager.img -t /dev/sdX
+make-fbimage -h
+make-fbimage --download -i fallbackimager.img -s 16GiB
+make-fbimage --download --data -o 8GiB -i fallbackimager.img -t /dev/sdX
 ```
 
 On boot the media runs `blockdevsro` (mounted boot disk stays writable)
 and then the acquire dialog. Every other disk is offered to mkewf. If a
 data partition is on the boot media you can use it or attach another
 drive. The image only gets `fallbackup.py`, its Python helpers, `mkewf`,
-`chckewf`, and `blockdevsro` (not the TUI or `blckd`/`fwrite`).
+`chckewf`, and `blockdevsro` (not the TUI or `blckd`). Full option
+list: `man make-fbimage`.
 
-Low-level CLI (see `./mkewf -h` and `./chckewf -h`):
+### Low-level CLI
 
 ```
-./mkewf -t case/image /dev/sdX
-./chckewf -w case/image
-./blckd
+mkewf -t case/image /dev/sdX
+chckewf -w case/image
+blckd
+blockdevsro
 ```
 
-Esc and Ctrl+C ask to quit the TUI. A second press confirms. During a
-job they abort the tool, then leave. Mouse works when the terminal
-supports it.
+`blckd` and `blockdevsro` install to `/usr/sbin`. Use the full path if
+sbin is not on `PATH`. See `man mkewf`, `man chckewf`, `man 8 blckd`
+and `man 8 blockdevsro`.
 
 ## Windows
 
@@ -149,6 +195,9 @@ description. Evidence and notes are optional. Browse parent uses the
 folder name as the case number. Make and check EWF runs chckewf `-w`
 after mkewf.
 
+There are no Windows man pages. Use Help in `winfi.exe`, or
+`mkewf_win.exe -h` / `chckewf_win.exe -h` from a console.
+
 ## Hashes and format
 
 - EnCase 6 E01 only. Segment names `.E01` .. `.E99`, then `.EAA`, ...
@@ -162,14 +211,27 @@ after mkewf.
 
 ## Help
 
+After install:
+
 ```
+man fallbackimager
+man make-fbimage
+man mkewf
+man chckewf
+man 8 blckd
+man 8 blockdevsro
+```
+
+From a checkout:
+
+```
+man -l man/man1/fallbackimager.1
 ./fallbackimager.sh -h
 python3 make-fbimage.py -h
 ./mkewf -h
 ./chckewf -h
 ./blckd -h
 ./blockdevsro -h
-./fwrite -h
 ```
 
 On Windows: Help in `winfi.exe`, or `mkewf_win.exe -h` / `chckewf_win.exe -h`

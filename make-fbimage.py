@@ -11,13 +11,22 @@ from getpass import getpass, getuser
 from pathlib import Path
 from sys import path as sys_path
 from sys import exit as sys_exit
+from sys import version_info
 
-ROOT = Path(__file__).resolve().parent
-sys_path.insert(0, str(ROOT / "fallbackimager"))
+if version_info < (3, 13):
+	raise SystemExit("FallbackImager needs Python 3.13 or newer (Debian stable).")
+
+HERE = Path(__file__).resolve().parent
+if (HERE / "utils" / "config.py").is_file():
+	sys_path.insert(0, str(HERE))
+elif (HERE / "fallbackimager" / "utils" / "config.py").is_file():
+	sys_path.insert(0, str(HERE / "fallbackimager"))
+else:
+	sys_path.insert(0, "/usr/lib/fallbackimager")
 
 from __version__ import __version__
 from utils import CoreUtils, Size
-from utils.config import MAKE_FBIMAGE_USER_CONFIG, MakeFbimageConfig
+from utils.config import MakeFbimageConfig
 from utils.interfaces import Installer
 
 __user__ = getuser()
@@ -56,14 +65,16 @@ if __name__ == "__main__":
 		formatter_class=RawDescriptionHelpFormatter,
 		epilog=(
 			"Creates a bootable Debian stable image for a USB / portable drive.\n"
-			"Config is make-fbimage.config.toml in the project directory, or\n"
-			"~/.config/fallbackimager/make-fbimage.config.toml if that file\n"
-			"exists. CLI flags are written back to that file.\n"
+			"Config is looked up in ~/.config/fallbackimager,\n"
+			"/etc/fallbackimager, then the project directory. CLI flags are\n"
+			"written back to the user file, or to the project file when that\n"
+			"is the copy that was loaded.\n"
 			"Layout is GPT: EFI, then the system partition. --data or\n"
 			"defaults.bu_size adds a third partition for mkewf. Give -i/--image\n"
 			"and/or -t/--target. Image size is -s/--size, defaults.image_size,\n"
 			"or the size of -t.\n"
 			"On boot: blockdevsro, then fallbackup.py.\n"
+			"See man make-fbimage and README.md.\n"
 		),
 	)
 	arg_parser.add_argument(
@@ -82,7 +93,7 @@ if __name__ == "__main__":
 		type=Path,
 		help=(
 			"Path to make-fbimage.config.toml (default: "
-			f"{MAKE_FBIMAGE_USER_CONFIG if MAKE_FBIMAGE_USER_CONFIG.is_file() else ROOT / 'make-fbimage.config.toml'})"
+			f"{MakeFbimageConfig.resolve_path()})"
 		),
 		metavar="FILE",
 	)

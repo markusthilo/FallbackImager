@@ -55,7 +55,9 @@ HELP_BODY = """\
 FallbackImager Linux TUI writes and checks EnCase 6 EWF/E01
 images with mkewf, chckewf and blckd from the same tree or
 PATH. ./fallbackimager.sh with no -m/-k starts this screen.
-It does not use libewf. Last settings are stored in
+It does not use libewf. Config is looked up in
+~/.config/fallbackimager, /etc/fallbackimager, then
+the source tree. Last settings are stored in
 ~/.config/fallbackimager/config.toml.
 
 Disks and volumes
@@ -174,7 +176,7 @@ A plain tty without a mouse still works with the keyboard.
 Esc and Ctrl+C always ask to quit the TUI. A second Esc or
 Ctrl+C confirms. During a job they abort the tool and leave.
 
-See README.md and ./fallbackimager.sh -h.
+See man fallbackimager, README.md, or fallbackimager -h.
 """
 
 

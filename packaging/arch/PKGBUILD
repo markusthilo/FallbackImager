@@ -1,0 +1,50 @@
+# Maintainer: Markus Thilo <markus.thilo@proton.me>
+# AUR package: fallbackimager-git
+# Publish when ready: ./packaging/arch/push-aur.sh
+# Dry run: ./packaging/arch/push-aur.sh --dry-run
+
+pkgname=fallbackimager-git
+pkgver=1.0.0.2026.11.06.r427.ga323cc1
+pkgrel=1
+pkgdesc='Forensic acquire and verify for EnCase 6 EWF/E01'
+arch=('x86_64')
+url='https://codeberg.org/markusthilo/FallbackImager'
+license=('MIT')
+depends=('python' 'libdeflate')
+makedepends=('git')
+optdepends=(
+	'debootstrap: build a portable Debian boot image with make-fbimage'
+	'parted: partition the boot image'
+	'dosfstools: EFI filesystem on the boot image'
+	'e2fsprogs: ext4 system partition on the boot image'
+	'ntfs-3g: NTFS data partition on the boot image'
+	'exfatprogs: exFAT data partition on the boot image'
+)
+provides=('fallbackimager')
+conflicts=('fallbackimager')
+backup=(
+	'etc/fallbackimager/config.toml'
+	'etc/fallbackimager/make-fbimage.config.toml'
+)
+source=("FallbackImager::git+https://codeberg.org/markusthilo/FallbackImager.git")
+sha256sums=('SKIP')
+
+pkgver() {
+	cd FallbackImager
+	local ver
+	ver=$(sed -n 's/^__version__ = "\([^"]*\)".*/\1/p' fallbackimager/__version__.py | head -n1)
+	ver=${ver//_/.}
+	ver=${ver//-/.}
+	printf '%s.r%s.g%s' "$ver" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+build() {
+	cd FallbackImager
+	./make-c.sh
+}
+
+package() {
+	cd FallbackImager
+	DESTDIR="$pkgdir" PREFIX=/usr ./install-linux.sh
+	install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

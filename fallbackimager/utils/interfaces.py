@@ -12,6 +12,7 @@ from collections.abc import Generator
 from . import CoreUtils, LoopDevice
 from .size import Size
 from .config import MakeFbimageConfig
+from .paths import find_data, package_dir, repo_root
 from .tools import find_tool
 
 __user__ = getuser()
@@ -24,22 +25,8 @@ class BlckD:
 		self._proc = None
 		self._pgid = None
 		self._atexit = False
-		for self._path in (
-			Path(__file__).resolve().parents[2] / "blckd",
-			Path(__file__).resolve().parents[2] / "bin" / "blckd",
-			Path(__file__).parent.parent.joinpath("bin/blckd"),
-			Path(__file__).parent.parent.joinpath("blckd"),
-			Path(__file__).parent.joinpath("blckd"),
-			Path("/opt/fallbackimager/bin/blckd"),
-			Path("/usr/bin/blckd"),
-			Path("/usr/local/bin/blckd")
-		):
-			if self._path.is_file():
-				return
-		self._path = None
-		from .tools import find_tool
-		if found := find_tool("blckd"):
-			self._path = Path(found)
+		found = find_tool("blckd")
+		self._path = Path(found) if found else None
 
 	def is_available(self) -> bool:
 		"""Return True if blockd was found"""
@@ -184,26 +171,6 @@ class BlckD:
 			for extra in self._named_pids():
 				self._kill("KILL", str(extra))
 
-class FWrite:
-	"""Interface for the mini write tool fwrite"""
-	
-	def __init__(self, core_utils: CoreUtils | None = None):
-		self._cu = core_utils if core_utils else CoreUtils()
-		found = find_tool("fwrite")
-		if found:
-			self._path = Path(found)
-			return
-		raise FileNotFoundError("fwrite executable not found (run ./make-c.sh)")
-
-	def write(self, text: str, file: Path | str) -> None:
-		"""Write text to file as root (image trees are not user-writable)."""
-		path = Path(file)
-		self._cu.mkdir(path.parent, parents=True, chown=False)
-		stdout, stderr = self._cu.run([f"{self._path}", f"{text}", f"{path}"], as_root=True)
-		if stderr:
-			raise ChildProcessError(stderr)
-		return 
-
 class Disk:
 	"""Interface for block devices"""
 
@@ -214,7 +181,7 @@ class Disk:
 		self._disk_path = Path(disk)
 		self._cu = coreutils if coreutils else CoreUtils()
 
-	def run_parted(self, cmd: list[str, ...]) -> None:
+	def run_parted(self, cmd: list[str]) -> None:
 		"""Run parted command"""
 		stdout, stderr = self._cu.run(["parted", "--script", f"{self._disk_path}", *cmd])
 		if stderr:
@@ -285,9 +252,9 @@ class Disk:
 class Installer:
 	"""Build a Debian-stable FallbackImager boot image (EFI + system [+ data])."""
 
-	DEFAULT_IMAGE_PATH = Path(__file__).resolve().parents[2].joinpath("fallbackimager.img")
-	REPO_ROOT = Path(__file__).resolve().parents[2]
-	PKG_ROOT = Path(__file__).resolve().parents[1]
+	DEFAULT_IMAGE_PATH = (repo_root() or Path.cwd()) / "fallbackimager.img"
+	REPO_ROOT = repo_root() or package_dir()
+	PKG_ROOT = package_dir()
 	TOOLS = ("mkewf", "chckewf", "blockdevsro")
 	IMAGE_PY = (
 		"fallbackup.py",
@@ -295,6 +262,7 @@ class Installer:
 		"utils/__init__.py",
 		"utils/size.py",
 		"utils/config.py",
+		"utils/paths.py",
 		"utils/ewf.py",
 		"utils/json.py",
 		"utils/tools.py",
@@ -368,7 +336,6 @@ class Installer:
 		self.efi_mnt = None
 		self.root_mnt = None
 		self._cu = coreutils if coreutils else CoreUtils()
-		self._f = FWrite(self._cu)
 		self._loop = None
 
 	def _drop_automounts(self) -> None:
@@ -418,7 +385,7 @@ class Installer:
 		"""Mount system and EFI partitions (EFI at /boot/efi).
 
 		Use /mnt/fallbackimager, not /run/media/<user>/<label>: after mkfs,
-		udisks automounts the labeled volume there and fwrite cannot write
+		udisks automounts the labeled volume there and sudo cannot write
 		root-owned files such as /etc/fstab.
 		"""
 		self._drop_automounts()
@@ -551,7 +518,7 @@ class Installer:
 				f"UUID={self._cu.get_uuid(self.bu_partition)} /mnt/data {fs} "
 				"rw,uid=0,gid=0,umask=000,nofail 0 0\n"
 			)
-		self._f.write(fstab, self.root_mnt / "etc" / "fstab")
+		self._cu.write_text(fstab, self.root_mnt / "etc" / "fstab")
 		return fstab
 
 	def _root_file(self, rels: tuple[str, ...], root: Path | None = None) -> Path | None:
@@ -589,7 +556,7 @@ class Installer:
 			mounted.append(dest)
 		resolv = root / "etc" / "resolv.conf"
 		self._cu.mkdir(resolv.parent, parents=True, chown=False)
-		self._f.write("nameserver 1.1.1.1\nnameserver 9.9.9.9\n", resolv)
+		self._cu.write_text("nameserver 1.1.1.1\nnameserver 9.9.9.9\n", resolv)
 		return mounted
 
 	def _teardown_chroot(self, mounted: list[Path]) -> None:
@@ -667,7 +634,7 @@ class Installer:
 			)
 		boot_uuid = self._cu.get_uuid(self.efi_partition)
 		root_uuid = self._cu.get_uuid(self.root_partition)
-		self._f.write(f"""# FallbackImager grub.cfg
+		self._cu.write_text(f"""# FallbackImager grub.cfg
 set default=0
 set timeout=2
 set timeout_style=menu
@@ -699,15 +666,15 @@ menuentry "{self.name}" {{
 		etc = self.root_mnt / "etc"
 		sd = etc / "systemd" / "system"
 		self._cu.mkdir(self.root_mnt / "mnt" / "data", parents=True, chown=False)
-		self._f.write("LANG=en_US.UTF-8\n", etc / "locale.conf")
-		self._f.write(f"{self.name}\n", etc / "hostname")
+		self._cu.write_text("LANG=en_US.UTF-8\n", etc / "locale.conf")
+		self._cu.write_text(f"{self.name}\n", etc / "hostname")
 		getty_dropin = sd / "getty@tty1.service.d"
 		self._cu.mkdir(getty_dropin, parents=True, chown=False)
-		self._f.write("""[Service]
+		self._cu.write_text("""[Service]
 ExecStart=
 ExecStart=-/sbin/agetty --autologin root --noclear - $TERM
 """, getty_dropin / "autologin.conf")
-		self._f.write("""# FallbackImager acquire dialog on tty1
+		self._cu.write_text("""# FallbackImager acquire dialog on tty1
 if [ "$(tty)" = "/dev/tty1" ]; then
 	export PYTHONPATH=/opt/fallbackimager
 	/opt/fallbackimager/blockdevsro
@@ -730,15 +697,16 @@ fi
 			self._cu.mkdir(dst.parent, parents=True, chown=False)
 			self._cu.cp(src, dst)
 		for name in self.TOOLS:
-			src = self.REPO_ROOT / name
-			if not src.is_file():
+			found = find_tool(name)
+			if not found:
 				raise FileNotFoundError("%s not found; run ./make-c.sh first" % name)
+			src = Path(found)
 			self._cu.cp(src, pkg / name)
 			self._cu.run(["chmod", "0755", str(pkg / name)])
 		for extra in self.IMAGE_SRC:
-			src = self.REPO_ROOT / extra
-			if src.is_file():
-				self._cu.cp(src, pkg / src.name)
+			src = find_data(extra)
+			if src:
+				self._cu.cp(src, pkg / Path(extra).name)
 		return pkg
 
 	def gen_settings(self, keymap: str | None = None, examiner: str | None = None) -> Path:
@@ -748,10 +716,10 @@ fi
 		raw = self._fb.inst("settings_path") or "/etc/fallbackimager/settings.toml"
 		settings_path = self.root_mnt / str(raw).strip("/")
 		self._cu.mkdir(settings_path.parent, parents=True, chown=False)
-		self._f.write(self._fb.boot_settings_toml(keymap, examiner), settings_path)
+		self._cu.write_text(self._fb.boot_settings_toml(keymap, examiner), settings_path)
 		pkg = self.root_mnt / "opt" / "fallbackimager"
 		self._cu.mkdir(pkg, parents=True, chown=False)
-		self._f.write(self._fb.image_bundle_toml(keymap, examiner), pkg / "config.toml")
+		self._cu.write_text(self._fb.image_bundle_toml(keymap, examiner), pkg / "config.toml")
 		return settings_path
 
 	def umount(self) -> None:

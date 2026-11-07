@@ -3,13 +3,33 @@
 
 from pathlib import Path
 from tomllib import loads
+from .paths import (
+	CONFIG_TOML,
+	ETC_DIR,
+	MAKE_FBIMAGE_TOML,
+	USER_DIR,
+	config_save_path,
+	config_template,
+	find_config,
+	normalize_config_arg,
+	package_dir,
+	repo_root,
+)
 
-USER_CONFIG = Path.home() / ".config/fallbackimager/config.toml"
-BUNDLE_CONFIG = Path(__file__).resolve().parent.parent / "config.toml"
+USER_CONFIG = USER_DIR / CONFIG_TOML
+BUNDLE_CONFIG = package_dir() / CONFIG_TOML
+MAKE_FBIMAGE_USER_CONFIG = USER_DIR / MAKE_FBIMAGE_TOML
+MAKE_FBIMAGE_CONFIG = (
+	(repo_root() / MAKE_FBIMAGE_TOML) if repo_root() else ETC_DIR / MAKE_FBIMAGE_TOML
+)
 
 CONFIG_HEAD = """\
 # Settings for FallbackImager
-# Copied to ~/.config/fallbackimager/config.toml on first launch.
+# Looked up in this order:
+#   ~/.config/fallbackimager/config.toml
+#   /etc/fallbackimager/config.toml
+#   the copy in the source tree (development)
+# [settings] is written to ~/.config/fallbackimager/config.toml.
 #
 # [definitions] is not changed by the application.
 #
@@ -232,16 +252,26 @@ class Config:
 			return self.__dict__[key] if key in self.__dict__ else None
 
 	def __init__(self, path: Path | str | None = None):
-		self.path = self._resolve_path(path)
-		self._fallback_path = BUNDLE_CONFIG
+		explicit = path is not None
+		found = find_config(CONFIG_TOML, path if explicit else None)
+		self.path = config_save_path(
+			CONFIG_TOML,
+			loaded=found if found and found.is_file() else None,
+			explicit=path if explicit else None,
+		)
+		self._fallback_path = (
+			found if found and found.is_file() else config_template(CONFIG_TOML) or BUNDLE_CONFIG
+		)
 		self.definitions = self._SubObject()
 		self.settings = self._SubObject()
 		self.default_settings = self.settings
 		self.ewf = self._SubObject()
-		if not self.path.is_file():
+		read_from = found if found and found.is_file() else None
+		if read_from is None:
 			self._install()
+			read_from = self.path if self.path.is_file() else None
 		try:
-			self._objectify(self.path.read_text())
+			self._objectify((read_from or self.path).read_text())
 		except Exception:
 			self._load_fallback()
 		self._apply_defaults()
@@ -250,11 +280,11 @@ class Config:
 	@staticmethod
 	def _resolve_path(path: Path | str | None) -> Path:
 		if path is None:
+			found = find_config(CONFIG_TOML)
+			if found and found.is_file():
+				return found
 			return USER_CONFIG
-		p = Path(path).expanduser()
-		if p.is_dir() or p.suffix.lower() != ".toml":
-			return p / "config.toml"
-		return p
+		return normalize_config_arg(path, CONFIG_TOML)
 
 	def __getattr__(self, key):
 		return self.__dict__[key] if key in self.__dict__ else None
@@ -484,13 +514,13 @@ class FallbackupSettings(Settings):
 		self.path.write_text(self.generate_text())
 
 
-MAKE_FBIMAGE_CONFIG = Path(__file__).resolve().parents[2] / "make-fbimage.config.toml"
-MAKE_FBIMAGE_USER_CONFIG = Path.home() / ".config/fallbackimager/make-fbimage.config.toml"
 MAKE_FBIMAGE_HEAD = """\
-# Defaults for python3 make-fbimage.py
+# Defaults for make-fbimage
 # CLI flags override these values and are written back to this file.
-# If ~/.config/fallbackimager/make-fbimage.config.toml exists, that file
-# is used instead of the copy in the project directory.
+# Looked up in this order:
+#   ~/.config/fallbackimager/make-fbimage.config.toml
+#   /etc/fallbackimager/make-fbimage.config.toml
+#   make-fbimage.config.toml in the project directory (development)
 #
 # [defaults] Debian tree, GPT layout, debootstrap cache, image path/size
 # [mkewf]    acquire defaults stored on the boot image
@@ -558,12 +588,16 @@ class MakeFbimageConfig:
 
 	@staticmethod
 	def resolve_path(explicit: Path | str | None = None) -> Path:
-		"""Home copy if it exists, else the project file. -c wins."""
+		"""Home, then /etc, then the project file. -c wins."""
 		if explicit:
-			return Path(explicit).expanduser()
-		if MAKE_FBIMAGE_USER_CONFIG.is_file():
-			return MAKE_FBIMAGE_USER_CONFIG
-		return MAKE_FBIMAGE_CONFIG
+			return normalize_config_arg(explicit, MAKE_FBIMAGE_TOML)
+		found = find_config(MAKE_FBIMAGE_TOML)
+		if found and found.is_file():
+			return found
+		root = repo_root()
+		if root:
+			return root / MAKE_FBIMAGE_TOML
+		return USER_DIR / MAKE_FBIMAGE_TOML
 
 	@classmethod
 	def load(cls, path: Path | str | None = None) -> "MakeFbimageConfig":
@@ -753,6 +787,7 @@ class MakeFbimageConfig:
 		return "\n".join(lines)
 
 	def save(self) -> Path:
+		self.path = config_save_path(MAKE_FBIMAGE_TOML, loaded=self.path)
 		self.path.parent.mkdir(parents=True, exist_ok=True)
 		self.path.write_text(self.generate_text())
 		return self.path

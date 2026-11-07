@@ -8,8 +8,8 @@ __description__ = "Frontend for mkewf, chckewf and blckd"
 
 import sys
 
-if sys.version_info < (3, 11):
-	raise SystemExit("FallbackImager needs Python 3.11 or newer (Debian stable: python3 / 3.13).")
+if sys.version_info < (3, 13):
+	raise SystemExit("FallbackImager needs Python 3.13 or newer (Debian stable).")
 
 from argparse import ArgumentParser, RawDescriptionHelpFormatter
 from pathlib import Path
@@ -58,7 +58,8 @@ if __name__ == "__main__":
 			"\n"
 			"Linux TUI for EnCase 6 EWF/E01. Uses mkewf, chckewf and blckd.\n"
 			"Does not use libewf. Every acquire/verify writes the tool binary,\n"
-			"C source and LICENSE into <target>.progs.zip. See README.md.\n"
+			"C source and LICENSE into <target>.progs.zip. See man\n"
+			"fallbackimager and README.md.\n"
 			"\n"
 			"Copyright (c) 2026 Markus Thilo\n"
 			"MIT License"
@@ -77,7 +78,7 @@ if __name__ == "__main__":
 	arg_parser.add_argument(
 		"--config",
 		type=Path,
-		help="Path to config.toml (default: ~/.config/fallbackimager/config.toml)",
+		help="Path to config.toml (default: ~/.config/fallbackimager, then /etc/fallbackimager, then the source tree)",
 		metavar="FILE",
 	)
 	arg_parser.add_argument(

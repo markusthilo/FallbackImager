@@ -1,0 +1,53 @@
+.TH BLOCKDEVSRO 8 "7 November 2026" "FallbackImager 1.0.0" "FallbackImager"
+.SH NAME
+blockdevsro \- set unmounted block devices read-only
+.SH SYNOPSIS
+.B blockdevsro
+.SH DESCRIPTION
+One-shot write-block helper.
+Sets every unmounted block device read-only
+.RB ( BLKROSET ).
+Leaves mounted disks and their partitions alone
+.RB ( sda
+vs
+.BR sda1 ,
+.B nvme0n1
+vs
+.BR nvme0n1p2 ).
+Skips zram and loop.
+Needs root.
+Unlike
+.BR blckd (8)
+this exits after one pass.
+.PP
+This is not a hardware write-blocker.
+Do not mount evidence disks.
+.PP
+.BR make\-fbimage (1)
+installs this on the boot image.
+On boot it runs before the acquire dialog so the mounted boot disk stays writable and every other disk is read-only.
+The boot image does not include
+.BR blckd .
+.PP
+Installed in
+.IR /usr/sbin .
+Use the full path if sbin is not on
+.BR PATH .
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show help.
+.SH SEE ALSO
+.BR blckd (8),
+.BR make\-fbimage (1),
+.BR fallbackimager (1)
+.SH AUTHOR
+Markus Thilo <markus.thilo@proton.me>
+.SH COPYRIGHT
+MIT License.
+The author is not responsible for any loss of data.
+.PP
+https://codeberg.org/markusthilo/FallbackImager
+.PP
+Build:
+.B ./make\-c.sh

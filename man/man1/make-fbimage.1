@@ -1,0 +1,179 @@
+.TH MAKE-FBIMAGE 1 "7 November 2026" "FallbackImager 1.0.0" "FallbackImager"
+.SH NAME
+make-fbimage \- build a Debian FallbackImager boot image
+.SH SYNOPSIS
+.B make\-fbimage
+[\fIOPTION\fR]...
+.SH DESCRIPTION
+Builds a bootable Debian stable image for a USB or portable drive.
+GPT layout is always EFI, then the system partition.
+.B \-\-data
+(or a data size in the config) adds a third partition that
+.BR mkewf (1)
+can use as the acquire target.
+.PP
+Needs root (or sudo), Python 3.13 or newer,
+.BR debootstrap ,
+.BR parted ,
+and the filesystem tools for the chosen partitions.
+Build the C tools first with
+.BR ./make\-c.sh .
+.PP
+Give
+.B \-i
+and/or
+.BR \-t .
+Image size is
+.BR \-s ,
+then
+.B [defaults] image_size
+in the config (4GiB), then the size of
+.BR \-t .
+.B \-\-download
+fetches Debian into
+.I /var/cache/debootstrap
+(or
+.BR \-l ).
+Later runs reuse that cache.
+.PP
+CLI flags override the loaded config and are written back to the user file, or to the project file when that is the copy that was loaded.
+.PP
+On boot the media runs
+.BR blockdevsro (8)
+(the mounted boot disk stays writable) and then the acquire dialog
+.RB ( fallbackup.py ).
+Every other disk is offered to mkewf.
+If a data partition is on the boot media you can use it or attach another drive.
+.PP
+The image only gets
+.BR fallbackup.py ,
+its Python helpers,
+.BR mkewf ,
+.BR chckewf ,
+and
+.BR blockdevsro
+(not the TUI or
+.BR blckd ).
+.SH OPTIONS
+.TP
+.BR \-a ", " \-\-data
+Add a data partition after the system partition (mkewf target).
+Needs
+.B \-o
+(or
+.B defaults.root_size )
+less than 100%.
+.TP
+.BI \-b ", " \-\-buname " STRING"
+Label of the data partition.
+.TP
+.BI \-c ", " \-\-config " FILE"
+Path to
+.BR make\-fbimage.config.toml .
+Default lookup is
+.IR ~/.config/fallbackimager ,
+then
+.IR /etc/fallbackimager ,
+then the project directory.
+.TP
+.BR \-d ", " \-\-download
+Download Debian with debootstrap (set cache dir with
+.BR \-l ).
+.TP
+.BI \-e ", " \-\-examiner " STRING"
+Examiner name stored on the image.
+Default: login name in uppercase, or the value in the config.
+.TP
+.BI \-f ", " \-\-fs " STRING"
+Filesystem for the data partition (default from config, typically ntfs).
+.TP
+.BI \-i ", " \-\-image " FILE"
+Image file to write.
+Omit to install to
+.B \-t
+only.
+If
+.B \-i
+and
+.B \-t
+are the same path, the path is treated as the image only (a copy onto itself would wipe it).
+.TP
+.BI \-l ", " \-\-local " DIRECTORY"
+Debootstrap cache directory (default
+.IR /var/cache/debootstrap ).
+.TP
+.BI \-k ", " \-\-keymap " STRING"
+Initial keymap (default
+.BR us ).
+.TP
+.BI \-n ", " \-\-name " STRING"
+Name of the system partition (default
+.BR FALLBACKIMAGER ).
+.TP
+.BI \-o ", " \-\-rootsize " SIZE"
+Size of the system partition when a data partition is set.
+.TP
+.BI \-r ", " \-\-release " STRING"
+Debian release for debootstrap (default
+.BR stable ).
+.TP
+.BI \-s ", " \-\-size " SIZE"
+Size of the image file.
+.TP
+.BI \-t ", " \-\-target " DEVICE"
+Target block device.
+Its size is used if
+.B \-s
+and
+.B defaults.image_size
+are unset.
+.TP
+.BI \-u ", " \-\-url " URL"
+Debian mirror (default
+.IR http://deb.debian.org/debian ).
+.TP
+.BI \-z ", " \-\-efisize " SIZE"
+Size of the EFI partition (default 1GiB).
+.SH FILES
+.TP
+.I ~/.config/fallbackimager/make\-fbimage.config.toml
+User copy.
+CLI flags are written here when the user file is the save target.
+.TP
+.I /etc/fallbackimager/make\-fbimage.config.toml
+System template.
+.TP
+.I make\-fbimage.config.toml
+Project file, used in a checkout when no user or system file exists.
+.SH EXIT STATUS
+.TP
+.B 0
+Image built.
+.TP
+.B 1
+Missing image/target, bad size, sudo failed, or install error.
+.SH EXAMPLES
+.nf
+sudo apt install debootstrap parted dosfstools e2fsprogs ntfs\-3g
+make\-fbimage \-h
+make\-fbimage \-\-download \-i fallbackimager.img \-s 16GiB
+make\-fbimage \-\-download \-\-data \-o 8GiB \-i fallbackimager.img \-t /dev/sdX
+.fi
+.PP
+From a source tree:
+.B python3 make\-fbimage.py
+with the same flags.
+.SH SEE ALSO
+.BR fallbackimager (1),
+.BR mkewf (1),
+.BR chckewf (1),
+.BR blockdevsro (8),
+.BR debootstrap (8),
+.BR parted (8)
+.SH AUTHOR
+Markus Thilo <markus.thilo@proton.me>
+.SH COPYRIGHT
+MIT License.
+The author is not responsible for any loss of data.
+.PP
+https://codeberg.org/markusthilo/FallbackImager

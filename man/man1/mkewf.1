@@ -1,0 +1,161 @@
+.TH MKEWF 1 "7 November 2026" "FallbackImager 1.0.0" "FallbackImager"
+.SH NAME
+mkewf \- acquire a file or device as EnCase 6 EWF/E01
+.SH SYNOPSIS
+.B mkewf
+[\fIOPTION\fR]...
+.I source
+.SH DESCRIPTION
+Acquire a file or block device as EnCase 6 EWF/E01.
+Does not use libewf.
+Chunks use libdeflate zlib.
+Incompressible chunks are stored raw.
+.PP
+MD5 of the acquired bytes is stored in the EWF hash and digest sections.
+SHA-256 of the same bytes is written to
+.I <target>.txt
+and, on success,
+.I <target>.json
+(EnCase 6 has no SHA-256 field).
+.PP
+Every run writes this running binary,
+.B mkewf.c
+and
+.B LICENSE
+into
+.I <target>.progs.zip
+next to the E?? files, using those original names inside the zip.
+The zip stays if the run fails or is cancelled.
+Source is linked into the binary, so this works wherever the tool is copied or launched.
+.B LICENSE
+is taken from next to the tool, or from the copy built into the binary.
+.PP
+Ctrl+C / SIGTERM stop the acquire.
+A second signal kills the process.
+.PP
+On Windows the same job is
+.B mkewf_win.exe
+(see the FallbackImager README).
+.SH OPTIONS
+.TP
+.I source
+Source file or block device.
+.TP
+.BI \-b " number_of_sectors"
+Sectors to read at once (per chunk):
+16, 32, 64 (default), 128, 256, 512, 1024, 2048, 4096, 8192, 16384 or 32768.
+.TP
+.BI \-c " compression_level"
+libdeflate level 0..12:
+0=none, 1=fastest, 6=default, 12=slowest.
+Incompressible chunks are stored uncompressed.
+.TP
+.BI \-C " case_number"
+Case number.
+.TP
+.BI \-D " description"
+Description.
+.TP
+.BI \-e " examiner_name"
+Examiner name.
+.TP
+.BI \-E " evidence_number"
+Evidence number.
+.TP
+.BR \-h ", " \-\-help
+Show help.
+.TP
+.BI \-j " jobs"
+Total thread count (reader + compressors + writer).
+Default is half the CPU threads, but at least 3 (same as
+.BR \-j " 0").
+.BI / n
+uses CPU threads divided by n.
+.TP
+.BI \-m " media_type"
+Media type: fixed (default), removable, optical, memory.
+.TP
+.BI \-M " media_flags"
+Media flags: logical, or physical (default is physical for block devices).
+.TP
+.BI \-N " notes"
+Notes.
+.TP
+.BI \-P " bytes_per_sector"
+Bytes per sector (default is detect or 512).
+.TP
+.BI \-r " read_error_retries"
+Retries when a read error occurs (default 2).
+.TP
+.BI \-S " segment_file_size"
+Segment file size.
+Default is
+.B /40
+(target size divided by 40).
+.B /1
+writes one segment.
+.BI / n
+divides the target by n.
+Size is rounded to a multiple of 1 GiB.
+Minimum is 1 GiB, or the whole image if it is smaller.
+Sizes may be
+.BI / n ,
+bytes, or a unit: KiB, MiB, GiB, TiB or KB, MB, GB, TB.
+.TP
+.BI \-t " target"
+Target file without extension (default
+.BR image ).
+Also writes
+.I target.txt
+and, on success,
+.IR target.json .
+Always writes
+.IR <target>.progs.zip .
+.TP
+.B \-V
+Print version.
+.SH FILES
+.TP
+.I <target>.E01
+First segment.
+Further names are
+.BR .E02 .. .E99 ,
+then
+.BR .EAA ,
+...
+.TP
+.I <target>.txt
+Acquire log, including SHA-256.
+.TP
+.I <target>.json
+Same facts on success.
+.TP
+.I <target>.progs.zip
+mkewf, mkewf.c, LICENSE (Linux names) or mkewf_win.exe, mkewf_win.c, LICENSE (Windows).
+.SH EXIT STATUS
+.TP
+.B 0
+Acquire finished.
+.TP
+.B 1
+Error, cancelled, or bad arguments.
+.SH EXAMPLES
+.nf
+mkewf \-t case/image /dev/sdX
+mkewf \-c 6 \-S /40 \-C 26\-001 \-E EV1 \-D "PC01 HD01" \-t case/image /dev/sda
+.fi
+.SH SEE ALSO
+.BR chckewf (1),
+.BR fallbackimager (1),
+.BR blckd (8)
+.SH AUTHOR
+Markus Thilo <markus.thilo@proton.me>
+.SH COPYRIGHT
+MIT License.
+The author is not responsible for any loss of data.
+.PP
+https://codeberg.org/markusthilo/FallbackImager
+.PP
+Build:
+.B ./make\-c.sh
+(embeds mkewf.c into the binary).

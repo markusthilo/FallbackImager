@@ -16,6 +16,7 @@ from pathlib import Path
 from os import access, R_OK
 from json import loads
 from getpass import getpass
+from tempfile import NamedTemporaryFile
 from typing import Generator
 from .size import Size
 
@@ -40,7 +41,7 @@ class CoreUtils:
 		return not ret.stderr
 
 	@staticmethod
-	def are_readable(paths: list[Path | str, ...]) -> bool:
+	def are_readable(paths: list[Path | str]) -> bool:
 		"""Check if every path is readable"""
 		for path in paths:
 			if not access(path, R_OK):
@@ -223,7 +224,7 @@ class CoreUtils:
 				yield dev
 
 	@staticmethod
-	def starts_with(dev: str, prefixes: list[Path | str, ...]) -> bool:
+	def starts_with(dev: str, prefixes: list[Path | str]) -> bool:
 		"""Return True if line starts with any of the prefixes"""
 		prefixes = tuple(f"{prefix}" for prefix in prefixes)
 		dev = f"{dev}"
@@ -424,7 +425,7 @@ class CoreUtils:
 			return True
 		return bool(self._sudo)
 
-	def _root_argv(self, cmd: list[str, ...], feed_password: bool) -> list[str, ...]:
+	def _root_argv(self, cmd: list[str], feed_password: bool) -> list[str]:
 		"""sudo argv. Cached ticket uses -n. Password is fed with -S, never -k."""
 		argv = ["sudo"]
 		if feed_password and self._password:
@@ -434,7 +435,7 @@ class CoreUtils:
 		argv.extend(f"{arg}" for arg in cmd)
 		return argv
 
-	def popen(self, cmd: list[str, ...],
+	def popen(self, cmd: list[str],
 			stdout: int | None = PIPE,
 			stderr: int | None = PIPE,
 			stdin = None,
@@ -474,7 +475,7 @@ class CoreUtils:
 			self._sudo_cached = True
 		return proc
 
-	def run(self, cmd: list[str, ...], as_root: bool | None = None) -> tuple[str, str]:
+	def run(self, cmd: list[str], as_root: bool | None = None) -> tuple[str, str]:
 		"""Run command. as_root=False never uses sudo."""
 		plain = [f"{arg}" for arg in cmd]
 		if not self._use_root(as_root):
@@ -599,6 +600,24 @@ class CoreUtils:
 		if chown:
 			self.chown(path)
 		return Path(path)
+
+	def write_text(self, text: str, path: Path | str, as_root: bool | None = None) -> Path:
+		"""Write text to path. Uses sudo cp when root is required."""
+		path = Path(path)
+		self.mkdir(path.parent, parents=True, chown=False)
+		if not self._use_root(as_root):
+			path.write_text(text)
+			return path
+		with NamedTemporaryFile("w", delete=False, encoding="utf-8") as fh:
+			fh.write(text)
+			tmp = Path(fh.name)
+		try:
+			stdout, stderr = self.run(["cp", "-f", f"{tmp}", f"{path}"], as_root=True)
+			if stderr:
+				raise ChildProcessError(stderr)
+		finally:
+			tmp.unlink(missing_ok=True)
+		return path
 
 	def unmount_if_mounted(self, part: Path | str, lazy: bool = True) -> None:
 		"""Drop every mount of part (udisks automounts after mkfs)."""
