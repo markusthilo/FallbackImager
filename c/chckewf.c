@@ -38,8 +38,7 @@
  *   decompress pipeline
  *   reports and main()
  *
- * Build with ./make-c.sh (embeds this source).
- *   gcc -O2 -pthread -I c -o chckewf c/chckewf.c -ldeflate
+ * Build with ./make-c.sh (embeds this source; links libdeflate statically).
  */
 
 #define _GNU_SOURCE

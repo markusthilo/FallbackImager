@@ -3,7 +3,8 @@
 #
 #   ./packaging/debian/make-deb.sh
 #
-# Depends on python3 (>= 3.13). Needs dpkg-deb, gcc, libdeflate, Python 3.13+.
+# Depends on python3 (>= 3.13). Needs dpkg-deb, gcc, curl (libdeflate source
+# is fetched once and linked statically), Python 3.13+.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -116,13 +117,13 @@ Architecture: $ARCH
 Maintainer: Markus Thilo <markus.thilo@proton.me>
 Homepage: https://codeberg.org/markusthilo/FallbackImager
 Installed-Size: $SIZE
-Depends: python3 (>= 3.13), libdeflate0
+Depends: python3 (>= 3.13)
 Suggests: debootstrap, parted, dosfstools, e2fsprogs, ntfs-3g, exfatprogs
 Description: Forensic acquire and verify for EnCase 6 EWF/E01
  FallbackImager writes and checks EnCase 6 E01 images with mkewf and
- chckewf (libdeflate only, not libewf). This package installs the Linux
- TUI/CLI (fallbackimager), make-fbimage, mkewf, chckewf, blckd and
- blockdevsro, with man pages.
+ chckewf (libdeflate zlib, not libewf; libdeflate is linked statically).
+ This package installs the Linux TUI/CLI (fallbackimager),
+ make-fbimage, mkewf, chckewf, blckd and blockdevsro, with man pages.
  Python 3.13 or newer is required (Debian stable). winfi and Windows
  executables are not included.
 EOF

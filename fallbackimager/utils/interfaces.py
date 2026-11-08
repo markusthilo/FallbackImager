@@ -341,7 +341,7 @@ class Installer:
 			"linux-image-amd64", "initramfs-tools",
 			"systemd-sysv", "coreutils", "bash", "util-linux", "util-linux-extra",
 			"fdisk", "kmod", "kbd", "console-data", "python3",
-			"libdeflate0", "e2fsprogs", "ntfs-3g", "exfatprogs", "dosfstools",
+			"e2fsprogs", "ntfs-3g", "exfatprogs", "dosfstools",
 			"locales", "ca-certificates",
 		)
 		self.debian_arch = inst.get("arch") or "amd64"

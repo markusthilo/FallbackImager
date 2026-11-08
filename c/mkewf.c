@@ -60,8 +60,7 @@
  *   read / compress / write pipeline
  *   sidecar log/json and main()
  *
- * Build with ./make-c.sh (embeds this source).
- *   gcc -O2 -pthread -I c -o mkewf c/mkewf.c -ldeflate
+ * Build with ./make-c.sh (embeds this source; links libdeflate statically).
  */
 
 #define _GNU_SOURCE

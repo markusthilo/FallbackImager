@@ -10,8 +10,8 @@ pkgdesc='Forensic acquire and verify for EnCase 6 EWF/E01'
 arch=('x86_64')
 url='https://codeberg.org/markusthilo/FallbackImager'
 license=('MIT')
-depends=('python' 'libdeflate')
-makedepends=('git')
+depends=('python')
+makedepends=('git' 'curl')
 optdepends=(
 	'debootstrap: build a portable Debian boot image with make-fbimage'
 	'parted: partition the boot image'

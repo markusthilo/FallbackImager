@@ -47,11 +47,13 @@ The zip stays if the run fails or is cancelled. `.txt` / `.json` /
 
 ## Linux
 
-Needs Python 3.13+ (Debian stable: python3), `python3-curses`,
-`gcc`, and `libdeflate`. No pip packages.
+Needs Python 3.13+ (Debian stable: python3), `python3-curses`, and
+`gcc`. `./make-c.sh` fetches libdeflate 1.22 once and links it
+statically into mkewf and chckewf, so no libdeflate package is needed
+at runtime. No pip packages.
 
 ```
-sudo apt install python3 python3-curses gcc libdeflate-dev
+sudo apt install python3 python3-curses gcc curl
 ./make-c.sh
 ./fallbackimager.sh
 ```

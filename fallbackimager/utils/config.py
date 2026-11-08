@@ -562,7 +562,7 @@ MAKE_FBIMAGE_DEFAULTS = {
 	"debootstrap_include": [
 		"linux-image-amd64", "initramfs-tools", "systemd-sysv", "coreutils",
 		"bash", "util-linux", "util-linux-extra", "fdisk", "kmod", "kbd", "console-data",
-		"python3", "libdeflate0", "e2fsprogs", "ntfs-3g", "exfatprogs",
+		"python3", "e2fsprogs", "ntfs-3g", "exfatprogs",
 		"dosfstools", "locales", "ca-certificates",
 	],
 }
