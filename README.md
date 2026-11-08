@@ -181,6 +181,8 @@ and `man 8 blockdevsro`.
 
 ## Windows
 
+![image info](./winfi_v0.1.0.png)
+
 Build on Linux with MinGW-w64:
 
 ```
