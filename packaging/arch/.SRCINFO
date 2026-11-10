@@ -9,6 +9,7 @@ pkgbase = fallbackimager-git
 	makedepends = curl
 	depends = python
 	optdepends = debootstrap: build a portable Debian boot image with make-fbimage
+	optdepends = debian-archive-keyring: verify the Debian archive when make-fbimage downloads
 	optdepends = parted: partition the boot image
 	optdepends = dosfstools: EFI filesystem on the boot image
 	optdepends = e2fsprogs: ext4 system partition on the boot image

@@ -30,6 +30,15 @@ def _die(msg: str, code: int = 2) -> None:
 	raise SystemExit(code)
 
 
+def _warn_blckd(detail: str) -> None:
+	"""Stand-out notice when blckd does not start. Acquisition still continues."""
+	print(file=sys.stderr)
+	print("WARNING", file=sys.stderr)
+	print(detail, file=sys.stderr)
+	print("New disks will not be set read-only.", file=sys.stderr)
+	print(file=sys.stderr)
+
+
 def _int_choice(value, allowed: tuple[int, ...], name: str) -> int:
 	try:
 		n = int(value)
@@ -200,7 +209,7 @@ class CliJob:
 	def _start_blckd_wait(self) -> BlckD | None:
 		blckd = BlckD(self.cu)
 		if not blckd.is_available():
-			print("blckd not found; write block unavailable", file=sys.stderr)
+			_warn_blckd("blckd not found; write block unavailable")
 			return None
 		if not CoreUtils.i_am_root():
 			if not self.cu.ensure_sudo():
@@ -211,7 +220,7 @@ class CliJob:
 			pass
 		if blckd.start():
 			return blckd
-		print("blckd failed to start", file=sys.stderr)
+		_warn_blckd("blckd failed to start")
 		return None
 
 	def wait_plugged_device(self, what: str) -> Path:
@@ -354,7 +363,7 @@ class CliJob:
 			return None
 		blckd = BlckD(self.cu)
 		if not blckd.is_available():
-			print("blckd not found; write block unavailable", file=sys.stderr)
+			_warn_blckd("blckd not found; write block unavailable")
 			return None
 		if not CoreUtils.i_am_root():
 			if not self.cu.ensure_sudo():
@@ -366,7 +375,7 @@ class CliJob:
 		if blckd.start():
 			print("Writeblocker on: new block devices are read-only", flush=True)
 			return blckd
-		print("blckd failed to start", file=sys.stderr)
+		_warn_blckd("blckd failed to start")
 		return blckd
 
 	def _run_mkewf(self) -> int:

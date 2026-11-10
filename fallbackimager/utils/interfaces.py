@@ -3,11 +3,13 @@
 
 import atexit
 import os
+import shutil
 import signal
+import tempfile
 from pathlib import Path
 from select import select
 from time import monotonic, sleep
-from subprocess import DEVNULL, PIPE
+from subprocess import DEVNULL, PIPE, CalledProcessError, check_output
 from getpass import getuser
 from collections.abc import Generator
 from . import CoreUtils, LoopDevice
@@ -440,6 +442,55 @@ class Installer:
 				include.append(extra)
 		return include
 
+	def _pacman_debootstrap_arch(self) -> str | None:
+		"""Debian host arch when pacman-conf would make debootstrap exit 1.
+
+		debootstrap matches `pacman-conf Architecture` as one string. CachyOS
+		prints x86_64, x86_64_v2, and x86_64_v3, so that match fails before a
+		log exists. Return None when debootstrap can detect the host itself.
+		"""
+		if os.path.isfile("/usr/bin/dpkg") or os.path.isfile("/usr/bin/udpkg"):
+			return None
+		if not os.path.isfile("/usr/bin/pacman-conf"):
+			return None
+		try:
+			raw = check_output(["/usr/bin/pacman-conf", "Architecture"], text=True)
+		except (OSError, CalledProcessError):
+			return None
+		lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+		table = {
+			"i686": "i386",
+			"x86_64": "amd64",
+			"armv7h": "armhf",
+			"aarch64": "arm64",
+			"loong64": "loong64",
+			"riscv64": "riscv64",
+		}
+		if len(lines) == 1 and lines[0] in table:
+			return None
+		for line in lines:
+			if line in table:
+				return table[line]
+			base = line.split("_v", 1)[0]
+			if base in table:
+				return table[base]
+		return self.debian_arch or "amd64"
+
+	def _debootstrap_share(self, host_arch: str) -> Path:
+		"""Copy of /usr/share/debootstrap with an arch file debootstrap will trust."""
+		share = Path("/usr/share/debootstrap")
+		dest = Path(tempfile.mkdtemp(prefix="fallbackimager-debootstrap-"))
+		try:
+			for entry in share.iterdir():
+				if entry.name == "arch":
+					continue
+				os.symlink(entry, dest / entry.name)
+			(dest / "arch").write_text(host_arch + "\n")
+		except Exception:
+			shutil.rmtree(dest, ignore_errors=True)
+			raise
+		return dest
+
 	def debootstrap(self, path: Path | str | None = None, release: str | None = None, url: str | None = None) -> Generator[str, ...]:
 		"""Run debootstrap (stdio inherited so wget cannot fill a pipe and hang)."""
 		if path:
@@ -453,20 +504,33 @@ class Installer:
 		self._cu.mkdir(self.debian_path, parents=True, chown=False)
 		include = ",".join(self._debootstrap_include())
 		yield "Running debootstrap %s (%s) -> %s" % (self.debian_release, self.debian_arch, self.debian_path)
-		proc = self._cu.popen(
-			[
+		cmd = [
+			"debootstrap",
+			"--variant=minbase",
+			"--arch", self.debian_arch,
+			f"--include={include}",
+			self.debian_release,
+			f"{self.debian_path}",
+			self.debian_url,
+		]
+		share = None
+		host_arch = self._pacman_debootstrap_arch()
+		if host_arch:
+			share = self._debootstrap_share(host_arch)
+			# sudo clears the environment, so set DEBOOTSTRAP_DIR inside the command.
+			cmd = [
+				"sh", "-c",
+				'export DEBOOTSTRAP_DIR="$1"; shift; exec "$@"',
 				"debootstrap",
-				"--variant=minbase",
-				"--arch", self.debian_arch,
-				f"--include={include}",
-				self.debian_release,
-				f"{self.debian_path}",
-				self.debian_url,
-			],
-			stdout=None,
-			stderr=None,
-		)
-		status = proc.wait()
+				f"{share}",
+				*cmd,
+			]
+		try:
+			proc = self._cu.popen(cmd, stdout=None, stderr=None)
+			status = proc.wait()
+		finally:
+			if share is not None:
+				shutil.rmtree(share, ignore_errors=True)
 		if status != 0:
 			log = self.debian_path / "debootstrap" / "debootstrap.log"
 			detail = ""

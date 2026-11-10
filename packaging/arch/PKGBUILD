@@ -14,6 +14,7 @@ depends=('python')
 makedepends=('git' 'curl')
 optdepends=(
 	'debootstrap: build a portable Debian boot image with make-fbimage'
+	'debian-archive-keyring: verify the Debian archive when make-fbimage downloads'
 	'parted: partition the boot image'
 	'dosfstools: EFI filesystem on the boot image'
 	'e2fsprogs: ext4 system partition on the boot image'

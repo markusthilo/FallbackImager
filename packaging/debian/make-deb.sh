@@ -118,7 +118,7 @@ Maintainer: Markus Thilo <markus.thilo@proton.me>
 Homepage: https://codeberg.org/markusthilo/FallbackImager
 Installed-Size: $SIZE
 Depends: python3 (>= 3.13)
-Suggests: debootstrap, parted, dosfstools, e2fsprogs, ntfs-3g, exfatprogs
+Suggests: debootstrap, debian-archive-keyring, parted, dosfstools, e2fsprogs, ntfs-3g, exfatprogs
 Description: Forensic acquire and verify for EnCase 6 EWF/E01
  FallbackImager writes and checks EnCase 6 E01 images with mkewf and
  chckewf (libdeflate zlib, not libewf; libdeflate is linked statically).

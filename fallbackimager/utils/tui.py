@@ -1449,17 +1449,29 @@ class App:
 			return False
 		return True
 
+	def _warn_blckd(self, stdscr, detail: str) -> None:
+		"""Blocking warning when blckd does not start. The status line keeps the text."""
+		self.set_msg(detail, True)
+		if stdscr is None:
+			return
+		modal_choice(
+			stdscr,
+			"WARNING",
+			"%s\nNew disks will not be set read-only." % detail,
+			("OK",),
+		)
+
 	def init_blckd(self, stdscr) -> None:
 		if self.cu is None:
 			self.cu = CoreUtils(sudo=False)
 		self.blckd = BlckD(self.cu)
 		if not self.blckd.is_available():
-			self.set_msg("blckd not found; write block unavailable", True)
+			self._warn_blckd(stdscr, "blckd not found; write block unavailable")
 			return
 		want = self.config.start_writeblocker()
 		if want and not CoreUtils.i_am_root():
 			if not self.ensure_cu(stdscr, sudo=True):
-				self.set_msg("Need sudo to start writeblocker", True)
+				self._warn_blckd(stdscr, "Need sudo to start writeblocker")
 				return
 		elif not CoreUtils.i_am_root() and CoreUtils.no_pw_sudo():
 			try:
@@ -1475,11 +1487,11 @@ class App:
 		if self.blckd.start():
 			self.set_msg("Writeblocker on: new block devices are read-only")
 		else:
-			self.set_msg("blckd failed to start", True)
+			self._warn_blckd(stdscr, "blckd failed to start")
 
 	def toggle_blckd(self, stdscr=None) -> None:
 		if not self.blckd or not self.blckd.is_available():
-			self.set_msg("blckd not found", True)
+			self._warn_blckd(stdscr, "blckd not found")
 			return
 		if self.blckd.is_alive():
 			self.blckd.stop()
@@ -1487,12 +1499,12 @@ class App:
 			return
 		if not CoreUtils.i_am_root():
 			if stdscr is None or not self.ensure_cu(stdscr, sudo=True):
-				self.set_msg("Need sudo to start writeblocker", True)
+				self._warn_blckd(stdscr, "Need sudo to start writeblocker")
 				return
 		if self.blckd.start():
 			self.set_msg("Writeblocker on: new block devices are read-only")
 		else:
-			self.set_msg("blckd failed to start", True)
+			self._warn_blckd(stdscr, "blckd failed to start")
 
 	def complete_path_field(self, key: str, dirs_only: bool) -> None:
 		val = self.fields.get(key) or ""

@@ -150,12 +150,12 @@ image(s); `-a` accepts without asking.
 
 If already root, no sudo. Otherwise sudo is used for an image file and
 for a whole disk (password at most once, only if sudo needs one). Needs
-`debootstrap`, `parted`, and the filesystems tools. Build
+`debootstrap`, `debian-archive-keyring`, `parted`, and the filesystems tools. Build
 the C tools first (`./make-c.sh`). Pass `--download` to fetch Debian
 into `/var/cache/debootstrap` (or `-l`). Later runs reuse that cache.
 
 ```
-sudo apt install debootstrap parted dosfstools e2fsprogs ntfs-3g
+sudo apt install debootstrap debian-archive-keyring parted dosfstools e2fsprogs ntfs-3g
 make-fbimage -h
 make-fbimage --download /tmp/fbimage.raw
 make-fbimage --download /dev/sdX
