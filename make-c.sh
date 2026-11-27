@@ -74,7 +74,7 @@ for src in c/*.c; do
 	case "$name" in
 	mkewf|chckewf)
 		mkdir -p build
-		python3 ./embed-proof.py "build/proof_${name}.c" "$src" LICENSE
+		python3 ./fallbackimager/utils/embed-proof.py "build/proof_${name}.c" "$src" LICENSE
 		echo gcc "${flags[@]}" -o "./$name" "$src" "build/proof_${name}.c" "${libs[@]}" "${ldflags[@]}"
 		gcc "${flags[@]}" -o "./$name" "$src" "build/proof_${name}.c" "${libs[@]}" "${ldflags[@]}"
 		;;

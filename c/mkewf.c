@@ -22,8 +22,9 @@
  * Every run writes this running binary, this source and LICENSE into
  * <target>.progs.zip next to the E?? files, using the original names
  * (mkewf, mkewf.c, LICENSE). Source is linked into the binary
- * (see make-c.sh / embed-proof.py). LICENSE is taken from next to
- * this binary, or from the built-in copy if that file is missing.
+ * (see make-c.sh / fallbackimager/utils/embed-proof.py). LICENSE is
+ * taken from next to this binary, or from the built-in copy if that
+ * file is missing.
  *
  * EnCase 6 on-disk layout (one segment file):
  *   13-byte file header
@@ -65,7 +66,7 @@
 
 #define _GNU_SOURCE
 
-const char *VERSION = "1.0.0_2026-11-06";
+const char *VERSION = "1.0.0_2026-11-27";
 
 #include <ctype.h>
 #include <endian.h>
@@ -143,7 +144,7 @@ extern const unsigned int g_proof_src_len;
 extern const unsigned char g_proof_license[];
 extern const unsigned int g_proof_license_len;
 
-static int write_proof_files(const char *target, int speak);
+static int write_proof_files(const char *target);
 
 /* Wake threads blocked in poll() so they see g_stop. */
 static void cancel_kick(void) {
@@ -171,7 +172,7 @@ static void die(const char *fmt, ...) {
 	fflush(stdout);
 	if (!g_in_die && g_proof_target[0]) {
 		g_in_die = 1;
-		write_proof_files(g_proof_target, 0);
+		write_proof_files(g_proof_target);
 	}
 	exit(1);
 }
@@ -216,7 +217,7 @@ static int self_exe(char *dst, size_t n) {
 #include "proofzip.h"
 
 /* Write mkewf, mkewf.c and LICENSE into <target>.progs.zip. */
-static int write_proof_files(const char *target, int speak) {
+static int write_proof_files(const char *target) {
 	char exe[PATH_MAX], zip[PATH_MAX];
 	const char *base = (target && target[0]) ? target : "image";
 	const char *exe_name;
@@ -229,11 +230,11 @@ static int write_proof_files(const char *target, int speak) {
 		snprintf(exe, sizeof(exe), "/proc/self/exe");
 	exe_name = proof_zip_basename(exe, "mkewf");
 	return write_progs_zip(zip, exe, exe_name, "mkewf.c",
-		g_proof_src, g_proof_src_len, speak);
+		g_proof_src, g_proof_src_len);
 }
 
 static void deposit_source_proof(const char *target) {
-	if (write_proof_files(target, 1) != 0)
+	if (write_proof_files(target) != 0)
 		die("cannot write %s.progs.zip", (target && target[0]) ? target : "image");
 }
 
@@ -2343,7 +2344,7 @@ int main(int argc, char **argv) {	/* parse, open source, acquire, write sidecars
 		printf("Using %d threads\n\n", used);
 	}
 	fflush(stdout);
-	write_proof_files(m.o.target, 0);
+	write_proof_files(m.o.target);
 	acquire(&m);
 	clock_gettime(CLOCK_MONOTONIC, &t1);
 	elapsed = (t1.tv_sec - m.t0.tv_sec) + (t1.tv_nsec - m.t0.tv_nsec) / 1e9;
@@ -2376,7 +2377,7 @@ int main(int argc, char **argv) {	/* parse, open source, acquire, write sidecars
 	close(m.src_fd);
 	if (g_cancel_r >= 0) close(g_cancel_r);
 	if (g_cancel_w >= 0) close(g_cancel_w);
-	write_proof_files(m.o.target, 0);
+	write_proof_files(m.o.target);
 	free(m.table);
 	free(m.errors);
 	free(m.o.source);

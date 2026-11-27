@@ -469,8 +469,7 @@ class EWFImager:
 		self.log(" ".join(self.ewf_cmd))
 		self.infos["acquisition"] = f"EWFImager {__version__} / mkewf"
 		try:
-			for path in deposit_tool_proof("mkewf", self.target_file, self.ewf_cmd[0]):
-				self.log(f"Forensic proof: {path}")
+			deposit_tool_proof("mkewf", self.target_file, self.ewf_cmd[0])
 			self.ewf_proc = self._cu.popen(
 				self.ewf_cmd, stdout=PIPE, stderr=STDOUT, as_root=not readable,
 			)
@@ -494,8 +493,7 @@ class EWFImager:
 		self.log(" ".join(self.ewf_cmd))
 		self.infos["verification"] = "FAILED"
 		try:
-			for path in deposit_tool_proof("chckewf", self.target_file, self.ewf_cmd[0]):
-				self.log(f"Forensic proof: {path}")
+			deposit_tool_proof("chckewf", self.target_file, self.ewf_cmd[0])
 			self.ewf_proc = self._cu.popen(
 				self.ewf_cmd, stdout=PIPE, stderr=STDOUT, as_root=False,
 			)
@@ -597,8 +595,7 @@ class EWFInspector:
 		self.log(" ".join(cmd))
 		self.infos["verification"] = "FAILED"
 		try:
-			for path in deposit_tool_proof("chckewf", self.target_file, exe):
-				self.log(f"Forensic proof: {path}")
+			deposit_tool_proof("chckewf", self.target_file, exe)
 			self.ewf_proc = self._cu.popen(cmd, stdout=PIPE, stderr=STDOUT, as_root=False)
 			buf = ""
 			while True:

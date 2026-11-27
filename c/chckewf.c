@@ -17,8 +17,8 @@
  * Every run writes this running binary, this source and LICENSE into
  * <image>.progs.zip, using the original names (chckewf, chckewf.c,
  * LICENSE). Source is linked into the binary (see make-c.sh /
- * embed-proof.py). LICENSE is taken from next to this binary, or from
- * the built-in copy if that file is missing.
+ * fallbackimager/utils/embed-proof.py). LICENSE is taken from next
+ * to this binary, or from the built-in copy if that file is missing.
  *
  * Pipeline: reader -> decompressors -> hasher. -j is the total thread
  * count (default max(3, nproc/2); -j 0 selects that). Same 4 MiB
@@ -43,7 +43,7 @@
 
 #define _GNU_SOURCE
 
-const char *VERSION = "1.0.0_2026-11-06";
+const char *VERSION = "1.0.0_2026-11-27";
 
 #include <ctype.h>
 #include <errno.h>
@@ -188,7 +188,6 @@ static int deposit_source_proof(const char *base) {
 	char exe[PATH_MAX], zip[PATH_MAX];
 	const char *name = (base && base[0]) ? base : "image";
 	const char *exe_name;
-	static int said;
 
 	if (snprintf(zip, sizeof(zip), "%s.progs.zip", name) >= (int)sizeof(zip)) {
 		err("path too long");
@@ -198,11 +197,10 @@ static int deposit_source_proof(const char *base) {
 		snprintf(exe, sizeof(exe), "/proc/self/exe");
 	exe_name = proof_zip_basename(exe, "chckewf");
 	if (write_progs_zip(zip, exe, exe_name, "chckewf.c",
-			g_proof_src, g_proof_src_len, !said) != 0) {
+			g_proof_src, g_proof_src_len) != 0) {
 		err("cannot write %s", zip);
 		return -1;
 	}
-	said = 1;
 	return 0;
 }
 

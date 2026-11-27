@@ -52,7 +52,7 @@
 #endif
 #define PATH_MAX 4096
 
-const char *VERSION = "0.1.0_2026-11-06";
+const char *VERSION = "0.1.0_2026-11-27";
 
 /* Dialog / control IDs. Negative IDs in layout() are static labels. */
 #define IDI_APPICON	2

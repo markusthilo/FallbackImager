@@ -45,7 +45,7 @@
 #define PATH_MAX 4096
 #endif
 
-const char *VERSION = "1.0.0_2026-11-06";
+const char *VERSION = "1.0.0_2026-11-27";
 
 #include <ctype.h>
 #include <errno.h>
@@ -129,7 +129,7 @@ static HANDLE g_cancel_ev = NULL;
 static char g_proof_target[PATH_MAX];
 static int g_in_die;
 
-static int write_proof_files(const char *target, int speak);
+static int write_proof_files(const char *target);
 
 static void cancel_kick(void) {
 	if (g_cancel_ev)
@@ -156,7 +156,7 @@ static void die(const char *fmt, ...) {
 	fflush(stdout);
 	if (!g_in_die && g_proof_target[0]) {
 		g_in_die = 1;
-		write_proof_files(g_proof_target, 0);
+		write_proof_files(g_proof_target);
 	}
 	exit(1);
 }
@@ -674,7 +674,7 @@ static int self_exe(char *dst, size_t n) {
 #include "proofzip.h"
 
 /* Write mkewf_win.exe, mkewf_win.c and LICENSE into <target>.progs.zip. */
-static int write_proof_files(const char *target, int speak) {
+static int write_proof_files(const char *target) {
 	char exe[PATH_MAX], zip[PATH_MAX];
 	const char *base = (target && target[0]) ? target : "image";
 	const char *exe_name;
@@ -687,11 +687,11 @@ static int write_proof_files(const char *target, int speak) {
 		return -1;
 	exe_name = proof_zip_basename(exe, "mkewf_win.exe");
 	return write_progs_zip(zip, exe, exe_name, "mkewf_win.c",
-		g_proof_src, g_proof_src_len, speak);
+		g_proof_src, g_proof_src_len);
 }
 
 static void deposit_source_proof(const char *target) {
-	if (write_proof_files(target, 1) != 0)
+	if (write_proof_files(target) != 0)
 		die("cannot write %s.progs.zip", (target && target[0]) ? target : "image");
 }
 
@@ -2355,7 +2355,7 @@ int main(int argc, char **argv) {	/* parse, open source, proof copy, acquire, si
 		printf("Using %d threads\n\n", used);
 	}
 	fflush(stdout);
-	write_proof_files(m.o.target, 0);
+	write_proof_files(m.o.target);
 	acquire(&m);
 	mono_now(&t1);
 	elapsed = (t1.tv_sec - m.t0.tv_sec) + (t1.tv_nsec - m.t0.tv_nsec) / 1e9;
@@ -2385,7 +2385,7 @@ int main(int argc, char **argv) {	/* parse, open source, proof copy, acquire, si
 		CloseHandle(m.src_h);
 	if (g_cancel_ev)
 		CloseHandle(g_cancel_ev);
-	write_proof_files(m.o.target, 0);
+	write_proof_files(m.o.target);
 	free(m.table);
 	free(m.errors);
 	free(m.o.source);

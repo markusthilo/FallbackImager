@@ -88,9 +88,9 @@ the image path is built from [definitions] target_path:
 Slashes in target_path create extra directories under the
 parent. Enter on a file (new or existing) uses that path
 as the image target (without .E01). Make EWF does the
-same if Target is still a directory. Arrow keys move
-between fields and buttons. [definitions] is not changed
-by the application.
+same if Target is still a directory. Arrow keys, Tab and
+Shift+Tab move between fields and buttons. [definitions]
+is not changed by the application.
 
 Required for acquisition: case number, evidence number,
 examiner name, description. Notes are optional. If Case
@@ -98,9 +98,13 @@ is empty, the target directory name is used. Examiner
 defaults to the login name in uppercase.
 
 Options
-Arrow keys move between fields and buttons. Tab completes
-Source files and directories, and Target directories.
+Arrow keys, Tab and Shift+Tab move between fields and
+buttons. Left and Right move the cursor in a text field.
+Tab also completes Source files and directories, and
+Target directories. After the last match, or if the field
+ends with a space, Tab moves to the next field.
 Type into a field when it is focused.
+Dialogs use the same Tab, Shift+Tab and arrow keys.
 Enter cycles Compression, Jobs, Segment, Retries, Media,
 Sectors at once and Sector size.
 Compression (-c): zlib level 0-12 (default 6).
@@ -375,6 +379,14 @@ def is_exit_key(ch=None) -> bool:
 	return is_ctrl_c(ch) or is_esc(ch)
 
 
+def is_tab(ch=None) -> bool:
+	return ch in (9, "\t")
+
+
+def is_shift_tab(ch=None) -> bool:
+	return ch == getattr(curses, "KEY_BTAB", -2)
+
+
 class TuiQuit(Exception):
 	"""User confirmed leaving the TUI."""
 
@@ -597,6 +609,8 @@ def list_blockdevs() -> list[dict]:
 def modal_text(stdscr, title: str, prompt: str, initial: str = "", password: bool = False) -> str | None:
 	buf = initial
 	cur = len(buf)
+	focus = "text"
+	order = ("text", "ok", "cancel")
 	while True:
 		h, w = stdscr.getmaxyx()
 		bw = min(w - 4, max(52, len(prompt) + 8))
@@ -614,11 +628,11 @@ def modal_text(stdscr, title: str, prompt: str, initial: str = "", password: boo
 			view = view[max(0, cur - inner):]
 			if len(view) > inner:
 				view = view[-inner:]
-		addclip(win, 3, 2, view.ljust(inner), mark(True))
+		addclip(win, 3, 2, view.ljust(inner), mark(focus == "text"))
 		ok = btn("OK")
 		cancel = btn("Cancel")
-		put_btn(win, 5, 2, ok, focused=True)
-		put_btn(win, 5, 2 + len(ok) + 2, cancel, focused=False)
+		put_btn(win, 5, 2, ok, focused=focus == "ok")
+		put_btn(win, 5, 2 + len(ok) + 2, cancel, focused=focus == "cancel")
 		win.noutrefresh()
 		curses.doupdate()
 		try:
@@ -633,7 +647,9 @@ def modal_text(stdscr, title: str, prompt: str, initial: str = "", password: boo
 				kind, my, mx, _step = ev
 				if kind in ("click", "double"):
 					ly, lx = my - y, mx - x
-					if ly == 5:
+					if ly == 3:
+						focus = "text"
+					elif ly == 5:
 						if 2 <= lx < 2 + len(ok):
 							return buf
 						cx = 2 + len(ok) + 2
@@ -642,17 +658,33 @@ def modal_text(stdscr, title: str, prompt: str, initial: str = "", password: boo
 				continue
 		if ch in (27, "\x1b"):
 			return None
-		if ch in (10, 13, "\n", "\r", curses.KEY_ENTER):
+		if is_tab(ch) or is_shift_tab(ch) or ch in (
+			curses.KEY_UP, curses.KEY_DOWN, curses.KEY_LEFT, curses.KEY_RIGHT,
+		):
+			if focus == "text" and ch in (curses.KEY_LEFT, curses.KEY_RIGHT):
+				if ch == curses.KEY_LEFT:
+					cur = max(0, cur - 1)
+				else:
+					cur = min(len(buf), cur + 1)
+				continue
+			step = -1 if is_shift_tab(ch) or ch in (curses.KEY_UP, curses.KEY_LEFT) else 1
+			focus = order[(order.index(focus) + step) % len(order)]
+			continue
+		if ch in (10, 13, "\n", "\r", curses.KEY_ENTER) or (ch == 32 and focus != "text"):
+			if focus == "cancel":
+				return None
 			return buf
+		if focus != "text":
+			continue
 		if ch in (curses.KEY_BACKSPACE, 127, 8, "\x7f", "\x08"):
 			if cur:
 				buf = buf[: cur - 1] + buf[cur:]
 				cur -= 1
-		elif ch == curses.KEY_LEFT:
-			cur = max(0, cur - 1)
-		elif ch == curses.KEY_RIGHT:
-			cur = min(len(buf), cur + 1)
-		elif isinstance(ch, str) and ch.isprintable():
+		elif ch in (curses.KEY_HOME,):
+			cur = 0
+		elif ch in (curses.KEY_END,):
+			cur = len(buf)
+		elif isinstance(ch, str) and ch.isprintable() and ch not in "\t\n\r":
 			buf = buf[:cur] + ch + buf[cur:]
 			cur += 1
 		elif isinstance(ch, int) and 32 <= ch <= 126:
@@ -703,9 +735,9 @@ def modal_choice(stdscr, title: str, body: str, options: tuple[str, ...], interr
 			continue
 		if ch == ord("q"):
 			return None
-		if ch in (curses.KEY_LEFT, curses.KEY_BTAB):
+		if is_shift_tab(ch) or ch in (curses.KEY_LEFT, curses.KEY_UP):
 			sel = (sel - 1) % len(options)
-		elif ch in (curses.KEY_RIGHT, 9):
+		elif is_tab(ch) or ch in (curses.KEY_RIGHT, curses.KEY_DOWN):
 			sel = (sel + 1) % len(options)
 		elif ch in (10, 13, 32, curses.KEY_ENTER):
 			return options[sel]
@@ -747,7 +779,7 @@ def modal_help(stdscr, title: str, body: str) -> None:
 				if ly == bh - 2 and lx >= 2:
 					return
 			continue
-		if ch in (10, 13, ord("q"), curses.KEY_ENTER):
+		if ch in (10, 13, ord("q"), curses.KEY_ENTER) or is_tab(ch):
 			return
 		if ch in (curses.KEY_UP, ord("k")):
 			top = max(0, top - 1)
@@ -787,7 +819,7 @@ def wait_source_device(stdscr, title: str = "SOURCE", writeblock_on: bool = Fals
 			if kind in ("click", "double") and my == h - 1 and cx <= mx < cx + len(cancel):
 				return None
 			continue
-		if ch == ord("q"):
+		if ch == ord("q") or is_tab(ch) or ch in (10, 13, 32, curses.KEY_ENTER):
 			return None
 		if blockdevs.get_new():
 			addclip(stdscr, 8, 2, "Device detected, waiting for it to settle...")
@@ -803,6 +835,7 @@ def pick_device(stdscr, title: str, devs: dict) -> Path | None:
 	if not keys:
 		return None
 	sel = 0
+	focus = "list"
 	while True:
 		h, w = stdscr.getmaxyx()
 		stdscr.erase()
@@ -817,11 +850,11 @@ def pick_device(stdscr, title: str, devs: dict) -> Path | None:
 		for i, dev in enumerate(keys[top: top + view]):
 			idx = top + i
 			line = fmt_new_dev(dev, devs.get(dev) or {})
-			addclip(stdscr, 4 + i, 2, line, mark(idx == sel))
+			addclip(stdscr, 4 + i, 2, line, mark(idx == sel and focus == "list"))
 		addclip(stdscr, h - 1, 2, "Enter selects")
 		cancel = btn("Cancel")
 		cx = max(2, line_limit(stdscr, h - 1) - len(cancel))
-		put_btn(stdscr, h - 1, cx, cancel, focused=False)
+		put_btn(stdscr, h - 1, cx, cancel, focused=focus == "cancel")
 		stdscr.noutrefresh()
 		curses.doupdate()
 		ch = stdscr.getch()
@@ -832,20 +865,41 @@ def pick_device(stdscr, title: str, devs: dict) -> Path | None:
 			kind, my, mx, step = ev
 			if kind == "wheel":
 				sel = max(0, min(len(keys) - 1, sel + step))
+				focus = "list"
 				continue
 			if kind in ("click", "double"):
 				row = my - 4 + top
 				if 0 <= row < len(keys):
+					focus = "list"
 					if kind == "double" or row == sel:
 						return Path(keys[row])
 					sel = row
 				if my == h - 1 and cx <= mx < cx + len(cancel):
 					return None
 			continue
+		if is_tab(ch):
+			focus = "cancel" if focus == "list" else "list"
+			continue
+		if is_shift_tab(ch):
+			focus = "list" if focus == "cancel" else "cancel"
+			continue
+		if focus == "cancel":
+			if ch in (curses.KEY_UP, curses.KEY_LEFT):
+				focus = "list"
+			elif ch in (curses.KEY_DOWN, curses.KEY_RIGHT):
+				focus = "list"
+			elif ch == ord("q") or ch in (10, 13, 32, curses.KEY_ENTER):
+				return None
+			continue
 		if ch in (curses.KEY_UP,):
 			sel = max(0, sel - 1)
 		elif ch in (curses.KEY_DOWN,):
-			sel = min(len(keys) - 1, sel + 1)
+			if sel >= len(keys) - 1:
+				focus = "cancel"
+			else:
+				sel = min(len(keys) - 1, sel + 1)
+		elif ch in (curses.KEY_RIGHT,):
+			focus = "cancel"
 		elif ch == ord("q"):
 			return None
 		elif ch in (10, 13, curses.KEY_ENTER):
@@ -1031,6 +1085,17 @@ def modal_blockdevs_rw(stdscr, app: App) -> None:
 			msg = "Disk list refreshed"
 			msg_err = False
 			continue
+		order = ["refresh", "list"]
+		if clipped:
+			order.extend(["scroll_up", "scroll_down"])
+		order.append("close")
+		if is_tab(ch) or is_shift_tab(ch):
+			try:
+				i = order.index(focus)
+			except ValueError:
+				i = 0
+			focus = order[(i + (-1 if is_shift_tab(ch) else 1)) % len(order)]
+			continue
 		if ch in (10, 13, curses.KEY_ENTER) or (ch == 32 and focus != "list"):
 			if focus == "close":
 				return
@@ -1209,9 +1274,9 @@ def run_lines(
 						title = "Stopped"
 						rc = 130
 				continue
-			if finished and ch in (10, 13, ord("q"), curses.KEY_ENTER):
+			if finished and (ch in (10, 13, ord("q"), curses.KEY_ENTER) or is_tab(ch)):
 				break
-			if (not finished) and ch in (10, 13, curses.KEY_ENTER):
+			if (not finished) and (ch in (10, 13, curses.KEY_ENTER) or is_tab(ch)):
 				if confirm_stop():
 					user_abort = True
 					kill_job()
@@ -1506,41 +1571,76 @@ class App:
 		else:
 			self._warn_blckd(stdscr, "blckd failed to start")
 
-	def complete_path_field(self, key: str, dirs_only: bool) -> None:
+	def complete_path_field(self, key: str, dirs_only: bool) -> bool:
+		"""Apply the next path completion. True if Tab should stay in the field."""
 		val = self.fields.get(key) or ""
-		matches = path_completions(val, dirs_only=dirs_only)
 		what = "directory" if dirs_only else "path"
+		if self._tab_matches:
+			nxt = self._tab_i + 1
+			if nxt < len(self._tab_matches):
+				self._tab_i = nxt
+				self.fields[key] = self._tab_matches[self._tab_i]
+				self.cur = len(self.fields[key])
+				if len(self._tab_matches) == 1:
+					self.set_msg("%s %s" % (key.capitalize(), self.fields[key]))
+				else:
+					self.set_msg("%d/%d %s" % (
+						self._tab_i + 1, len(self._tab_matches), self._tab_matches[self._tab_i],
+					))
+				return True
+			if len(self._tab_matches) != 1:
+				return False
+			inner = path_completions(self.fields.get(key) or "", dirs_only=dirs_only)
+			if not inner or inner == self._tab_matches:
+				return False
+			self._tab_matches = []
+			self._tab_i = 0
+			val = self.fields.get(key) or ""
+		matches = path_completions(val, dirs_only=dirs_only)
 		if not matches:
 			self.set_msg("No matching %s" % what, True)
-			return
-		if matches != self._tab_matches:
-			self._tab_matches = matches
-			self._tab_i = 0
-			common = os.path.commonprefix(matches)
-			if len(matches) > 1 and len(common) > len(val):
-				self.fields[key] = common
-				self.cur = len(common)
-				self.set_msg("%d %ss" % (len(matches), what))
-				return
-		else:
-			self._tab_i = (self._tab_i + 1) % len(matches)
-		self.fields[key] = matches[self._tab_i]
+			return False
+		self._tab_matches = matches
+		common = os.path.commonprefix(matches)
+		if len(matches) > 1 and len(common) > len(val):
+			self.fields[key] = common
+			self.cur = len(common)
+			self._tab_i = -1
+			self.set_msg("%d %ss" % (len(matches), what))
+			return True
+		self._tab_i = 0
+		self.fields[key] = matches[0]
 		self.cur = len(self.fields[key])
 		if len(matches) == 1:
 			self.set_msg("%s %s" % (key.capitalize(), self.fields[key]))
 		else:
-			self.set_msg("%d/%d %s" % (self._tab_i + 1, len(matches), matches[self._tab_i]))
+			self.set_msg("%d/%d %s" % (1, len(matches), matches[0]))
+		return True
 
-	def complete_target_dir(self) -> None:
-		self.complete_path_field("target", dirs_only=True)
+	def complete_target_dir(self) -> bool:
+		return self.complete_path_field("target", dirs_only=True)
 
-	def complete_source_path(self) -> None:
+	def complete_source_path(self) -> bool:
 		src = (self.fields.get("source") or "").strip()
 		if not src or is_next_source(src):
 			self.fields["source"] = cwd_target()
 			self.cur = len(self.fields["source"])
 			self._tab_matches = []
-		self.complete_path_field("source", dirs_only=False)
+		return self.complete_path_field("source", dirs_only=False)
+
+	def handle_tab(self) -> bool:
+		"""Tab: complete Source/Target. True if the field kept focus."""
+		if self.focus in ("source", "target"):
+			val = self.fields.get(self.focus) or ""
+			if val.endswith(" "):
+				self.fields[self.focus] = val.rstrip(" ")
+				self.cur = len(self.fields[self.focus])
+				self._tab_matches = []
+				return False
+			if self.focus == "target":
+				return self.complete_target_dir()
+			return self.complete_source_path()
+		return False
 
 	def apply_parent_dir(self, stdscr, parent: Path) -> bool:
 		parent = parent.expanduser()
@@ -1632,12 +1732,6 @@ class App:
 		val = self.fields.get(key) or ""
 		cur = max(0, min(len(val), getattr(self, "cur", len(val))))
 		self.cur = cur
-		if ch == 9:
-			if key == "target":
-				self.complete_target_dir()
-			elif key == "source":
-				self.complete_source_path()
-			return True
 		if ch in (curses.KEY_LEFT,):
 			self.cur = max(0, cur - 1)
 			return True
@@ -1756,7 +1850,7 @@ class App:
 		right = line_limit(stdscr, y)
 		placed = pack_right(list(items), right, gap=1)
 		left = placed[0][0] if placed else right
-		hint = self.msg or "Arrows  Enter  Tab complete  a acquire  v verify  b blckd  r refresh"
+		hint = self.msg or "Arrows  Tab  Shift+Tab  Enter  a acquire  v verify  b blckd  r refresh"
 		gap = 2
 		if left - gap > 1:
 			addclip(stdscr, y, 1, hint[: left - gap - 1], mark(self.msg_err))
@@ -2303,6 +2397,13 @@ def _main_keys_loop(stdscr, app: App) -> None:
 					if modal_choice(stdscr, "FallbackImager", "Quit?", ("Yes", "No"), interrupt_as="Yes") == "Yes":
 						break
 			continue
+		if ch == 9:
+			if not app.handle_tab():
+				app.cycle_focus(1)
+			continue
+		if ch == getattr(curses, "KEY_BTAB", -2):
+			app.cycle_focus(-1)
+			continue
 		if app.handle_text_key(stdscr, ch):
 			continue
 		if ch in (ord("q"),):
@@ -2311,12 +2412,6 @@ def _main_keys_loop(stdscr, app: App) -> None:
 			continue
 		if ch in (ord("h"),):
 			modal_help(stdscr, "Help", HELP_BODY)
-			continue
-		if ch == 9:
-			if app.focus == "target":
-				app.complete_target_dir()
-			elif app.focus == "source":
-				app.complete_source_path()
 			continue
 		if ch in (10, 13, curses.KEY_ENTER):
 			if app.activate(stdscr):

@@ -364,7 +364,7 @@ static int proof_zip_write(const char *path, proof_zip_mem *m, int n) {
 
 static int write_progs_zip(const char *zip_path, const char *exe_path,
 	const char *exe_name, const char *src_name,
-	const unsigned char *src, unsigned src_len, int speak)
+	const unsigned char *src, unsigned src_len)
 {
 	proof_zip_mem mem[PROOF_ZIP_MAX];
 	int n = 0;
@@ -414,8 +414,6 @@ static int write_progs_zip(const char *zip_path, const char *exe_path,
 	if (proof_zip_write(zip_path, mem, n) != 0)
 		goto fail;
 	proof_zip_free(mem, n);
-	if (speak)
-		printf("Forensic proof: %s\n", zip_path);
 	return 0;
 fail:
 	proof_zip_free(mem, n);

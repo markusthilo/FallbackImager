@@ -41,7 +41,7 @@
 #define PATH_MAX 4096
 #endif
 
-const char *VERSION = "1.0.0_2026-11-06";
+const char *VERSION = "1.0.0_2026-11-27";
 
 #include <ctype.h>
 #include <errno.h>
@@ -169,7 +169,6 @@ static int deposit_source_proof(const char *base) {
 	char exe[PATH_MAX], zip[PATH_MAX];
 	const char *name = (base && base[0]) ? base : "image";
 	const char *exe_name;
-	static int said;
 
 	if (self_exe(exe, sizeof(exe)) != 0) {
 		err("cannot resolve chckewf.exe path");
@@ -181,11 +180,10 @@ static int deposit_source_proof(const char *base) {
 	}
 	exe_name = proof_zip_basename(exe, "chckewf_win.exe");
 	if (write_progs_zip(zip, exe, exe_name, "chckewf_win.c",
-			g_proof_src, g_proof_src_len, !said) != 0) {
+			g_proof_src, g_proof_src_len) != 0) {
 		err("cannot write %s", zip);
 		return -1;
 	}
-	said = 1;
 	return 0;
 }
 
