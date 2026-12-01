@@ -75,9 +75,8 @@ A file path can be typed into Source. Tab completes
 files and directories (from the current directory if
 Source is empty or the next-plugged line). Make EWF
 needs an existing file or block device (or the
-next-plugged line). Media flags (-M) are set from
-the source: physical for disks, partitions and
-optical drives, logical only for files.
+next-plugged line). mkewf stores physical for disks,
+partitions and optical drives, logical only for files.
 
 Target
 Starts as the current working directory. Tab completes
@@ -113,9 +112,9 @@ Segment size (-S): a leading slash such as /40 splits the
 image into that many segments. Retries (-r) on read errors.
 Media type is stored in the EWF header (mkewf -m).
 On the FallbackImager command line that value is
---media_type, because -m is --mkewf. Flags (-M)
-are physical for disks and partitions, logical
-only for files.
+--media_type, because -m is --mkewf. mkewf stores
+physical for disks and partitions, logical only
+for files.
 Sectors at once (-b): sectors per compressed chunk.
 Sector size (-P): bytes per sector. 0 omits -P (mkewf
 detects, then 512).
@@ -180,7 +179,17 @@ A plain tty without a mouse still works with the keyboard.
 Esc and Ctrl+C always ask to quit the TUI. A second Esc or
 Ctrl+C confirms. During a job they abort the tool and leave.
 
-See man fallbackimager, README.md, or fallbackimager -h.
+Disclaimer
+Stable release. Provided AS IS, without warranty of any kind.
+Use at your own risk. No liability for data loss, evidence
+issues, or other damages, except where United States or
+European Union law does not allow that limit. You are
+responsible for lawful use, validation, and chain of custody.
+Software write-blocking is not a hardware write-blocker.
+See DISCLAIMER and LICENSE.
+
+See man fallbackimager, README.md, DISCLAIMER, or
+fallbackimager -h.
 """
 
 
@@ -318,12 +327,11 @@ def mark(on: bool) -> int:
 
 
 def draw_box(win, y: int, x: int, h: int, w: int, title: str, active: bool) -> None:
-	"""ASCII frame. No VT100 ACS, so xterm, SSH, and a Linux tty all match."""
+	"""Frame with _ on horizontal edges and | on vertical edges. No other frame chars."""
 	if h < 2 or w < 4:
 		return
-	edge = "+" + ("-" * max(0, w - 2)) + "+"
-	put(win, y, x, edge)
-	put(win, y + h - 1, x, edge)
+	put(win, y, x, "_" * w)
+	put(win, y + h - 1, x, "|" + ("_" * max(0, w - 2)) + "|")
 	for i in range(1, h - 1):
 		put(win, y + i, x, "|")
 		put(win, y + i, x + w - 1, "|")

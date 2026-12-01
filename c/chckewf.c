@@ -16,7 +16,7 @@
  *
  * Every run writes this running binary, this source and LICENSE into
  * <image>.progs.zip, using the original names (chckewf, chckewf.c,
- * LICENSE). Source is linked into the binary (see make-c.sh /
+ * LICENSE). Source is linked into the binary (see make-bin.sh /
  * fallbackimager/utils/embed-proof.py). LICENSE is taken from next
  * to this binary, or from the built-in copy if that file is missing.
  *
@@ -38,12 +38,12 @@
  *   decompress pipeline
  *   reports and main()
  *
- * Build with ./make-c.sh (embeds this source; links libdeflate statically).
+ * Build with ./make-bin.sh (embeds this source; links libdeflate statically).
  */
 
 #define _GNU_SOURCE
 
-const char *VERSION = "1.0.0_2026-11-27";
+const char *VERSION = "1.0.0_2026-12-01";
 
 #include <ctype.h>
 #include <errno.h>
@@ -59,6 +59,7 @@ const char *VERSION = "1.0.0_2026-11-27";
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -87,6 +88,7 @@ const char *VERSION = "1.0.0_2026-11-27";
 #define EWF_TABLE_OFFSET_MASK	0x7fffffffu
 #define PROGRESS_INTERVAL	1	/* seconds between progress flushes */
 #define SPIN_FRAMES		"-/|\\"
+#define LIVE_MAX		512	/* one terminal row; never wrap a live status line */
 #define READ_WINDOW		(4u << 20)
 
 static volatile sig_atomic_t g_stop = 0;
@@ -94,6 +96,7 @@ static volatile sig_atomic_t g_watch_stop = 0;
 static int g_cancel_r = -1, g_cancel_w = -1;
 static char g_errbuf[STRLEN];
 static char g_argv0[PATH_MAX];
+static void status_erase(void);
 
 extern const unsigned char g_proof_src[];
 extern const unsigned int g_proof_src_len;
@@ -134,6 +137,7 @@ static void setup_cancel(void) {
 
 static void err(const char *fmt, ...) {
 	va_list ap, aq;
+	status_erase();
 	va_start(ap, fmt);
 	va_copy(aq, ap);
 	fputs("chckewf: ", stderr);
@@ -494,16 +498,21 @@ static void help(void) {
 		"\n"
 		"Exit status: 0 if the image is OK, 2 on MD5 mismatch, 1 on other errors.\n"
 		"\n"
-		"Build: ./make-c.sh  (embeds chckewf.c into the binary)\n"
+		"Build: ./make-bin.sh  (embeds chckewf.c into the binary)\n"
 		"\n"
 		"Disclaimer:\n"
-		"The author is not responsible for any loss of data.\n"
+		"Stable release. Provided AS IS, without warranty of any kind. Use at\n"
+		"your own risk. No liability for data loss, evidence issues, or other\n"
+		"damages, except where United States or European Union law does not\n"
+		"allow that limit. You are responsible for lawful use, validation, and\n"
+		"chain of custody. Software write-blocking is not a hardware write-\n"
+		"blocker. See DISCLAIMER and LICENSE.\n"
 		"\n"
 		"Author: Markus Thilo\n"
 		"License: MIT\n"
 		"This CLI tool is part of the FallbackImager project:\n"
 		"https://codeberg.org/markusthilo/FallbackImager\n"
-		"See README.md in the project tree.\n"
+		"See README.md, DISCLAIMER and LICENSE in the project tree.\n"
 		"\n", VERSION
 	);
 }
@@ -716,22 +725,99 @@ static void stdout_write(const char *s) {
 	fflush(stdout);
 }
 
-static void overwrite_status(const chk_t *c, const char *msg) {
-	char buf[PATH_MAX + 32];
-	if (c->stdout_tty)
-		snprintf(buf, sizeof(buf), "\r%s\033[K", msg);
-	else
-		snprintf(buf, sizeof(buf), "%s\n", msg);
+static pthread_mutex_t g_status_mx = PTHREAD_MUTEX_INITIALIZER;
+static size_t g_live_len;
+
+static int term_cols(void) {
+	struct winsize ws;
+	int cols = 80;
+	if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 1)
+		cols = (int)ws.ws_col;
+	if (cols > LIVE_MAX) cols = LIVE_MAX;
+	return cols;
+}
+
+/* Wipe a live \r status so the next write is not glued to it. */
+static void status_erase(void) {
+	char buf[LIVE_MAX + 16];
+	size_t used, pad;
+
+	pthread_mutex_lock(&g_status_mx);
+	if (!g_live_len) {
+		pthread_mutex_unlock(&g_status_mx);
+		return;
+	}
+	used = 0;
+	buf[used++] = '\r';
+	pad = g_live_len;
+	memset(buf + used, ' ', pad);
+	used += pad;
+	memcpy(buf + used, "\r\033[K", 4);
+	used += 4;
+	buf[used] = '\0';
 	stdout_write(buf);
+	g_live_len = 0;
+	pthread_mutex_unlock(&g_status_mx);
+}
+
+static void overwrite_status(const chk_t *c, const char *msg) {
+	char buf[LIVE_MAX + 16];
+	size_t n, pad, used, maxn;
+
+	if (!msg) msg = "";
+	pthread_mutex_lock(&g_status_mx);
+	if (!c->stdout_tty) {
+		snprintf(buf, sizeof(buf), "%s\n", msg);
+		stdout_write(buf);
+		g_live_len = 0;
+		pthread_mutex_unlock(&g_status_mx);
+		return;
+	}
+	maxn = (size_t)term_cols();
+	if (maxn > 1) maxn--;
+	n = strlen(msg);
+	if (n > maxn) n = maxn;
+	pad = (g_live_len > n) ? g_live_len - n : 0;
+	if (n + pad > maxn) pad = maxn - n;
+	used = 0;
+	buf[used++] = '\r';
+	memcpy(buf + used, msg, n);
+	used += n;
+	if (pad) {
+		memset(buf + used, ' ', pad);
+		used += pad;
+	}
+	memcpy(buf + used, "\033[K", 3);
+	used += 3;
+	buf[used] = '\0';
+	stdout_write(buf);
+	g_live_len = n;
+	pthread_mutex_unlock(&g_status_mx);
 }
 
 static void keep_status(const chk_t *c, const char *msg) {
 	char buf[PATH_MAX + 32];
+
+	pthread_mutex_lock(&g_status_mx);
+	if (c->stdout_tty && g_live_len) {
+		char clr[LIVE_MAX + 16];
+		size_t used = 0, pad = g_live_len;
+		clr[used++] = '\r';
+		memset(clr + used, ' ', pad);
+		used += pad;
+		memcpy(clr + used, "\r\033[K", 4);
+		used += 4;
+		clr[used] = '\0';
+		stdout_write(clr);
+		g_live_len = 0;
+	}
 	if (c->stdout_tty)
 		snprintf(buf, sizeof(buf), "\r\033[K%s\n", msg);
 	else
 		snprintf(buf, sizeof(buf), "%s\n", msg);
 	stdout_write(buf);
+	g_live_len = 0;
+	pthread_mutex_unlock(&g_status_mx);
 }
 
 static void print_progress(chk_t *c, int force) {
@@ -776,15 +862,15 @@ static void print_progress(chk_t *c, int force) {
 		char line[160];
 		if (!force)
 			c->spin_frame++;
-		snprintf(line, sizeof(line), "...verified %d%% of %s, ETA: %s %c", pct, t, eta, sp);
+		snprintf(line, sizeof(line), "...verified %3d%% of %s, ETA: %s %c", pct, t, eta, sp);
 		overwrite_status(c, line);
 	}
 	fflush(stdout);
 }
 
 static void clear_progress(int tty) {
-	if (!tty) return;
-	stdout_write("\r                                                                                \r\033[K");
+	(void)tty;
+	status_erase();
 }
 
 static pthread_mutex_t g_progress_mx = PTHREAD_MUTEX_INITIALIZER;

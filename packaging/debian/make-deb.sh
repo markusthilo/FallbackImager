@@ -1,10 +1,12 @@
 #!/bin/bash
 # Build a .deb for Debian (dpkg -i). Linux tools only; no winfi or .exe.
 #
+#   ./make-bin.sh --deb
 #   ./packaging/debian/make-deb.sh
 #
-# Depends on python3 (>= 3.13). Needs dpkg-deb, gcc, curl (libdeflate source
-# is fetched once and linked statically), Python 3.13+.
+# Python runtime is requirements.txt (stdlib only) plus python3 (>= 3.13).
+# Needs dpkg-deb, gcc, curl (libdeflate source is fetched once and linked
+# statically). Works on Python 3.13 (Debian stable) and 3.14.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -44,6 +46,16 @@ if ! command -v dpkg-deb >/dev/null; then
 	echo "dpkg-deb not found (install dpkg)" >&2
 	exit 1
 fi
+if [ ! -f "$ROOT/requirements.txt" ]; then
+	echo "Missing $ROOT/requirements.txt" >&2
+	exit 1
+fi
+# Pip lines would need matching Depends. This project is stdlib-only.
+if grep -E '^[[:space:]]*[^#[:space:]]' "$ROOT/requirements.txt" >/dev/null; then
+	echo "requirements.txt lists pip packages. Add matching Debian Depends" >&2
+	echo "in packaging/debian/make-deb.sh, or keep the file comments-only." >&2
+	exit 1
+fi
 if ! python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 13) else 1)'; then
 	echo "Python 3.13 or newer is required to build the package." >&2
 	exit 1
@@ -52,11 +64,11 @@ fi
 cd "$ROOT"
 
 if [ "$SKIP_BUILD" -eq 0 ]; then
-	./make-c.sh
+	./make-bin.sh
 fi
 for name in mkewf chckewf blckd blockdevsro; do
 	if [ ! -x "./$name" ]; then
-		echo "Missing ./$name — run ./make-c.sh first" >&2
+		echo "Missing ./$name — run ./make-bin.sh first" >&2
 		exit 1
 	fi
 done
@@ -96,6 +108,8 @@ fi
 doc="$DEST/usr/share/doc/$PKGNAME"
 mkdir -p "$doc"
 install -m 644 LICENSE "$doc/copyright"
+install -m 644 DISCLAIMER "$doc/DISCLAIMER"
+install -m 644 "$ROOT/requirements.txt" "$doc/requirements.txt"
 cat > "$doc/changelog.Debian" <<EOF
 $PKGNAME ($DEBVER) stable; urgency=low
 
@@ -118,14 +132,16 @@ Maintainer: Markus Thilo <markus.thilo@proton.me>
 Homepage: https://codeberg.org/markusthilo/FallbackImager
 Installed-Size: $SIZE
 Depends: python3 (>= 3.13)
+Recommends: python3-curses
 Suggests: debootstrap, debian-archive-keyring, parted, dosfstools, e2fsprogs, ntfs-3g, exfatprogs
 Description: Forensic acquire and verify for EnCase 6 EWF/E01
  FallbackImager writes and checks EnCase 6 E01 images with mkewf and
  chckewf (libdeflate zlib, not libewf; libdeflate is linked statically).
  This package installs the Linux TUI/CLI (fallbackimager),
  make-fbimage, mkewf, chckewf, blckd and blockdevsro, with man pages.
- Python 3.13 or newer is required (Debian stable). winfi and Windows
- executables are not included.
+ Python 3.13 or newer (Debian stable 3.13; also 3.14). No pip packages
+ (see /usr/share/doc/fallbackimager/requirements.txt). winfi and
+ Windows executables are not included.
 EOF
 chmod 644 "$DEST/DEBIAN/control"
 

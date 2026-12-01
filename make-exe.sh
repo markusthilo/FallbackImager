@@ -58,6 +58,7 @@ echo "$MINGW_CC" -O2 -mwindows -static -o "$OUT/winfi.exe" c/winfi.c build/winfi
 
 rm -f "$OUT/FallbackImager.ico" "$OUT/fallbackimager.ico"
 cp -f LICENSE "$OUT/LICENSE"
+cp -f DISCLAIMER "$OUT/DISCLAIMER"
 cp -f README.md "$OUT/README.md"
 cp -f c/mkewf_win.c "$OUT/mkewf_win.c"
 cp -f c/chckewf_win.c "$OUT/chckewf_win.c"
@@ -74,10 +75,10 @@ if [ -z "$VERSION" ]; then
 	echo "cannot read VERSION from c/winfi.c" >&2
 	exit 1
 fi
-ZIP="winfi_v${VERSION}.zip"
-rm -f winfi.zip "$ZIP"
+ZIP="WinFI_v${VERSION}.zip"
+rm -f winfi.zip "winfi_v${VERSION}.zip" "$ZIP"
 
-# Flat winfi/ folder: GUI + tools + sources. Unpack and run winfi.exe.
+# Flat WinFI/ folder: GUI + tools + sources. Unpack and run winfi.exe.
 python3 - "$OUT" "$ZIP" <<'PY'
 import sys
 import zipfile
@@ -93,10 +94,11 @@ members = [
 	"chckewf_win.c",
 	"README.md",
 	"LICENSE",
+	"DISCLAIMER",
 ]
 with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
 	for name in members:
-		zf.write(out / name, f"winfi/{name}")
+		zf.write(out / name, f"WinFI/{name}")
 	print("ready:", zip_path)
 	for info in zf.infolist():
 		print(f"  {info.file_size:9d} -> {info.compress_size:9d}  {info.filename}")

@@ -7,7 +7,8 @@ pkgbase = fallbackimager-git
 	license = MIT
 	makedepends = git
 	makedepends = curl
-	depends = python
+	makedepends = gcc
+	depends = python>=3.13
 	optdepends = debootstrap: build a portable Debian boot image with make-fbimage
 	optdepends = debian-archive-keyring: verify the Debian archive when make-fbimage downloads
 	optdepends = parted: partition the boot image

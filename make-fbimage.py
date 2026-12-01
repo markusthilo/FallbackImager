@@ -179,7 +179,15 @@ if __name__ == "__main__":
 			"written back to the user file, or to the project file when that\n"
 			"is the copy that was loaded. TARGET is not stored.\n"
 			"On boot: blockdevsro, then fallbackup.py.\n"
-			"See man make-fbimage and README.md.\n"
+			"See man make-fbimage, README.md, DISCLAIMER and LICENSE.\n"
+			"\n"
+			"Disclaimer:\n"
+			"Stable release. Provided AS IS, without warranty of any kind.\n"
+			"Use at your own risk. No liability for data loss, evidence issues,\n"
+			"or other damages, except where United States or European Union law\n"
+			"does not allow that limit. You are responsible for lawful use,\n"
+			"validation, and chain of custody. Software write-blocking is not a\n"
+			"hardware write-blocker.\n"
 		),
 	)
 	arg_parser.add_argument(

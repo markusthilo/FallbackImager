@@ -1,4 +1,4 @@
-.TH MKEWF 1 "7 November 2026" "FallbackImager 1.0.0" "FallbackImager"
+.TH MKEWF 1 "1 December 2026" "FallbackImager 1.0.0" "FallbackImager"
 .SH NAME
 mkewf \- acquire a file or device as EnCase 6 EWF/E01
 .SH SYNOPSIS
@@ -17,6 +17,11 @@ SHA-256 of the same bytes is written to
 and, on success,
 .I <target>.json
 (EnCase 6 has no SHA-256 field).
+.PP
+EWF media flags are physical for a block device and logical for a file.
+There is no
+.B \-M
+option.
 .PP
 Every run writes this running binary,
 .B mkewf.c
@@ -74,9 +79,6 @@ uses CPU threads divided by n.
 .TP
 .BI \-m " media_type"
 Media type: fixed (default), removable, optical, memory.
-.TP
-.BI \-M " media_flags"
-Media flags: logical, or physical (default is physical for block devices).
 .TP
 .BI \-N " notes"
 Notes.
@@ -151,12 +153,17 @@ mkewf \-c 6 \-S /40 \-C 26\-001 \-E EV1 \-D "PC01 HD01" \-t case/image /dev/sda
 .SH AUTHOR
 Markus Thilo <markus.thilo@proton.me>
 .SH COPYRIGHT
-MIT License.
-The author is not responsible for any loss of data.
+MIT License. See LICENSE and DISCLAIMER.
+.PP
+Stable release. Provided AS IS, without warranty. Use at your own risk.
+No liability for data loss, evidence issues, or other damages, except
+where United States or European Union law does not allow that limit.
+You are responsible for lawful use, validation, and chain of custody.
+Software write-blocking is not a hardware write-blocker.
 .PP
 https://codeberg.org/markusthilo/FallbackImager
 .PP
 Build:
-.B ./make\-c.sh
+.B ./make\-bin.sh
 embeds mkewf.c and links libdeflate statically
 (no libdeflate package at runtime).

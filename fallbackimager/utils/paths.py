@@ -37,7 +37,7 @@ def repo_root() -> Path | None:
 		for p in (
 			parent / "make-fbimage.py",
 			parent / "make-fbimage.config.toml",
-			parent / "make-c.sh",
+			parent / "make-bin.sh",
 			parent / "c" / "mkewf.c",
 		)
 	):

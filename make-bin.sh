@@ -1,7 +1,41 @@
 #!/bin/bash
+# Build Linux tools (mkewf, chckewf, blckd, blockdevsro).
+#   ./make-bin.sh
+#   ./make-bin.sh --deb    also build dist/*.deb (needs dpkg-deb)
 set -euo pipefail
 
 cd "$(dirname "$0")"
+
+BUILD_DEB=0
+usage() {
+	cat <<EOF
+Build FallbackImager Linux binaries (mkewf, chckewf, blckd, blockdevsro).
+
+  $0
+  $0 --deb     then build a Debian package into dist/ (needs dpkg-deb)
+
+Windows zip: ./make-exe.sh
+Arch AUR:    ./packaging/arch/push-aur.sh --dry-run
+Debian only: ./packaging/debian/make-deb.sh
+EOF
+}
+
+for arg in "$@"; do
+	case "$arg" in
+	-h|--help)
+		usage
+		exit 0
+		;;
+	--deb|--package)
+		BUILD_DEB=1
+		;;
+	*)
+		echo "Unknown argument: $arg" >&2
+		usage >&2
+		exit 1
+		;;
+	esac
+done
 
 DEFLATE_VER=1.22
 DEFLATE_DIR=build/libdeflate
@@ -84,3 +118,7 @@ for src in c/*.c; do
 		;;
 	esac
 done
+
+if [ "$BUILD_DEB" -eq 1 ]; then
+	./packaging/debian/make-deb.sh --skip-build
+fi

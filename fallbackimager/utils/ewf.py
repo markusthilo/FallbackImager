@@ -205,7 +205,6 @@ class EWFImager:
 		target_dir: Path | str | None = None,
 		offset: str | int | Size | None = None,
 		bytes_to_acquire: str | int | Size | None = None,
-		media_flags: str | None = None,
 		config: Config | None = None,
 		coreutils: CoreUtils | None = None,
 	):
@@ -229,9 +228,7 @@ class EWFImager:
 		self.jobs = self.calc_jobs(jobs if jobs is not None else self._settings.jobs)
 		self.offset = offset
 		self.bytes_to_acquire = bytes_to_acquire
-		self.media_flags = media_flags
-		if not self.media_flags or self.media_flags == "auto":
-			self.media_flags = default_media_flags(self.source, self._cu)
+		self.media_flags = default_media_flags(self.source, self._cu)
 		if target_file:
 			self.target_file = strip_ewf_ext(target_file)
 			self.target_dir = self.target_file.parent
@@ -314,9 +311,6 @@ class EWFImager:
 		spc = getattr(self._config.ewf, "sectors_per_chunk", 0) or 0
 		if int(spc) > 0:
 			cmd.extend(["-b", str(int(spc))])
-		flags = self.media_flags or default_media_flags(self.source, self._cu)
-		if flags and flags != "auto":
-			cmd.extend(["-M", flags])
 		bps = getattr(self._config.ewf, "bytes_per_sector", 0) or 0
 		if int(bps) > 0:
 			cmd.extend(["-P", str(int(bps))])

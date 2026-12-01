@@ -288,7 +288,7 @@ class Installer:
 		"utils/tools.py",
 		"utils/pick.py",
 	)
-	IMAGE_SRC = ("LICENSE", "c/mkewf.c", "c/chckewf.c", "c/blockdevsro.c")
+	IMAGE_SRC = ("LICENSE", "DISCLAIMER", "c/mkewf.c", "c/chckewf.c", "c/blockdevsro.c")
 	# Signed EFI packages run grub-install in postinst; debootstrap cannot
 	# configure them. They are downloaded and unpacked onto the image later.
 	# python3-curses is Ubuntu; Debian ships curses in python3.
@@ -783,7 +783,7 @@ fi
 		for name in self.TOOLS:
 			found = find_tool(name)
 			if not found:
-				raise FileNotFoundError("%s not found; run ./make-c.sh first" % name)
+				raise FileNotFoundError("%s not found; run ./make-bin.sh first" % name)
 			src = Path(found)
 			self._cu.cp(src, pkg / name)
 			self._cu.run(["chmod", "0755", str(pkg / name)])

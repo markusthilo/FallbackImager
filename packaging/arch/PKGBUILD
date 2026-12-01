@@ -10,8 +10,8 @@ pkgdesc='Forensic acquire and verify for EnCase 6 EWF/E01'
 arch=('x86_64')
 url='https://codeberg.org/markusthilo/FallbackImager'
 license=('MIT')
-depends=('python')
-makedepends=('git' 'curl')
+depends=('python>=3.13')
+makedepends=('git' 'curl' 'gcc')
 optdepends=(
 	'debootstrap: build a portable Debian boot image with make-fbimage'
 	'debian-archive-keyring: verify the Debian archive when make-fbimage downloads'
@@ -41,11 +41,12 @@ pkgver() {
 
 build() {
 	cd FallbackImager
-	./make-c.sh
+	./make-bin.sh
 }
 
 package() {
 	cd FallbackImager
 	DESTDIR="$pkgdir" PREFIX=/usr ./install-linux.sh
 	install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+	install -Dm644 DISCLAIMER "$pkgdir/usr/share/licenses/$pkgname/DISCLAIMER"
 }

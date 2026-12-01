@@ -1,4 +1,4 @@
-.TH FALLBACKIMAGER 1 "7 November 2026" "FallbackImager 1.0.0" "FallbackImager"
+.TH FALLBACKIMAGER 1 "1 December 2026" "FallbackImager 1.0.0" "FallbackImager"
 .SH NAME
 fallbackimager \- acquire and verify EnCase 6 EWF/E01 images
 .SH SYNOPSIS
@@ -36,10 +36,12 @@ Both together run
 first, then
 .BR chckewf " \-w."
 .PP
-Needs Python 3.13 or newer.
+Needs Python 3.13 or newer (Debian stable 3.13; also 3.14).
 The TUI uses the stdlib curses module (Debian:
 .BR python3\-curses ).
-No pip packages.
+No pip packages
+.RI ( requirements.txt
+in the source tree).
 .B mkewf
 and
 .B chckewf
@@ -259,7 +261,12 @@ the same way.
 .SH AUTHOR
 Markus Thilo <markus.thilo@proton.me>
 .SH COPYRIGHT
-MIT License.
-The author is not responsible for any loss of data.
+MIT License. See LICENSE and DISCLAIMER.
+.PP
+Stable release. Provided AS IS, without warranty. Use at your own risk.
+No liability for data loss, evidence issues, or other damages, except
+where United States or European Union law does not allow that limit.
+You are responsible for lawful use, validation, and chain of custody.
+Software write-blocking is not a hardware write-blocker.
 .PP
 https://codeberg.org/markusthilo/FallbackImager

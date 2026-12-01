@@ -7,10 +7,15 @@ images all other disks with mkewf. If a data partition is mounted at
 /mnt/data, you can use it as the target or attach another drive.
 """
 
+import sys
 from pathlib import Path
 from time import sleep, strftime
 from json import dump
 from traceback import format_exc
+
+if sys.version_info < (3, 13):
+	raise SystemExit("FallbackImager needs Python 3.13 or newer (Debian stable).")
+
 from __version__ import __version__
 from utils import CoreUtils, DetectBlockDevs, Mount
 from utils.config import Config, FallbackupSettings
@@ -117,6 +122,8 @@ while __name__ == "__main__":
                                                          |___/""")
 		print()
 		print("FallbackImager %s, MIT License" % __version__)
+		print("Stable release. Provided AS IS, without warranty. Use at your own risk.")
+		print("See DISCLAIMER and LICENSE.")
 		print()
 		if boot:
 			print("Boot disk: %s" % boot)

@@ -56,7 +56,7 @@ CONFIG_HEAD = """\
 #
 # [settings] is updated when a task starts and when the app closes.
 # Case number, evidence number, description, source and target paths
-# are not stored. Media flags: physical for disks and partitions,
+# are not stored. mkewf stores physical for disks and partitions,
 # logical only for files.
 #
 #   examiner_name

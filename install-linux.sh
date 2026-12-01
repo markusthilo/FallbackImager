@@ -27,7 +27,7 @@ fi
 
 for name in mkewf chckewf blckd blockdevsro; do
 	if [ ! -x "./$name" ]; then
-		echo "Missing ./$name — run ./make-c.sh first" >&2
+		echo "Missing ./$name — run ./make-bin.sh first" >&2
 		exit 1
 	fi
 done
@@ -38,7 +38,6 @@ for py in \
 	__main__.py \
 	__version__.py \
 	fallbackup.py \
-	genreport.py \
 	config.toml
 do
 	install -m 644 "fallbackimager/$py" "$LIB/$py"
@@ -61,6 +60,8 @@ done
 gzip -9nf "$MAN1"/*.1 "$MAN8"/*.8
 
 install -m 644 LICENSE "$SHARE/LICENSE"
+install -m 644 DISCLAIMER "$SHARE/DISCLAIMER"
+install -m 644 requirements.txt "$SHARE/requirements.txt"
 for src in mkewf.c chckewf.c blckd.c blockdevsro.c; do
 	install -m 644 "c/$src" "$SHARE/$src"
 done

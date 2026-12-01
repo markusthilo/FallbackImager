@@ -1,4 +1,4 @@
-.TH CHCKEWF 1 "7 November 2026" "FallbackImager 1.0.0" "FallbackImager"
+.TH CHCKEWF 1 "1 December 2026" "FallbackImager 1.0.0" "FallbackImager"
 .SH NAME
 chckewf \- verify an EnCase 6 EWF/E01 image
 .SH SYNOPSIS
@@ -91,12 +91,17 @@ chckewf \-w case/image.E01
 .SH AUTHOR
 Markus Thilo <markus.thilo@proton.me>
 .SH COPYRIGHT
-MIT License.
-The author is not responsible for any loss of data.
+MIT License. See LICENSE and DISCLAIMER.
+.PP
+Stable release. Provided AS IS, without warranty. Use at your own risk.
+No liability for data loss, evidence issues, or other damages, except
+where United States or European Union law does not allow that limit.
+You are responsible for lawful use, validation, and chain of custody.
+Software write-blocking is not a hardware write-blocker.
 .PP
 https://codeberg.org/markusthilo/FallbackImager
 .PP
 Build:
-.B ./make\-c.sh
+.B ./make\-bin.sh
 embeds chckewf.c and links libdeflate statically
 (no libdeflate package at runtime).

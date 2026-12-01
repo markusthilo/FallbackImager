@@ -1,4 +1,4 @@
-.TH MAKE-FBIMAGE 1 "7 November 2026" "FallbackImager 1.0.0" "FallbackImager"
+.TH MAKE-FBIMAGE 1 "1 December 2026" "FallbackImager 1.0.0" "FallbackImager"
 .SH NAME
 make-fbimage \- build a Debian FallbackImager boot image
 .SH SYNOPSIS
@@ -37,7 +37,7 @@ or the values in the config) plus GPT overhead.
 If already root, commands run as root (no sudo).
 Otherwise sudo is used for an image file and for a whole disk
 (a password is asked at most once, and only if sudo needs one).
-Also needs Python 3.13 or newer,
+Also needs Python 3.13 or newer (Debian stable 3.13; also 3.14),
 .BR debootstrap ,
 .BR debian\-archive\-keyring ,
 .BR parted ,
@@ -178,7 +178,12 @@ with the same flags.
 .SH AUTHOR
 Markus Thilo <markus.thilo@proton.me>
 .SH COPYRIGHT
-MIT License.
-The author is not responsible for any loss of data.
+MIT License. See LICENSE and DISCLAIMER.
+.PP
+Stable release. Provided AS IS, without warranty. Use at your own risk.
+No liability for data loss, evidence issues, or other damages, except
+where United States or European Union law does not allow that limit.
+You are responsible for lawful use, validation, and chain of custody.
+Software write-blocking is not a hardware write-blocker.
 .PP
 https://codeberg.org/markusthilo/FallbackImager

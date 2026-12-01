@@ -22,7 +22,7 @@
  * Every run writes this running binary, this source and LICENSE into
  * <target>.progs.zip next to the E?? files, using the original names
  * (mkewf, mkewf.c, LICENSE). Source is linked into the binary
- * (see make-c.sh / fallbackimager/utils/embed-proof.py). LICENSE is
+ * (see make-bin.sh / fallbackimager/utils/embed-proof.py). LICENSE is
  * taken from next to this binary, or from the built-in copy if that
  * file is missing.
  *
@@ -61,12 +61,12 @@
  *   read / compress / write pipeline
  *   sidecar log/json and main()
  *
- * Build with ./make-c.sh (embeds this source; links libdeflate statically).
+ * Build with ./make-bin.sh (embeds this source; links libdeflate statically).
  */
 
 #define _GNU_SOURCE
 
-const char *VERSION = "1.0.0_2026-11-27";
+const char *VERSION = "1.0.0_2026-12-01";
 
 #include <ctype.h>
 #include <endian.h>
@@ -112,6 +112,7 @@ const char *VERSION = "1.0.0_2026-11-27";
 #define BLK_READAHEAD_SECT	16384	/* 8 MiB kernel readahead on block devices */
 #define PROGRESS_INTERVAL	1	/* seconds between progress flushes */
 #define SPIN_FRAMES		"-/|\\"
+#define LIVE_MAX		512	/* one terminal row; never wrap a live status line */
 
 /* Pipeline slot: empty -> raw (read) -> busy (compress) -> done (write) */
 #define SLOT_EMPTY	0
@@ -145,6 +146,7 @@ extern const unsigned char g_proof_license[];
 extern const unsigned int g_proof_license_len;
 
 static int write_proof_files(const char *target);
+static void status_erase(void);
 
 /* Wake threads blocked in poll() so they see g_stop. */
 static void cancel_kick(void) {
@@ -164,6 +166,7 @@ static void on_signal(int sig) {
 /* Print the error, leave proof files next to the target, then exit. */
 static void die(const char *fmt, ...) {
 	va_list ap;
+	status_erase();
 	fputs("mkewf: ", stdout);
 	va_start(ap, fmt);
 	vfprintf(stdout, fmt, ap);
@@ -636,7 +639,6 @@ typedef struct {
 	int jobs;		/* total threads; 0 = auto */
 	int media_type;
 	int media_flags;
-	int media_flags_set;
 	int retries;
 	uint32_t sectors_per_chunk;
 	uint32_t bytes_per_sector;
@@ -855,11 +857,13 @@ static void help(void) {
 		"mkewf [ -b number_of_sectors ] [ -c compression_level ]\n"
 		"      [ -C case_number ] [ -D description ] [ -e examiner_name ]\n"
 		"      [ -E evidence_number ] [ -j jobs ]\n"
-		"      [ -m media_type ] [ -M media_flags ] [ -N notes ]\n"
+		"      [ -m media_type ] [ -N notes ]\n"
 		"      [ -P bytes_per_sector ] [ -r read_error_retries ]\n"
 		"      [ -S segment_file_size ] [ -t target ] [ -hsV ] source\n"
 		"\n"
 		"    source: the source file or block device\n"
+		"                             EWF media flags are physical for a block device\n"
+		"                             and logical for a file\n"
 		"\n"
 		"OPTIONS:\n"
 		"    -b number_of_sectors     specify the number of sectors to read at once\n"
@@ -878,8 +882,6 @@ static void help(void) {
 		"                             (same as -j 0). /n uses CPU threads divided by n\n"
 		"    -m media_type            specify the media type, options: fixed (default),\n"
 		"                             removable, optical, memory\n"
-		"    -M media_flags           specify the media flags, options: logical,\n"
-		"                             physical (default is physical for block devices)\n"
 		"    -N notes                 specify the notes\n"
 		"    -P bytes_per_sector      specify the number of bytes per sector\n"
 		"                             (default is detect or 512)\n"
@@ -899,16 +901,21 @@ static void help(void) {
 		"Sizes for -S may be /n, bytes, or a unit: KiB, MiB, GiB, TiB\n"
 		"or KB, MB, GB, TB.\n"
 		"\n"
-		"Build: ./make-c.sh  (embeds mkewf.c into the binary)\n"
+		"Build: ./make-bin.sh  (embeds mkewf.c into the binary)\n"
 		"\n"
 		"Disclaimer:\n"
-		"The author is not responsible for any loss of data.\n"
+		"Stable release. Provided AS IS, without warranty of any kind. Use at\n"
+		"your own risk. No liability for data loss, evidence issues, or other\n"
+		"damages, except where United States or European Union law does not\n"
+		"allow that limit. You are responsible for lawful use, validation, and\n"
+		"chain of custody. Software write-blocking is not a hardware write-\n"
+		"blocker. See DISCLAIMER and LICENSE.\n"
 		"\n"
 		"Author: Markus Thilo\n"
 		"License: MIT\n"
 		"This CLI tool is part of the FallbackImager project:\n"
 		"https://codeberg.org/markusthilo/FallbackImager\n"
-		"See README.md in the project tree.\n"
+		"See README.md, DISCLAIMER and LICENSE in the project tree.\n"
 		"\n", VERSION
 	);
 }
@@ -954,10 +961,10 @@ static void parse_args(opts_t *o, int argc, char **argv) {
 			o->source = xstrdup(a);
 			continue;
 		}
-		if (strchr("bcCDeEjMmNPrSt", a[1]) && a[2] == '\0') {
+		if (strchr("bcCDeEjmNPrSt", a[1]) && a[2] == '\0') {
 			if (i + 1 >= argc) die("option -%c requires an argument", a[1]);
 			arg = argv[++i];
-		} else if (a[2] != '\0' && strchr("bcCDeEjMmNPrSt", a[1])) {
+		} else if (a[2] != '\0' && strchr("bcCDeEjmNPrSt", a[1])) {
 			arg = a + 2;
 		}
 		switch (a[1]) {
@@ -982,12 +989,6 @@ static void parse_args(opts_t *o, int argc, char **argv) {
 			else if (strcmp(arg, "optical") == 0) o->media_type = MEDIA_OPTICAL;
 			else if (strcmp(arg, "memory") == 0) o->media_type = MEDIA_MEMORY;
 			else die("invalid media type: %s", arg);
-			break;
-		case 'M':
-			o->media_flags_set = 1;
-			if (strcmp(arg, "logical") == 0) o->media_flags = FLAG_IMAGE;
-			else if (strcmp(arg, "physical") == 0) o->media_flags = FLAG_IMAGE | FLAG_PHYSICAL;
-			else die("invalid media flags: %s", arg);
 			break;
 		case 'N': free(o->notes); o->notes = xstrdup(arg); break;
 		case 'P': o->bytes_per_sector = (uint32_t)strtoul(arg, NULL, 10); break;
@@ -1372,22 +1373,99 @@ static void stdout_write(const char *s) {
 	fflush(stdout);
 }
 
-static void overwrite_status(const mkewf_t *m, const char *msg) {
-	char buf[PATH_MAX + 32];
-	if (m->stdout_tty)
-		snprintf(buf, sizeof(buf), "\r%s\033[K", msg);
-	else
-		snprintf(buf, sizeof(buf), "%s\n", msg);
+static pthread_mutex_t g_status_mx = PTHREAD_MUTEX_INITIALIZER;
+static size_t g_live_len;
+
+static int term_cols(void) {
+	struct winsize ws;
+	int cols = 80;
+	if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 1)
+		cols = (int)ws.ws_col;
+	if (cols > LIVE_MAX) cols = LIVE_MAX;
+	return cols;
+}
+
+/* Wipe a live \r status so the next write is not glued to it. */
+static void status_erase(void) {
+	char buf[LIVE_MAX + 16];
+	size_t used, pad;
+
+	pthread_mutex_lock(&g_status_mx);
+	if (!g_live_len) {
+		pthread_mutex_unlock(&g_status_mx);
+		return;
+	}
+	used = 0;
+	buf[used++] = '\r';
+	pad = g_live_len;
+	memset(buf + used, ' ', pad);
+	used += pad;
+	memcpy(buf + used, "\r\033[K", 4);
+	used += 4;
+	buf[used] = '\0';
 	stdout_write(buf);
+	g_live_len = 0;
+	pthread_mutex_unlock(&g_status_mx);
+}
+
+static void overwrite_status(const mkewf_t *m, const char *msg) {
+	char buf[LIVE_MAX + 16];
+	size_t n, pad, used, maxn;
+
+	if (!msg) msg = "";
+	pthread_mutex_lock(&g_status_mx);
+	if (!m->stdout_tty) {
+		snprintf(buf, sizeof(buf), "%s\n", msg);
+		stdout_write(buf);
+		g_live_len = 0;
+		pthread_mutex_unlock(&g_status_mx);
+		return;
+	}
+	maxn = (size_t)term_cols();
+	if (maxn > 1) maxn--;
+	n = strlen(msg);
+	if (n > maxn) n = maxn;
+	pad = (g_live_len > n) ? g_live_len - n : 0;
+	if (n + pad > maxn) pad = maxn - n;
+	used = 0;
+	buf[used++] = '\r';
+	memcpy(buf + used, msg, n);
+	used += n;
+	if (pad) {
+		memset(buf + used, ' ', pad);
+		used += pad;
+	}
+	memcpy(buf + used, "\033[K", 3);
+	used += 3;
+	buf[used] = '\0';
+	stdout_write(buf);
+	g_live_len = n;
+	pthread_mutex_unlock(&g_status_mx);
 }
 
 static void keep_status(const mkewf_t *m, const char *msg) {
 	char buf[PATH_MAX + 32];
+
+	pthread_mutex_lock(&g_status_mx);
+	if (m->stdout_tty && g_live_len) {
+		char clr[LIVE_MAX + 16];
+		size_t used = 0, pad = g_live_len;
+		clr[used++] = '\r';
+		memset(clr + used, ' ', pad);
+		used += pad;
+		memcpy(clr + used, "\r\033[K", 4);
+		used += 4;
+		clr[used] = '\0';
+		stdout_write(clr);
+		g_live_len = 0;
+	}
 	if (m->stdout_tty)
 		snprintf(buf, sizeof(buf), "\r\033[K%s\n", msg);
 	else
 		snprintf(buf, sizeof(buf), "%s\n", msg);
 	stdout_write(buf);
+	g_live_len = 0;
+	pthread_mutex_unlock(&g_status_mx);
 }
 
 /* Create <target>.E0n, write file header, header/header2, volume. */
@@ -2069,15 +2147,15 @@ static void print_status(mkewf_t *m, uint64_t done_bytes, int force) {
 		char line[160];
 		if (!force)
 			m->spin_frame++;
-		snprintf(line, sizeof(line), "...acquired %d%% of %s, ETA: %s %c", pct, t, eta, sp);
+		snprintf(line, sizeof(line), "...acquired %3d%% of %s, ETA: %s %c", pct, t, eta, sp);
 		overwrite_status(m, line);
 	}
 	fflush(stdout);
 }
 
 static void clear_progress(int tty) {
-	if (!tty) return;
-	stdout_write("\r                                                                                \r\033[K");
+	(void)tty;
+	status_erase();
 }
 
 static void *progress_main(void *arg) {
@@ -2298,7 +2376,7 @@ int main(int argc, char **argv) {	/* parse, open source, acquire, write sidecars
 	posix_fadvise(m.src_fd, 0, 0, POSIX_FADV_SEQUENTIAL);
 	m.media_size = source_size(m.src_fd, m.o.source, &m.is_blk);
 	if (!m.o.bytes_per_sector) m.o.bytes_per_sector = source_sector_size(m.src_fd, m.is_blk);
-	if (!m.is_blk && !m.o.media_flags_set) m.o.media_flags = FLAG_IMAGE;
+	m.o.media_flags = m.is_blk ? (FLAG_IMAGE | FLAG_PHYSICAL) : FLAG_IMAGE;
 	if (m.is_blk) {
 		read_sysfs_attr(m.o.source, "model", &m.o.model);
 		read_sysfs_attr(m.o.source, "serial", &m.o.serial);

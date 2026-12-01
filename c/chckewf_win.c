@@ -41,7 +41,7 @@
 #define PATH_MAX 4096
 #endif
 
-const char *VERSION = "1.0.0_2026-11-27";
+const char *VERSION = "1.0.0_2026-12-01";
 
 #include <ctype.h>
 #include <errno.h>
@@ -104,6 +104,7 @@ static void enable_vt(void) {
 #define EWF_TABLE_OFFSET_MASK	0x7fffffffu
 #define PROGRESS_INTERVAL	1	/* seconds between progress flushes */
 #define SPIN_FRAMES		"-/|\\"
+#define LIVE_MAX		512	/* one terminal row; never wrap a live status line */
 #define READ_WINDOW		(4u << 20)
 
 #ifndef SIGINT
@@ -114,6 +115,7 @@ static volatile LONG g_stop = 0;
 static volatile LONG g_watch_stop = 0;
 static HANDLE g_cancel_ev = NULL;
 static char g_errbuf[STRLEN];
+static void status_erase(void);
 
 static void cancel_kick(void) {
 	if (g_cancel_ev)
@@ -136,6 +138,7 @@ static void setup_cancel(void) {
 
 static void err(const char *fmt, ...) {
 	va_list ap, aq;
+	status_erase();
 	va_start(ap, fmt);
 	va_copy(aq, ap);
 	fputs("chckewf: ", stderr);
@@ -486,13 +489,18 @@ static void help(void) {
 		"Build: ./make-exe.sh  (embeds chckewf_win.c into the exe)\n"
 		"\n"
 		"Disclaimer:\n"
-		"The author is not responsible for any loss of data.\n"
+		"Stable release. Provided AS IS, without warranty of any kind. Use at\n"
+		"your own risk. No liability for data loss, evidence issues, or other\n"
+		"damages, except where United States or European Union law does not\n"
+		"allow that limit. You are responsible for lawful use, validation, and\n"
+		"chain of custody. Software write-blocking is not a hardware write-\n"
+		"blocker. See DISCLAIMER and LICENSE.\n"
 		"\n"
 		"Author: Markus Thilo\n"
 		"License: MIT\n"
 		"This CLI tool is part of the FallbackImager project:\n"
 		"https://codeberg.org/markusthilo/FallbackImager\n"
-		"See README.md in the project tree.\n"
+		"See README.md, DISCLAIMER and LICENSE in the project tree.\n"
 		"\n", VERSION
 	);
 }
@@ -698,22 +706,102 @@ static void stdout_write(const char *s) {
 	fflush(stdout);
 }
 
-static void overwrite_status(const chk_t *c, const char *msg) {
-	char buf[PATH_MAX + 32];
-	if (c->stdout_tty)
-		snprintf(buf, sizeof(buf), "\r%s\033[K", msg);
-	else
-		snprintf(buf, sizeof(buf), "%s\n", msg);
+static pthread_mutex_t g_status_mx = PTHREAD_MUTEX_INITIALIZER;
+static size_t g_live_len;
+
+static int term_cols(void) {
+	CONSOLE_SCREEN_BUFFER_INFO info;
+	HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+	int cols = 80;
+	if (h != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(h, &info)) {
+		int w = info.srWindow.Right - info.srWindow.Left + 1;
+		if (w > 1) cols = w;
+	}
+	if (cols > LIVE_MAX) cols = LIVE_MAX;
+	return cols;
+}
+
+/* Wipe a live \r status so the next write is not glued to it. */
+static void status_erase(void) {
+	char buf[LIVE_MAX + 16];
+	size_t used, pad;
+
+	pthread_mutex_lock(&g_status_mx);
+	if (!g_live_len) {
+		pthread_mutex_unlock(&g_status_mx);
+		return;
+	}
+	used = 0;
+	buf[used++] = '\r';
+	pad = g_live_len;
+	memset(buf + used, ' ', pad);
+	used += pad;
+	memcpy(buf + used, "\r\033[K", 4);
+	used += 4;
+	buf[used] = '\0';
 	stdout_write(buf);
+	g_live_len = 0;
+	pthread_mutex_unlock(&g_status_mx);
+}
+
+static void overwrite_status(const chk_t *c, const char *msg) {
+	char buf[LIVE_MAX + 16];
+	size_t n, pad, used, maxn;
+
+	if (!msg) msg = "";
+	pthread_mutex_lock(&g_status_mx);
+	if (!c->stdout_tty) {
+		snprintf(buf, sizeof(buf), "%s\n", msg);
+		stdout_write(buf);
+		g_live_len = 0;
+		pthread_mutex_unlock(&g_status_mx);
+		return;
+	}
+	maxn = (size_t)term_cols();
+	if (maxn > 1) maxn--;
+	n = strlen(msg);
+	if (n > maxn) n = maxn;
+	pad = (g_live_len > n) ? g_live_len - n : 0;
+	if (n + pad > maxn) pad = maxn - n;
+	used = 0;
+	buf[used++] = '\r';
+	memcpy(buf + used, msg, n);
+	used += n;
+	if (pad) {
+		memset(buf + used, ' ', pad);
+		used += pad;
+	}
+	memcpy(buf + used, "\033[K", 3);
+	used += 3;
+	buf[used] = '\0';
+	stdout_write(buf);
+	g_live_len = n;
+	pthread_mutex_unlock(&g_status_mx);
 }
 
 static void keep_status(const chk_t *c, const char *msg) {
 	char buf[PATH_MAX + 32];
+
+	pthread_mutex_lock(&g_status_mx);
+	if (c->stdout_tty && g_live_len) {
+		char clr[LIVE_MAX + 16];
+		size_t used = 0, pad = g_live_len;
+		clr[used++] = '\r';
+		memset(clr + used, ' ', pad);
+		used += pad;
+		memcpy(clr + used, "\r\033[K", 4);
+		used += 4;
+		clr[used] = '\0';
+		stdout_write(clr);
+		g_live_len = 0;
+	}
 	if (c->stdout_tty)
 		snprintf(buf, sizeof(buf), "\r\033[K%s\n", msg);
 	else
 		snprintf(buf, sizeof(buf), "%s\n", msg);
 	stdout_write(buf);
+	g_live_len = 0;
+	pthread_mutex_unlock(&g_status_mx);
 }
 
 static void print_progress(chk_t *c, int force) {
@@ -758,14 +846,14 @@ static void print_progress(chk_t *c, int force) {
 		char line[160];
 		if (!force)
 			c->spin_frame++;
-		snprintf(line, sizeof(line), "...verified %d%% of %s, ETA: %s %c", pct, t, eta, sp);
+		snprintf(line, sizeof(line), "...verified %3d%% of %s, ETA: %s %c", pct, t, eta, sp);
 		overwrite_status(c, line);
 	}
 }
 
 static void clear_progress(int tty) {
-	if (!tty) return;
-	stdout_write("\r                                                                                \r\033[K");
+	(void)tty;
+	status_erase();
 }
 
 static int parse_volume(chk_t *c, FILE *fp, const section_t *s) {

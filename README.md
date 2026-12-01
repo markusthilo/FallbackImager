@@ -3,13 +3,17 @@
 Acquire and verify EnCase 6 EWF/E01 images. A fallback when commercial
 tools are missing, broken, or not allowed.
 
-Version 1.0.0 (Alpha). Linux TUI/CLI and Windows GUI. Does not use
+Version 1.0.0 (Stable). Linux TUI/CLI and Windows GUI. Does not use
 libewf. Chunks use libdeflate zlib. MD5 is stored in the image. SHA-256
 of the same bytes is written next to the image (EnCase 6 has no SHA-256
 field).
 
-Work in progress. Use at your own risk. The author is not responsible
-for any loss of data.
+Stable release. Provided AS IS, without warranty of any kind. Use at
+your own risk. No liability for data loss, evidence issues, or other
+damages, except where United States or European Union law does not
+allow that limit. You are responsible for lawful use, validation, and
+chain of custody. Software write-blocking is not a hardware
+write-blocker. See [DISCLAIMER](DISCLAIMER) and [LICENSE](LICENSE).
 
 After a Linux install, the man pages are the reference for each command
 (`man fallbackimager`). This README is the same facts in one place,
@@ -47,14 +51,16 @@ The zip stays if the run fails or is cancelled. `.txt` / `.json` /
 
 ## Linux
 
-Needs Python 3.13+ (Debian stable: python3), `python3-curses`, and
-`gcc`. `./make-c.sh` fetches libdeflate 1.22 once and links it
+Needs Python 3.13 or newer (Debian stable 3.13; also 3.14),
+`python3-curses`, and `gcc`. Runtime Python is the standard library
+only: see [requirements.txt](requirements.txt) (`pip install -r` is a
+no-op). `./make-bin.sh` fetches libdeflate 1.22 once and links it
 statically into mkewf and chckewf, so no libdeflate package is needed
-at runtime. No pip packages.
+at runtime.
 
 ```
 sudo apt install python3 python3-curses gcc curl
-./make-c.sh
+./make-bin.sh
 ./fallbackimager.sh
 ```
 
@@ -71,7 +77,7 @@ Leaving the TUI always stops blckd.
 To install on an Arch or Debian host (not the boot image):
 
 ```
-./make-c.sh
+./make-bin.sh
 sudo ./install-linux.sh
 ```
 
@@ -84,16 +90,20 @@ executables are not installed. `PREFIX` and `DESTDIR` work as usual
 
 Arch AUR: `packaging/arch/PKGBUILD` is a `fallbackimager-git` package
 (`makepkg -si` from that directory after the PKGBUILD is on the AUR).
-When you want to publish: `./packaging/arch/push-aur.sh`
-(`--dry-run` prepares files and does not push). It builds the Linux
-tools only. Python on Arch already includes curses.
+Needs Python 3.13+. When you want to publish:
+`./packaging/arch/push-aur.sh` (`--dry-run` prepares files and does
+not push). It builds the Linux tools only. Python on Arch already
+includes curses.
 
-Debian `.deb` (python3 >= 3.13):
+Debian `.deb` (python3 >= 3.13, needs `dpkg-deb`):
 
 ```
-./packaging/debian/make-deb.sh
+./make-bin.sh --deb
 sudo dpkg -i dist/fallbackimager_*.deb
 ```
+
+`./packaging/debian/make-deb.sh` does the same (`--skip-build` reuses
+binaries already built by `./make-bin.sh`).
 
 ### TUI and CLI
 
@@ -128,8 +138,10 @@ is `--media_type` (short `-m` is make). Config is `--config` only
 (`-c` is compression). Full option list: `man fallbackimager`.
 
 Esc and Ctrl+C ask to quit the TUI. A second press confirms. During a
-job they abort the tool, then leave. Mouse works when the terminal
-supports it.
+job they abort the tool, then leave. Arrow keys, Tab and Shift+Tab
+move between fields and buttons. Tab also completes Source and Target;
+after the last match, or if the field ends with a space, Tab moves on.
+Dialogs use the same keys. Mouse works when the terminal supports it.
 
 ### Boot image (portable drive)
 
@@ -151,7 +163,7 @@ image(s); `-a` accepts without asking.
 If already root, no sudo. Otherwise sudo is used for an image file and
 for a whole disk (password at most once, only if sudo needs one). Needs
 `debootstrap`, `debian-archive-keyring`, `parted`, and the filesystems tools. Build
-the C tools first (`./make-c.sh`). Pass `--download` to fetch Debian
+the C tools first (`./make-bin.sh`). Pass `--download` to fetch Debian
 into `/var/cache/debootstrap` (or `-l`). Later runs reuse that cache.
 
 ```
@@ -183,7 +195,7 @@ and `man 8 blockdevsro`.
 
 ## Windows
 
-![image info](./winfi_v0.1.0.png)
+![image info](./screenshot_winfi.png)
 
 Build on Linux with MinGW-w64:
 
@@ -191,12 +203,12 @@ Build on Linux with MinGW-w64:
 ./make-exe.sh
 ```
 
-That writes a static portable folder `winfi/` and `winfi_v<VERSION>.zip`.
+That writes a static portable folder `winfi/` and `WinFI_v<VERSION>.zip`.
 The zip name uses the `VERSION` string in `c/winfi.c` (not the Linux
-`__version__.py`). The zip unpacks to a `winfi/` folder with a flat
+`__version__.py`). The zip unpacks to a `WinFI/` folder with a flat
 layout: `winfi.exe`, `mkewf_win.exe`, `chckewf_win.exe`, `mkewf_win.c`,
-`chckewf_win.c`, `README.md`, `LICENSE`. No MinGW DLLs. Run `winfi.exe`
-as Administrator.
+`chckewf_win.c`, `README.md`, `LICENSE`, `DISCLAIMER`. No MinGW DLLs.
+Run `winfi.exe` as Administrator.
 
 `winfi.exe` launches `mkewf_win.exe` and `chckewf_win.exe` from the same
 folder. Source may be a file, `\\.\PhysicalDriveN`, `\\.\X:` or a volume.
@@ -249,7 +261,8 @@ from a console.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). The short notice above is the help-text
+form. The full US and EU text is [DISCLAIMER](DISCLAIMER).
 
 Author: Markus Thilo, markus.thilo@proton.me
 

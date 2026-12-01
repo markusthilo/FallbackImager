@@ -52,7 +52,7 @@
 #endif
 #define PATH_MAX 4096
 
-const char *VERSION = "0.1.0_2026-11-27";
+const char *VERSION = "1.0.0_2026-12-01";
 
 /* Dialog / control IDs. Negative IDs in layout() are static labels. */
 #define IDI_APPICON	2
@@ -76,7 +76,6 @@ const char *VERSION = "0.1.0_2026-11-27";
 #define ID_SEG		119
 #define ID_RETRIES	120
 #define ID_MEDIA	121
-#define ID_FLAGS	122
 #define ID_VERIFY	130
 #define ID_START	131
 #define ID_VERIFYONLY	132
@@ -245,17 +244,6 @@ static const char *exe_dir(char *dir, size_t n) {
 static int file_exists(const char *p) {
 	DWORD a = GetFileAttributesA(p);
 	return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
-}
-
-static int source_is_device_path(const char *p) {
-	return p && (strncmp(p, "\\\\.\\", 4) == 0 || strncmp(p, "\\\\?\\", 4) == 0);
-}
-
-/* logical only for regular files; disks, volumes and partitions are physical. */
-static int flags_logical(const char *path) {
-	if (source_is_device_path(path))
-		return 0;
-	return file_exists(path);
 }
 
 static void tool_path(char *dst, size_t n, const char *dir,
@@ -437,7 +425,7 @@ static void save_config(HWND hwnd) {
 	char path[PATH_MAX], tmp[PATH_MAX];
 	char exam[256], desc[512], notes[512];
 	char jobs[32], bps[32], seg[64], retries[32];
-	char spc[16], media[32], flags[32];
+	char spc[16], media[32];
 	char e_exam[512], e_desc[1024], e_notes[1024], e_fmt[256];
 	char e_jobs[64], e_bps[64], e_seg[128], e_retries[64];
 	char body[16384];
@@ -453,7 +441,6 @@ static void save_config(HWND hwnd) {
 	get_text(hwnd, ID_RETRIES, retries, sizeof(retries)); trim(retries);
 	get_combo_text(hwnd, ID_SPC, spc, sizeof(spc));
 	get_combo_text(hwnd, ID_MEDIA, media, sizeof(media));
-	get_combo_text(hwnd, ID_FLAGS, flags, sizeof(flags));
 	comp = (int)SendDlgItemMessage(hwnd, ID_COMP, CB_GETCURSEL, 0, 0);
 	if (comp < 0) comp = 0;
 
@@ -495,10 +482,9 @@ static void save_config(HWND hwnd) {
 		"bytes_per_sector = \"%s\"\n"
 		"segment_size = \"%s\"\n"
 		"read_error_retries = \"%s\"\n"
-		"media = \"%s\"\n"
-		"flags = \"%s\"\n",
+		"media = \"%s\"\n",
 		g_min_w, g_min_h, e_fmt, e_exam, e_desc, e_notes,
-		comp, e_jobs, spc, e_bps, e_seg, e_retries, media, flags);
+		comp, e_jobs, spc, e_bps, e_seg, e_retries, media);
 
 	config_path(path, sizeof(path));
 	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
@@ -588,8 +574,6 @@ static void load_config(HWND hwnd) {
 			set_combo_text(hwnd, ID_SPC, val);
 		else if (!strcmp(key, "media"))
 			set_combo_text(hwnd, ID_MEDIA, val);
-		else if (!strcmp(key, "flags"))
-			set_combo_text(hwnd, ID_FLAGS, val);
 		else if (!strcmp(key, "compression") && val[0]) {
 			int c = atoi(val);
 			if (c >= 0 && c <= 12)
@@ -1429,7 +1413,7 @@ static const char k_help_body[] =
 	"\r\n"
 	"Disks and volumes\r\n"
 	"Refresh the list, then click a disk, volume or partition to fill\r\n"
-	"Source, bytes per sector and media type. Flags (-M) are physical\r\n"
+	"Source, bytes per sector and media type. mkewf stores physical\r\n"
 	"for disks, volumes and partitions, logical only for files.\r\n"
 	"File... always opens a file picker for Source.\r\n"
 	"\r\n"
@@ -1451,8 +1435,8 @@ static const char k_help_body[] =
 	"Sectors/chunk (-b), bytes/sector (-P), segment size (-S).\r\n"
 	"A leading slash such as /40 splits the image into that many\r\n"
 	"segments. Retries (-r) on read errors. Media (-m) is stored in\r\n"
-	"the EWF header. Flags (-M) are physical for disks and partitions,\r\n"
-	"logical only for files.\r\n"
+	"the EWF header. mkewf stores physical for disks, volumes and\r\n"
+	"partitions, logical only for files.\r\n"
 	"\r\n"
 	"Make EWF\r\n"
 	"Writes an EnCase 6 E01 image. MD5 is stored in the image.\r\n"
@@ -1481,7 +1465,17 @@ static const char k_help_body[] =
 	"\r\n"
 	"Quit and the window X close winfi.\r\n"
 	"\r\n"
-	"See README.md in the FallbackImager tree or in winfi.zip.\r\n";
+	"Disclaimer\r\n"
+	"Stable release. Provided AS IS, without warranty of any kind.\r\n"
+	"Use at your own risk. No liability for data loss, evidence\r\n"
+	"issues, or other damages, except where United States or\r\n"
+	"European Union law does not allow that limit. You are\r\n"
+	"responsible for lawful use, validation, and chain of custody.\r\n"
+	"Software write-blocking is not a hardware write-blocker.\r\n"
+	"See DISCLAIMER and LICENSE.\r\n"
+	"\r\n"
+	"See README.md, DISCLAIMER and LICENSE in the FallbackImager\r\n"
+	"tree or next to winfi.exe.\r\n";
 
 static void destroy_help(void) {
 	HWND h = g_help;
@@ -2118,10 +2112,9 @@ static void build_cmds(HWND hwnd, job_t *j, int write_report) {
 	char source[PATH_MAX], target[PATH_MAX], tmp[PATH_MAX], qexe[PATH_MAX + 8];
 	char cas[256], ev[256], exam[256], desc[512], notes[512];
 	char jobs[32], bps[32], seg[64], retries[32];
-	int comp, spc, media, flags;
+	int comp, spc, media;
 	const char *spc_s[] = { "16","32","64","128","256","512","1024","2048","4096","8192","16384","32768" };
 	const char *media_s[] = { "fixed", "removable", "optical", "memory" };
-	const char *flags_s[] = { "physical", "logical" };
 
 	memset(j, 0, sizeof(*j));
 	j->hwnd = hwnd;
@@ -2146,12 +2139,10 @@ static void build_cmds(HWND hwnd, job_t *j, int write_report) {
 	if (spc < 0) spc = 2;
 	media = (int)SendDlgItemMessage(hwnd, ID_MEDIA, CB_GETCURSEL, 0, 0);
 	if (media < 0) media = 0;
-	flags = flags_logical(source) ? 1 : 0;
-	SendDlgItemMessage(hwnd, ID_FLAGS, CB_SETCURSEL, flags, 0);
 
 	quote(qexe, sizeof(qexe), j->mkewf);
-	snprintf(j->cmd_mk, sizeof(j->cmd_mk), "%s -c %d -b %s -m %s -M %s",
-		qexe, comp, spc_s[spc], media_s[media], flags_s[flags]);
+	snprintf(j->cmd_mk, sizeof(j->cmd_mk), "%s -c %d -b %s -m %s",
+		qexe, comp, spc_s[spc], media_s[media]);
 	append_opt(j->cmd_mk, sizeof(j->cmd_mk), "-C", cas);
 	append_opt(j->cmd_mk, sizeof(j->cmd_mk), "-E", ev);
 	append_opt(j->cmd_mk, sizeof(j->cmd_mk), "-e", exam);
@@ -2351,7 +2342,7 @@ static int param_block_h(int row, int gap, int acth, int m) {
 /* Disks take leftover height; options keep a fixed block at the bottom. */
 static void layout(HWND hwnd, int cx, int cy) {
 	static const int left_labs[] = { -20, -21, -22, -23, -24, -25, -26, -27, -29, -31, -33 };
-	static const int right_labs[] = { -28, -30, -32, -34 };
+	static const int right_labs[] = { -28, -30, -32 };
 	static const int side_btns[] = { ID_REFRESH, ID_BROWSESRC, ID_BROWSETGT, ID_BROWSEPARENT };
 	static const int hq_btns[] = { ID_HELP, ID_QUIT };
 	int m, row, gap, lab, labr, btn, y, x, xopt2, w, optw, wide, acth, bw, hqw, listh, ph;
@@ -2434,8 +2425,6 @@ static void layout(HWND hwnd, int cx, int cy) {
 	y += row + gap;
 	place_hwnd(GetDlgItem(hwnd, -33), x, y, lab, row);
 	place(hwnd, ID_MEDIA, x + lab + gap, y, optw, row);
-	place_hwnd(GetDlgItem(hwnd, -34), xopt2, y, labr, row);
-	place(hwnd, ID_FLAGS, xopt2 + labr + gap, y, optw, row);
 	y += row + gap * 2;
 
 	bw = (w - gap * 2) / 3;
@@ -2533,11 +2522,6 @@ static void create_ui(HWND hwnd) {
 	combo_add(hwnd, ID_MEDIA, "optical");
 	combo_add(hwnd, ID_MEDIA, "memory");
 	SendDlgItemMessage(hwnd, ID_MEDIA, CB_SETCURSEL, 0, 0);
-	mkctl(hwnd, "STATIC", "Flags (-M)", SS_LEFT | SS_CENTERIMAGE, -34);
-	mkcombo(hwnd, ID_FLAGS);
-	combo_add(hwnd, ID_FLAGS, "physical");
-	combo_add(hwnd, ID_FLAGS, "logical");
-	SendDlgItemMessage(hwnd, ID_FLAGS, CB_SETCURSEL, 0, 0);
 
 	mkctl(hwnd, "BUTTON", "Make EWF", WS_TABSTOP | BS_PUSHBUTTON, ID_START);
 	mkctl(hwnd, "BUTTON", "Make and check EWF", WS_TABSTOP | BS_DEFPUSHBUTTON, ID_VERIFY);
@@ -2574,7 +2558,6 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {	/* 
 				p[0] = '\0';
 				if (browse_file(hwnd, 0, p, sizeof(p), "All files\0*.*\0\0")) {
 					SetDlgItemTextA(hwnd, ID_SOURCE, p);
-					SendDlgItemMessage(hwnd, ID_FLAGS, CB_SETCURSEL, 1, 0);
 				}
 			} else if (id == ID_BROWSETGT) {
 				char p[PATH_MAX];
@@ -2606,7 +2589,6 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {	/* 
 				SetDlgItemTextA(hwnd, ID_SOURCE, d->path);
 				if (d->sector)
 					SetDlgItemInt(hwnd, ID_BPS, d->sector, FALSE);
-				SendDlgItemMessage(hwnd, ID_FLAGS, CB_SETCURSEL, 0, 0);
 				if (d->dtype == DRIVE_CDROM)
 					SendDlgItemMessage(hwnd, ID_MEDIA, CB_SETCURSEL, 2, 0);
 				else if (d->dtype == DRIVE_REMOVABLE || _stricmp(d->bus, "USB") == 0)
