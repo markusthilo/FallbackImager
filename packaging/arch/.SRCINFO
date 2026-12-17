@@ -1,0 +1,26 @@
+pkgbase = fallbackimager-git
+	pkgdesc = Forensic acquire and verify for EnCase 6 EWF/E01
+	pkgver = 1.0.0.2026.11.06.r427.ga323cc1
+	pkgrel = 1
+	url = https://codeberg.org/markusthilo/FallbackImager
+	arch = x86_64
+	license = MIT
+	makedepends = git
+	makedepends = curl
+	makedepends = gcc
+	depends = python>=3.13
+	optdepends = debootstrap: build a portable Debian boot image with make-fbimage
+	optdepends = debian-archive-keyring: verify the Debian archive when make-fbimage downloads
+	optdepends = parted: partition the boot image
+	optdepends = dosfstools: EFI filesystem on the boot image
+	optdepends = e2fsprogs: ext4 system partition on the boot image
+	optdepends = ntfs-3g: NTFS data partition on the boot image
+	optdepends = exfatprogs: exFAT data partition on the boot image
+	provides = fallbackimager
+	conflicts = fallbackimager
+	backup = etc/fallbackimager/config.toml
+	backup = etc/fallbackimager/make-fbimage.config.toml
+	source = FallbackImager::git+https://codeberg.org/markusthilo/FallbackImager.git
+	sha256sums = SKIP
+
+pkgname = fallbackimager-git

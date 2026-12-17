@@ -1,0 +1,82 @@
+# Defaults for make-fbimage
+# CLI flags override these values and are written back to this file.
+# Looked up in this order:
+#   ~/.config/fallbackimager/make-fbimage.config.toml
+#   /etc/fallbackimager/make-fbimage.config.toml
+#   this file in the project directory (development)
+#
+# [defaults] Debian tree, GPT layout, debootstrap cache
+# Target (image file or whole disk, not a partition) is a positional
+# argument, not stored. A data partition is offered only for a disk.
+# [mkewf]    acquire defaults stored on the boot image
+# [chckewf]  verify after mkewf (fallbackup.py)
+
+[defaults]
+
+	root_name = "FALLBACKIMAGER"
+	efi_size = "1GiB"
+	root_size = "1GiB"
+	bu_name = "BACKUP"
+	bu_fs = "ntfs"
+	url = "http://deb.debian.org/debian"
+	release = "stable"
+	arch = "amd64"
+	local_debootstrap = "/var/cache/debootstrap"
+	keymap = "us"
+	suggested_keymaps = ["us", "uk", "de-latin1", "fr", "es", "it", "ru", "dk"]
+	suggested_block_sizes = [
+		"0 - one file",
+		"/40 - source size / 40",
+		"/20 - source size / 20",
+		"/10 - source size / 10",
+		"1GiB",
+		"2GiB",
+		"4GiB",
+		"8GiB",
+		"16GiB",
+		"32GiB",
+		"64GiB",
+		"128GiB",
+		"256GiB",
+		"512GiB",
+	]
+	info_text = "%C/%E.info.txt"
+	info_json = "%C/%E.info.json"
+	settings_path = "/etc/fallbackimager/settings.toml"
+	# minbase extras for fallbackup.py. Signed shim/grub are
+	# fetched during --download, not listed here.
+	debootstrap_include = [
+		"linux-image-amd64",
+		"initramfs-tools",
+		"systemd-sysv",
+		"coreutils",
+		"bash",
+		"util-linux",
+		"util-linux-extra",
+		"fdisk",
+		"kmod",
+		"kbd",
+		"console-data",
+		"python3",
+		"e2fsprogs",
+		"ntfs-3g",
+		"exfatprogs",
+		"dosfstools",
+		"locales",
+		"ca-certificates",
+	]
+
+[mkewf]
+
+	examiner_name = ""
+	notes = "Backup created with FallbackImager"
+	segment_size = "/40"
+	compression = "6"
+	block_size = "512"
+	jobs = "0"
+	target_path = "%C/%E_%D_backup/%E_%D"
+
+[chckewf]
+
+	run = true
+	jobs = 0

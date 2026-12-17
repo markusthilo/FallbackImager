@@ -1,0 +1,107 @@
+.TH CHCKEWF 1 "1 December 2026" "FallbackImager 1.0.0" "FallbackImager"
+.SH NAME
+chckewf \- verify an EnCase 6 EWF/E01 image
+.SH SYNOPSIS
+.B chckewf
+[\fIOPTION\fR]...
+.I image
+.SH DESCRIPTION
+Verify an EnCase 6 EWF/E01 image.
+Does not use libewf.
+Checks structure, chunk tables, zlib/raw chunks and Adler-32.
+Recomputes MD5 and SHA-256.
+MD5 is compared to the value stored in the image.
+SHA-256 is printed only (EnCase 6 does not store it).
+.PP
+Every run writes this running binary,
+.B chckewf.c
+and
+.B LICENSE
+into
+.I <image>.progs.zip ,
+using those original names inside the zip.
+The zip stays if the run fails or is cancelled.
+Source is linked into the binary.
+.PP
+Ctrl+C / SIGTERM stop the verify.
+A second signal kills the process.
+.PP
+.B fallbackimager \-m \-k
+and the TUI Make and check EWF run
+.B chckewf \-w
+after
+.BR mkewf (1).
+.PP
+On Windows the same job is
+.B chckewf_win.exe
+(see the FallbackImager README).
+.SH OPTIONS
+.TP
+.I image
+Path to an .E01 file, or the target name without extension.
+.TP
+.BR \-h ", " \-\-help
+Show help.
+.TP
+.BI \-j " jobs"
+Total thread count (reader + decompressors + hasher).
+Default is half the CPU threads, but at least 3 (same as
+.BR \-j " 0").
+.BI / n
+uses CPU threads divided by n.
+.TP
+.B \-w
+Write
+.I <image>.chck.txt
+and
+.IR <image>.chck.json .
+Always writes
+.IR <image>.progs.zip .
+.TP
+.B \-V
+Print version.
+.SH FILES
+.TP
+.I <image>.chck.txt , <image>.chck.json
+Written with
+.BR \-w
+only.
+.TP
+.I <image>.progs.zip
+chckewf, chckewf.c, LICENSE (Linux names) or chckewf_win.exe, chckewf_win.c, LICENSE (Windows).
+Acquire then verify add to the same zip.
+.SH EXIT STATUS
+.TP
+.B 0
+Image is OK.
+.TP
+.B 1
+Other errors (structure, I/O, cancelled, bad arguments).
+.TP
+.B 2
+MD5 mismatch.
+.SH EXAMPLES
+.nf
+chckewf case/image
+chckewf \-w case/image.E01
+.fi
+.SH SEE ALSO
+.BR mkewf (1),
+.BR fallbackimager (1)
+.SH AUTHOR
+Markus Thilo <markus.thilo@proton.me>
+.SH COPYRIGHT
+MIT License. See LICENSE and DISCLAIMER.
+.PP
+Stable release. Provided AS IS, without warranty. Use at your own risk.
+No liability for data loss, evidence issues, or other damages, except
+where United States or European Union law does not allow that limit.
+You are responsible for lawful use, validation, and chain of custody.
+Software write-blocking is not a hardware write-blocker.
+.PP
+https://codeberg.org/markusthilo/FallbackImager
+.PP
+Build:
+.B ./make\-bin.sh
+embeds chckewf.c and links libdeflate statically
+(no libdeflate package at runtime).

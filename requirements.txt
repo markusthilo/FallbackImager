@@ -1,0 +1,8 @@
+# Runtime Python: 3.13 or newer (Debian stable 3.13, also 3.14).
+# Standard library only. No PyPI packages.
+#
+#   pip install -r requirements.txt
+# is a no-op. Do not add packages here unless Debian Depends in
+# packaging/debian/make-deb.sh are updated to match.
+#
+# TUI curses: Debian python3, Ubuntu python3-curses, Arch python.
