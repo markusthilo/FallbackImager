@@ -28,9 +28,14 @@ A second signal kills the process.
 .PP
 .B fallbackimager \-m \-k
 and the TUI Make and check EWF run
-.B chckewf \-w
+.B chckewf
 after
 .BR mkewf (1).
+Every run appends the verify log to
+.I <image>.txt
+and
+.IR <image>.json ,
+or creates those files if missing.
 .PP
 On Windows the same job is
 .B chckewf_win.exe
@@ -51,21 +56,23 @@ Default is half the CPU threads, but at least 3 (same as
 uses CPU threads divided by n.
 .TP
 .B \-w
-Write
-.I <image>.chck.txt
+Accepted for compatibility.
+Verify always appends to
+.I <image>.txt
 and
-.IR <image>.chck.json .
-Always writes
+.IR <image>.json
+(creates them if missing) and writes
 .IR <image>.progs.zip .
 .TP
 .B \-V
 Print version.
 .SH FILES
 .TP
-.I <image>.chck.txt , <image>.chck.json
-Written with
-.BR \-w
-only.
+.I <image>.txt , <image>.json
+Verify log. Appended if the files already exist, created otherwise.
+A previous
+.B verification
+object in the JSON is replaced.
 .TP
 .I <image>.progs.zip
 chckewf, chckewf.c, LICENSE (Linux names) or chckewf_win.exe, chckewf_win.c, LICENSE (Windows).
@@ -83,7 +90,7 @@ MD5 mismatch.
 .SH EXAMPLES
 .nf
 chckewf case/image
-chckewf \-w case/image.E01
+chckewf case/image.E01
 .fi
 .SH SEE ALSO
 .BR mkewf (1),

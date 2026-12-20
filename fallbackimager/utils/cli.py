@@ -4,7 +4,8 @@
 
 --mkewf needs description (-D), evidence number (-E), and a case number
 (-C or the target directory name). Examiner defaults to the login name.
---chckewf after --mkewf always uses -w.
+--chckewf after --mkewf always runs the verify; chckewf appends
+<target>.txt and <target>.json.
 """
 
 from __future__ import annotations
@@ -156,6 +157,8 @@ class CliJob:
 				if rc:
 					return rc
 			if do_check:
+				if self.imager is not None:
+					self.imager.close_log()
 				return self._run_chckewf()
 			if self.imager is not None:
 				try:

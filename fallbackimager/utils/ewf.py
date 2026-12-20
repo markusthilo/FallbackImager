@@ -30,6 +30,14 @@ def strip_ewf_ext(path: Path | str) -> Path:
 	return p
 
 
+def _same_path(left: Path | str, right: Path | str) -> bool:
+	a, b = Path(left), Path(right)
+	try:
+		return a.expanduser().resolve() == b.expanduser().resolve()
+	except OSError:
+		return a == b
+
+
 def default_media_flags(source: Path | str, coreutils: CoreUtils | None = None) -> str:
 	"""physical for disks, partitions and optical; logical only for files."""
 	p = Path(source)
@@ -305,7 +313,8 @@ class EWFImager:
 		self._ensure_dir_writable(self.target_dir)
 		self.own_output()
 		self._logfh = None
-		if self.log_file:
+		# mkewf writes <target>.txt; do not truncate or hold that sidecar open.
+		if self.log_file and not _same_path(self.log_file, f"{self.target_file}.txt"):
 			self._logfh = self.log_file.open("w")
 			self.log(self.infos["application"])
 			self.log(f"Host: {self.infos['host']}")
@@ -454,9 +463,9 @@ class EWFImager:
 			extra=(
 				self.log_file,
 				self.json_file,
+				Path(f"{self.target_file}.txt"),
+				Path(f"{self.target_file}.json"),
 				Path(f"{self.target_file}.progs.zip"),
-				Path(f"{self.target_file}.chck.txt"),
-				Path(f"{self.target_file}.chck.json"),
 			),
 		)
 		created = list(getattr(self, "_created_dirs", []))
@@ -474,11 +483,13 @@ class EWFImager:
 	def write_infos(self) -> None:
 		"""Write .json after the target dir is owned by the starter user."""
 		self.own_output()
+		sidecar = Path(f"{self.target_file}.json")
+		preserve = _same_path(self.json_file, sidecar) and sidecar.is_file()
 		try:
-			self.infos.write()
+			self.infos.write(preserve_existing=preserve)
 		except OSError:
 			self.own_output()
-			self.infos.write()
+			self.infos.write(preserve_existing=preserve)
 		self.own_output()
 
 	def acquire(self) -> Generator[str, None, None]:
@@ -511,7 +522,7 @@ class EWFImager:
 			finally:
 				self.own_output()
 
-	def verify(self, write_report: bool = False) -> Generator[str, None, None]:
+	def verify(self, write_report: bool = True) -> Generator[str, None, None]:
 		self.ewf_cmd = self._chckewf_cmd(write_report)
 		self.log(" ".join(self.ewf_cmd))
 		self.infos["verification"] = "FAILED"
@@ -547,7 +558,7 @@ class EWFInspector:
 		target_file: Path | str,
 		log: Path | str | None = None,
 		json: Path | str | None = None,
-		write_report: bool = False,
+		write_report: bool = True,
 		jobs: str | int | None = None,
 		config: Config | None = None,
 		coreutils: CoreUtils | None = None,
@@ -579,8 +590,8 @@ class EWFInspector:
 			pass
 		extra = [
 			Path(f"{self.target_file}.progs.zip"),
-			Path(f"{self.target_file}.chck.txt"),
-			Path(f"{self.target_file}.chck.json"),
+			Path(f"{self.target_file}.txt"),
+			Path(f"{self.target_file}.json"),
 		]
 		if self.log_file:
 			extra.append(self.log_file)
@@ -590,7 +601,7 @@ class EWFInspector:
 		own_output_paths(self._cu, paths)
 
 	def start_log(self) -> None:
-		if self.log_file:
+		if self.log_file and not _same_path(self.log_file, f"{self.target_file}.txt"):
 			self.log_file.parent.mkdir(parents=True, exist_ok=True)
 			self._logfh = self.log_file.open("w")
 			self.log(self.infos["application"])

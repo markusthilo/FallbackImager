@@ -45,9 +45,11 @@ into the binary, so this works wherever the tool is copied or launched.
 `LICENSE` is taken from next to the tool, or from the copy built into
 the binary.
 
-The zip stays if the run fails or is cancelled. `.txt` / `.json` /
-`.chck` reports from an aborted job are not kept. `chckewf -w` writes
-`<image>.chck.txt` and `<image>.chck.json` only.
+The zip stays if the run fails or is cancelled. `.txt` / `.json`
+reports from an aborted acquire are not kept. After a successful
+acquire, an aborted verify leaves the acquire log. Every `chckewf`
+run appends the verify log to `<image>.txt` and `<image>.json`, or
+creates those files if missing. `-w` is accepted for compatibility.
 
 ## Linux
 
@@ -133,14 +135,16 @@ From a checkout, use `./fallbackimager.sh` the same way.
 
 `-m` / `--mkewf` runs mkewf without the TUI. `-k` / `--chckewf` runs
 chckewf without the TUI. Both together run mkewf first, then chckewf
-`-w` (writes `<target>.chck.txt` and `<target>.chck.json`). Media type
+(appends `<target>.txt` and `<target>.json`). Media type
 is `--media_type` (short `-m` is make). Config is `--config` only
 (`-c` is compression). Full option list: `man fallbackimager`.
 
 Esc and Ctrl+C ask to quit the TUI. A second press confirms. During a
 job they abort the tool, then leave. Arrow keys, Tab and Shift+Tab
-move between fields and buttons. Tab also completes Source and Target;
-after the last match, or if the field ends with a space, Tab moves on.
+move between fields and buttons. Tab jumps from field to field.
+In Source and Target it completes a path only when a partial path is
+already typed. After the last match, or if the field ends with a space,
+Tab moves on.
 Dialogs use the same keys. Mouse works when the terminal supports it.
 
 ### Boot image (portable drive)
@@ -184,7 +188,7 @@ option list: `man make-fbimage`.
 
 ```
 mkewf -t case/image /dev/sdX
-chckewf -w case/image
+chckewf case/image
 blckd
 blockdevsro
 ```
@@ -214,7 +218,7 @@ Run `winfi.exe` as Administrator.
 folder. Source may be a file, `\\.\PhysicalDriveN`, `\\.\X:` or a volume.
 Make EWF needs a source, a target path, case number, examiner and
 description. Evidence and notes are optional. Browse parent uses the
-folder name as the case number. Make and check EWF runs chckewf `-w`
+folder name as the case number. Make and check EWF runs chckewf
 after mkewf.
 
 There are no Windows man pages. Use Help in `winfi.exe`, or

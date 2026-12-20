@@ -15,7 +15,9 @@
  * winfi does not write EWF itself. It builds mkewf_win.exe /
  * chckewf_win.exe command lines and streams their stdout. The proof zip
  * is written by those tools, not by this GUI.
- * Abort deletes new .txt/.json/.chck reports only; the zip stays.
+ * Abort deletes new .txt/.json reports from an acquire; after a
+ * successful acquire, an aborted verify restores those sidecars.
+ * The zip stays.
  *
  * This file:
  *   control IDs, disk/job structs
@@ -52,7 +54,7 @@
 #endif
 #define PATH_MAX 4096
 
-const char *VERSION = "1.0.0_2026-12-01";
+const char *VERSION = "1.1.0_2026-12-20";
 
 /* Dialog / control IDs. Negative IDs in layout() are static labels. */
 #define IDI_APPICON	2
@@ -154,6 +156,9 @@ static int g_verify_after;
 static int g_info_verify;
 static char g_target_base[PATH_MAX];
 static FILETIME g_job_started;
+static char *g_snap_txt, *g_snap_json;
+static size_t g_snap_txt_len, g_snap_json_len;
+static int g_snap_ready, g_snap_txt_had, g_snap_json_had;
 static disk_t g_disks[MAX_DISKS];
 static int g_ndisks;
 static HANDLE g_worker;
@@ -1194,16 +1199,102 @@ static void delete_if_new(const char *path) {
 		DeleteFileA(path);
 }
 
+static int slurp_sidecar(const char *path, char **out, size_t *len, int *had) {
+	FILE *f;
+	char *p = NULL;
+	size_t cap = 0, n = 0;
+
+	*out = NULL;
+	*len = 0;
+	*had = 0;
+	f = fopen(path, "rb");
+	if (!f)
+		return 0;
+	*had = 1;
+	for (;;) {
+		size_t r;
+		if (n + 4096 > cap) {
+			size_t ncap = cap ? cap * 2 : 4096;
+			char *q = realloc(p, ncap + 1);
+			if (!q) {
+				free(p);
+				fclose(f);
+				return -1;
+			}
+			p = q;
+			cap = ncap;
+		}
+		r = fread(p + n, 1, cap - n, f);
+		n += r;
+		if (r == 0)
+			break;
+	}
+	fclose(f);
+	if (!p) {
+		p = malloc(1);
+		if (!p)
+			return -1;
+	}
+	p[n] = '\0';
+	*out = p;
+	*len = n;
+	return 0;
+}
+
+static void free_sidecar_snap(void) {
+	free(g_snap_txt);
+	free(g_snap_json);
+	g_snap_txt = g_snap_json = NULL;
+	g_snap_txt_len = g_snap_json_len = 0;
+	g_snap_ready = g_snap_txt_had = g_snap_json_had = 0;
+}
+
+static void snapshot_sidecars(const char *base) {
+	char p[PATH_MAX + 8];
+
+	free_sidecar_snap();
+	if (!base || !base[0])
+		return;
+	snprintf(p, sizeof(p), "%s.txt", base);
+	if (slurp_sidecar(p, &g_snap_txt, &g_snap_txt_len, &g_snap_txt_had) != 0)
+		return;
+	snprintf(p, sizeof(p), "%s.json", base);
+	if (slurp_sidecar(p, &g_snap_json, &g_snap_json_len, &g_snap_json_had) != 0) {
+		free_sidecar_snap();
+		return;
+	}
+	g_snap_ready = 1;
+}
+
+static void restore_sidecar(const char *path, int had, const char *buf, size_t len) {
+	FILE *f;
+
+	if (!had) {
+		DeleteFileA(path);
+		return;
+	}
+	f = fopen(path, "wb");
+	if (!f)
+		return;
+	if (len)
+		fwrite(buf, 1, len, f);
+	fclose(f);
+}
+
 static void delete_abort_reports(const char *base) {
 	char p[PATH_MAX + 24];
 	if (!base || !base[0]) return;
+	if (g_snap_ready) {
+		snprintf(p, sizeof(p), "%s.txt", base);
+		restore_sidecar(p, g_snap_txt_had, g_snap_txt, g_snap_txt_len);
+		snprintf(p, sizeof(p), "%s.json", base);
+		restore_sidecar(p, g_snap_json_had, g_snap_json, g_snap_json_len);
+		free_sidecar_snap();
+		return;
+	}
 	snprintf(p, sizeof(p), "%s.txt", base);
 	delete_if_new(p);
 	snprintf(p, sizeof(p), "%s.json", base);
-	delete_if_new(p);
-	snprintf(p, sizeof(p), "%s.chck.txt", base);
-	delete_if_new(p);
-	snprintf(p, sizeof(p), "%s.chck.json", base);
 	delete_if_new(p);
 }
 
@@ -1448,12 +1539,14 @@ static const char k_help_body[] =
 	"the job fails.\r\n"
 	"\r\n"
 	"Make and check EWF\r\n"
-	"Writes the image, then checks it with chckewf -w\r\n"
-	"(<target>.chck.txt and <target>.chck.json).\r\n"
+	"Writes the image, then checks it with chckewf.\r\n"
+	"chckewf appends the verify log to <target>.txt and\r\n"
+	"<target>.json, or creates those files if missing.\r\n"
 	"\r\n"
 	"Check EWF\r\n"
 	"Checks an existing image. Uses Target if set, otherwise asks\r\n"
-	"for an .E01 file. You can write .chck.txt and .chck.json.\r\n"
+	"for an .E01 file. chckewf appends the verify log to\r\n"
+	"<target>.txt and <target>.json, or creates those files.\r\n"
 	"Every chckewf run writes itself, chckewf_win.c and LICENSE\r\n"
 	"into <target>.progs.zip. chckewf checks\r\n"
 	"structure and compression, recomputes MD5 and SHA-256, and\r\n"
@@ -1462,8 +1555,9 @@ static const char k_help_body[] =
 	"\r\n"
 	"While a job runs, a progress window shows the tool output.\r\n"
 	"Stop or closing that window asks for confirmation, then aborts.\r\n"
-	".txt / .json / .chck reports from an aborted job are not kept.\r\n"
-	"<target>.progs.zip in the target directory stays.\r\n"
+	".txt / .json reports from an aborted acquire are not kept.\r\n"
+	"After a successful acquire, an aborted verify leaves the\r\n"
+	"acquire log. <target>.progs.zip in the target directory stays.\r\n"
 	"\r\n"
 	"Quit and the window X close winfi.\r\n"
 	"\r\n"
@@ -1676,6 +1770,8 @@ static DWORD WINAPI worker_main(void *arg) {
 			free(j);
 			return 0;
 		}
+		if (rc == 0 && j->verify_after)
+			snapshot_sidecars(g_target_base);
 		PostMessageA(j->hwnd, WM_APP_DONE, (WPARAM)rc, 0);
 		if (rc != 0 || !j->verify_after) {
 			free(j);
@@ -2160,9 +2256,10 @@ static void build_cmds(HWND hwnd, job_t *j, int write_report) {
 	quote(qexe, sizeof(qexe), j->chckewf);
 	snprintf(j->cmd_ck, sizeof(j->cmd_ck), "%s", qexe);
 	append_opt(j->cmd_ck, sizeof(j->cmd_ck), "-j", jobs);
-	if (j->write_report)
-		snprintf(j->cmd_ck + strlen(j->cmd_ck), sizeof(j->cmd_ck) - strlen(j->cmd_ck), " -w");
+	/* -w is accepted; chckewf always appends <target>.txt/.json. */
+	snprintf(j->cmd_ck + strlen(j->cmd_ck), sizeof(j->cmd_ck) - strlen(j->cmd_ck), " -w");
 	append_opt(j->cmd_ck, sizeof(j->cmd_ck), "", target);
+	(void)write_report;
 }
 
 static int start_job(HWND hwnd, int verify_only, int verify_after, int write_report) {
@@ -2216,6 +2313,7 @@ static int start_job(HWND hwnd, int verify_only, int verify_after, int write_rep
 	}
 	save_config(hwnd);
 	snprintf(g_target_base, sizeof(g_target_base), "%s", target);
+	free_sidecar_snap();
 	GetSystemTimeAsFileTime(&g_job_started);
 	InterlockedExchange(&g_abort, 0);
 	g_user_abort = 0;
@@ -2243,7 +2341,6 @@ static int start_job(HWND hwnd, int verify_only, int verify_after, int write_rep
 
 static int start_verify(HWND hwnd) {
 	char target[PATH_MAX];
-	int r;
 	if (g_busy) return 0;
 	get_text(hwnd, ID_TARGET, target, sizeof(target));
 	trim(target);
@@ -2257,15 +2354,7 @@ static int start_verify(HWND hwnd) {
 		strip_ewf_ext(target);
 		SetDlgItemTextA(hwnd, ID_TARGET, target);
 	}
-	r = MessageBoxA(hwnd,
-		"Write chckewf report files using -w?\n\n"
-		".chck.txt and .chck.json\n\n"
-		"Yes: verify and write reports\n"
-		"No: verify only, no report files",
-		"Check EWF", MB_YESNOCANCEL | MB_ICONQUESTION);
-	if (r == IDCANCEL || r == 0)
-		return 0;
-	return start_job(hwnd, 1, 0, r == IDYES);
+	return start_job(hwnd, 1, 0, 1);
 }
 
 static void on_done(HWND hwnd, int code, int phase) {

@@ -34,7 +34,7 @@ without the TUI.
 Both together run
 .B mkewf
 first, then
-.BR chckewf " \-w."
+.BR chckewf .
 .PP
 Needs Python 3.13 or newer (Debian stable 3.13; also 3.14).
 The TUI uses the stdlib curses module (Debian:
@@ -66,7 +66,7 @@ Run chckewf without the TUI.
 With
 .B \-m
 this is
-.B chckewf \-w
+.B chckewf
 after the acquire.
 .TP
 .BI \-\-config " FILE"
@@ -174,7 +174,8 @@ from the list (Up/Down, Enter).
 .SH TUI
 Arrow keys, Tab and Shift+Tab move between fields and buttons.
 Left and Right move the cursor in a text field.
-Tab also completes Source (files and directories) and Target (directories).
+Tab jumps from field to field.
+In Source and Target it completes a path only when a partial path is already typed.
 After the last match, or if the field ends with a space, Tab moves to the next field.
 Dialogs use the same Tab, Shift+Tab and arrow keys.
 Enter cycles combo boxes.
@@ -223,20 +224,21 @@ then
 .TP
 .I <target>.txt
 Acquire log, including SHA-256.
+.B chckewf
+appends the verify log, or creates the file if missing.
 .TP
 .I <target>.json
 Same facts on success.
-.TP
-.I <target>.chck.txt , <target>.chck.json
-Written by
-.B chckewf \-w
-(Make and check EWF, or
-.BR \-m " \-k)."
+.B chckewf
+adds a
+.B verification
+object, or creates the file if missing.
 .TP
 .I <target>.progs.zip
 Running tool, C source and LICENSE.
 Stays if the job fails or is cancelled.
-.txt / .json / .chck reports from an aborted job are not kept.
+.txt / .json reports from an aborted acquire are not kept.
+After a successful acquire, an aborted verify leaves the acquire log.
 .SH EXIT STATUS
 .TP
 .B 0

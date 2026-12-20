@@ -12,7 +12,8 @@
  * libdeflate, checks Adler-32 on raw chunks, and recomputes MD5 and
  * SHA-256 over the same acquired bytes mkewf hashed. MD5 is compared
  * to the stored hash and digest sections. SHA-256 is printed only
- * (EnCase 6 does not store it). -w writes <image>.chck.txt/.chck.json.
+ * (EnCase 6 does not store it). Each run appends the verify log to
+ * <image>.txt and <image>.json, or creates those files if missing.
  *
  * Every run writes this running binary, this source and LICENSE into
  * <image>.progs.zip, using the original names (chckewf, chckewf.c,
@@ -43,7 +44,7 @@
 
 #define _GNU_SOURCE
 
-const char *VERSION = "1.0.0_2026-12-01";
+const char *VERSION = "1.1.0_2026-12-20";
 
 #include <ctype.h>
 #include <errno.h>
@@ -492,8 +493,9 @@ static void help(void) {
 		"                             hasher). default is half the CPU threads, but\n"
 		"                             at least 3 (same as -j 0). /n uses CPU threads\n"
 		"                             divided by n\n"
-		"    -w                       write <image>.chck.txt and <image>.chck.json\n"
-		"                             (always writes <image>.progs.zip)\n"
+		"    -w                       accepted; verify always appends to\n"
+		"                             <image>.txt and <image>.json (creates them\n"
+		"                             if missing) and writes <image>.progs.zip\n"
 		"    -V                       print version\n"
 		"\n"
 		"Exit status: 0 if the image is OK, 2 on MD5 mismatch, 1 on other errors.\n"
@@ -1655,69 +1657,255 @@ static void json_escape(FILE *f, const char *s) {
 	fputc('"', f);
 }
 
-static int write_chck_file(const char *path, const char *base, int rc, int have_hashes,
-	const char *md5s, const char *md5c, const char *shac, int json)
-{
-	FILE *f = fopen(path, "w");
-	char image[PATH_MAX];
+static int slurp_file(const char *path, char **out, size_t *len) {
+	FILE *f;
+	char *p = NULL;
+	size_t cap = 0, n = 0;
 
+	*out = NULL;
+	*len = 0;
+	f = fopen(path, "rb");
+	if (!f)
+		return -1;
+	for (;;) {
+		size_t r;
+		if (n + 4096 > cap) {
+			size_t ncap = cap ? cap * 2 : 4096;
+			char *q = realloc(p, ncap + 1);
+			if (!q) {
+				free(p);
+				fclose(f);
+				return -1;
+			}
+			p = q;
+			cap = ncap;
+		}
+		r = fread(p + n, 1, cap - n, f);
+		n += r;
+		if (r == 0)
+			break;
+	}
+	fclose(f);
+	if (!p) {
+		p = malloc(1);
+		if (!p)
+			return -1;
+	}
+	p[n] = '\0';
+	*out = p;
+	*len = n;
+	return 0;
+}
+
+static void write_chck_txt_body(FILE *f, const char *image, int rc, int have_hashes,
+	const char *md5s, const char *md5c, const char *shac)
+{
+	fprintf(f, "chckewf %s\n\n", VERSION);
+	fprintf(f, "Image: %s\n", image);
+	fprintf(f, "Integrity: %s\n", integrity_str(rc));
+	fprintf(f, "MD5 hashes match: %s\n", md5_match_str(rc));
+	if (have_hashes) {
+		fprintf(f, "\n");
+		fprintf(f, "MD5 stored:   %s\n", md5s);
+		fprintf(f, "MD5 computed: %s\n", md5c);
+		if (shac && shac[0])
+			fprintf(f, "SHA-256:      %s\n", shac);
+	}
+	if (g_errbuf[0])
+		fprintf(f, "\nError: %s\n", g_errbuf);
+}
+
+static void write_chck_json_fields(FILE *f, const char *image, int rc, int have_hashes,
+	const char *md5s, const char *md5c, const char *shac, const char *indent)
+{
+	fprintf(f, "%s\"application\": \"chckewf\",\n", indent);
+	fprintf(f, "%s\"version\": ", indent);
+	json_escape(f, VERSION);
+	fputs(",\n", f);
+	fprintf(f, "%s\"image\": ", indent);
+	json_escape(f, image);
+	fputs(",\n", f);
+	fprintf(f, "%s\"integrity\": ", indent);
+	json_escape(f, integrity_str(rc));
+	fputs(",\n", f);
+	fprintf(f, "%s\"md5_hashes_match\": ", indent);
+	json_escape(f, md5_match_str(rc));
+	if (have_hashes) {
+		fputs(",\n", f);
+		fprintf(f, "%s\"MD5\": ", indent);
+		json_escape(f, md5c);
+		fputs(",\n", f);
+		fprintf(f, "%s\"MD5_stored\": ", indent);
+		json_escape(f, md5s);
+		if (shac && shac[0]) {
+			fputs(",\n", f);
+			fprintf(f, "%s\"SHA-256\": ", indent);
+			json_escape(f, shac);
+		}
+	}
+	if (g_errbuf[0]) {
+		fputs(",\n", f);
+		fprintf(f, "%s\"error\": ", indent);
+		json_escape(f, g_errbuf);
+	}
+	fputc('\n', f);
+}
+
+static int write_chck_json_object(FILE *f, const char *image, int rc, int have_hashes,
+	const char *md5s, const char *md5c, const char *shac)
+{
+	fputs("{\n", f);
+	write_chck_json_fields(f, image, rc, have_hashes, md5s, md5c, shac, "  ");
+	fputs("}\n", f);
+	return 0;
+}
+
+/* Drop a previous top-level "verification" object so a re-check can replace it. */
+static int json_strip_verification(char *buf, size_t *len) {
+	char *key, *p, *start, *end;
+	int depth = 0, in_str = 0, esc = 0;
+
+	key = strstr(buf, "\"verification\"");
+	if (!key)
+		return 0;
+	start = key;
+	while (start > buf && (start[-1] == ' ' || start[-1] == '\t'))
+		start--;
+	if (start > buf && start[-1] == ',')
+		start--;
+	p = strchr(key, ':');
+	if (!p)
+		return -1;
+	p++;
+	while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+		p++;
+	if (*p != '{')
+		return -1;
+	for (; *p; p++) {
+		if (in_str) {
+			if (esc) esc = 0;
+			else if (*p == '\\') esc = 1;
+			else if (*p == '"') in_str = 0;
+			continue;
+		}
+		if (*p == '"') {
+			in_str = 1;
+			continue;
+		}
+		if (*p == '{') depth++;
+		else if (*p == '}') {
+			depth--;
+			if (depth == 0) {
+				end = p + 1;
+				memmove(start, end, strlen(end) + 1);
+				*len = strlen(buf);
+				return 0;
+			}
+		}
+	}
+	return -1;
+}
+
+static int json_insert_verification(const char *path, const char *image, int rc, int have_hashes,
+	const char *md5s, const char *md5c, const char *shac)
+{
+	char *buf = NULL, *end;
+	size_t len = 0;
+	FILE *f;
+	int rc_ins = -1;
+
+	if (slurp_file(path, &buf, &len) != 0)
+		return -1;
+	if (json_strip_verification(buf, &len) != 0) {
+		free(buf);
+		return -1;
+	}
+	end = buf + len;
+	while (end > buf && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\n' || end[-1] == '\r'))
+		end--;
+	if (end == buf || end[-1] != '}') {
+		free(buf);
+		return -1;
+	}
+	end--;
+	while (end > buf && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\n' || end[-1] == '\r'))
+		end--;
+	f = fopen(path, "wb");
+	if (!f) {
+		free(buf);
+		return -1;
+	}
+	if (fwrite(buf, 1, (size_t)(end - buf), f) != (size_t)(end - buf))
+		goto out;
+	if (end > buf && end[-1] != '{' && end[-1] != ',')
+		fputc(',', f);
+	fputs("\n  \"verification\": {\n", f);
+	write_chck_json_fields(f, image, rc, have_hashes, md5s, md5c, shac, "    ");
+	fputs("  }\n}\n", f);
+	rc_ins = 0;
+out:
+	if (fclose(f) != 0)
+		rc_ins = -1;
+	free(buf);
+	return rc_ins;
+}
+
+static int write_chck_txt(const char *path, const char *image, int rc, int have_hashes,
+	const char *md5s, const char *md5c, const char *shac)
+{
+	FILE *exist, *f;
+	int append = 0;
+
+	exist = fopen(path, "rb");
+	if (exist) {
+		if (fgetc(exist) != EOF)
+			append = 1;
+		fclose(exist);
+	}
+	f = fopen(path, "ab");
 	if (!f) {
 		err("cannot write %s: %s", path, strerror(errno));
 		return -1;
 	}
-	if (snprintf(image, sizeof(image), "%s.E01", base) >= (int)sizeof(image)) {
-		fclose(f);
-		err("report path too long");
+	if (append)
+		fputc('\n', f);
+	write_chck_txt_body(f, image, rc, have_hashes, md5s, md5c, shac);
+	if (fclose(f) != 0) {
+		err("cannot write %s: %s", path, strerror(errno));
 		return -1;
 	}
-	if (json) {
-		fputs("{\n", f);
-		fprintf(f, "  \"application\": \"chckewf\",\n");
-		fprintf(f, "  \"version\": ");
-		json_escape(f, VERSION);
-		fputs(",\n", f);
-		fprintf(f, "  \"image\": ");
-		json_escape(f, image);
-		fputs(",\n", f);
-		fprintf(f, "  \"integrity\": ");
-		json_escape(f, integrity_str(rc));
-		fputs(",\n", f);
-		fprintf(f, "  \"md5_hashes_match\": ");
-		json_escape(f, md5_match_str(rc));
-		if (have_hashes) {
-			fputs(",\n", f);
-			fprintf(f, "  \"MD5\": ");
-			json_escape(f, md5c);
-			fputs(",\n", f);
-			fprintf(f, "  \"MD5_stored\": ");
-			json_escape(f, md5s);
-			if (shac && shac[0]) {
-				fputs(",\n", f);
-				fprintf(f, "  \"SHA-256\": ");
-				json_escape(f, shac);
-			}
-		}
-		if (g_errbuf[0]) {
-			fputs(",\n", f);
-			fprintf(f, "  \"error\": ");
-			json_escape(f, g_errbuf);
-		}
-		fputs("\n}\n", f);
-	} else {
-		fprintf(f, "chckewf %s\n\n", VERSION);
-		fprintf(f, "Image: %s\n", image);
-		fprintf(f, "Integrity: %s\n", integrity_str(rc));
-		fprintf(f, "MD5 hashes match: %s\n", md5_match_str(rc));
-		if (have_hashes) {
-			fprintf(f, "\n");
-			fprintf(f, "MD5 stored:   %s\n", md5s);
-			fprintf(f, "MD5 computed: %s\n", md5c);
-			if (shac && shac[0])
-				fprintf(f, "SHA-256:      %s\n", shac);
-		}
-		if (g_errbuf[0])
-			fprintf(f, "\nError: %s\n", g_errbuf);
+	return 0;
+}
+
+static int write_chck_json(const char *path, const char *image, int rc, int have_hashes,
+	const char *md5s, const char *md5c, const char *shac)
+{
+	FILE *exist, *f;
+	int have = 0, chck_only = 0;
+	char *buf = NULL;
+	size_t len = 0;
+
+	exist = fopen(path, "rb");
+	if (exist) {
+		have = 1;
+		fclose(exist);
 	}
+	if (have && slurp_file(path, &buf, &len) == 0) {
+		if (strstr(buf, "\"application\": \"chckewf\"") && !strstr(buf, "\"application\": \"mkewf\"")
+		    && !strstr(buf, "\"verification\""))
+			chck_only = 1;
+		free(buf);
+	}
+	if (have && !chck_only) {
+		if (json_insert_verification(path, image, rc, have_hashes, md5s, md5c, shac) == 0)
+			return 0;
+	}
+	f = fopen(path, "wb");
+	if (!f) {
+		err("cannot write %s: %s", path, strerror(errno));
+		return -1;
+	}
+	write_chck_json_object(f, image, rc, have_hashes, md5s, md5c, shac);
 	if (fclose(f) != 0) {
 		err("cannot write %s: %s", path, strerror(errno));
 		return -1;
@@ -1728,16 +1916,17 @@ static int write_chck_file(const char *path, const char *base, int rc, int have_
 static int write_chck_reports(const char *base, int rc, int have_hashes,
 	const char *md5s, const char *md5c, const char *shac)
 {
-	char txt[PATH_MAX], js[PATH_MAX];
+	char txt[PATH_MAX], js[PATH_MAX], image[PATH_MAX];
 
-	if (snprintf(txt, sizeof(txt), "%s.chck.txt", base) >= (int)sizeof(txt) ||
-	    snprintf(js, sizeof(js), "%s.chck.json", base) >= (int)sizeof(js)) {
+	if (snprintf(txt, sizeof(txt), "%s.txt", base) >= (int)sizeof(txt) ||
+	    snprintf(js, sizeof(js), "%s.json", base) >= (int)sizeof(js) ||
+	    snprintf(image, sizeof(image), "%s.E01", base) >= (int)sizeof(image)) {
 		err("report path too long");
 		return -1;
 	}
-	if (write_chck_file(txt, base, rc, have_hashes, md5s, md5c, shac, 0) != 0)
+	if (write_chck_txt(txt, image, rc, have_hashes, md5s, md5c, shac) != 0)
 		return -1;
-	if (write_chck_file(js, base, rc, have_hashes, md5s, md5c, shac, 1) != 0)
+	if (write_chck_json(js, image, rc, have_hashes, md5s, md5c, shac) != 0)
 		return -1;
 	return 0;
 }
@@ -1885,14 +2074,15 @@ out:
 	if (fp) fclose(fp);
 	if (c.dec) libdeflate_free_decompressor(c.dec);
 	free_slots(&c);
-	if (write_report && write_chck_reports(base, rc, have_hashes, md5s, md5c, shac) != 0 && rc == 0)
+	(void)write_report;
+	if (write_chck_reports(base, rc, have_hashes, md5s, md5c, shac) != 0 && rc == 0)
 		rc = 1;
 	if (deposit_source_proof(base) != 0 && rc == 0)
 		rc = 1;
 	return rc;
 }
 
-int main(int argc, char **argv) {	/* parse image path, verify, optional -w reports */
+int main(int argc, char **argv) {	/* parse image path, verify, append .txt/.json */
 	int i, write_report = 0, jobs;
 	const char *image = NULL;
 	if (argv[0] && argv[0][0])

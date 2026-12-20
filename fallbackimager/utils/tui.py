@@ -87,16 +87,19 @@ If the list does not fit, [ Scroll up ] and
 [ Scroll down ] page it. Click them, or focus with
 arrows and Enter. The mouse wheel also scrolls.
 A file path can be typed into Source. Tab completes
-files and directories (from the current directory if
-Source is empty or the next-plugged line). Make EWF
+files and directories only when Source already has a
+partial path. If Source is empty or the next-plugged
+line, Tab moves to the next field. Make EWF
 needs an existing file or block device (or the
 next-plugged line). mkewf stores physical for disks,
 partitions and optical drives, logical only for files.
 
 Target
 Starts as the current working directory. Tab completes
-directory names only. Enter on an existing directory uses
-it as the parent: the folder name is the case number, and
+directory names when Target has a partial path; Tab on
+the default directory moves to the next field. Enter on
+an existing directory uses it as the parent: the folder
+name is the case number, and
 the image path is built from [definitions] target_path:
   %C = case    %E = evidence    %D = description
 Slashes in target_path create extra directories under the
@@ -116,9 +119,10 @@ Arrow keys, Tab and Shift+Tab move between fields and
 buttons. Left and Right move the cursor in a text field.
 On Compression, Jobs, Segment, Retries, Media, Sectors at
 once and Sector size, Left and Right cycle the value.
-Tab also completes Source files and directories, and
-Target directories. After the last match, or if the field
-ends with a space, Tab moves to the next field.
+Tab jumps from field to field. In Source and Target it
+completes a path only when a partial path is already
+typed. After the last match, or if the field ends with a
+space, Tab moves to the next field.
 Type into a field when it is focused.
 Dialogs use a _ and | frame, with the title on its own row.
 Tab, Shift+Tab and arrow keys move inside them.
@@ -179,12 +183,14 @@ the target directory get that same owner and
 mode.
 
 Make and check EWF
-Writes the image, then checks it with chckewf -w
-(<target>.chck.txt and <target>.chck.json).
+Writes the image, then checks it with chckewf.
+chckewf appends the verify log to <target>.txt and
+<target>.json, or creates those files if missing.
 
 Check EWF
 Checks an existing image. Uses Target if it is an image
-path. You can write .chck.txt and .chck.json reports.
+path. chckewf appends the verify log to <target>.txt and
+<target>.json, or creates those files if missing.
 Every chckewf run writes itself,
 chckewf.c and LICENSE into <target>.progs.zip.
 chckewf always runs as your user (never sudo).
@@ -194,8 +200,9 @@ SHA-256 is printed only (not stored in EnCase 6).
 
 While a job runs, the screen shows the tool output.
 [ Stop ] or Ctrl+C asks for confirmation, then aborts.
-Esc asks to quit the TUI. .txt / .json / .chck reports
-from an aborted job are not kept. <target>.progs.zip stays.
+Esc asks to quit the TUI. .txt / .json reports from an
+aborted acquire are not kept. After a successful acquire,
+an aborted verify leaves the acquire log. <target>.progs.zip stays.
 
 Mouse
 In xterm, konsole and other graphical terminals you can click
@@ -1872,13 +1879,23 @@ class App:
 	def complete_source_path(self) -> bool:
 		src = (self.fields.get("source") or "").strip()
 		if not src or is_next_source(src):
-			self.fields["source"] = cwd_target()
-			self.cur = len(self.fields["source"])
 			self._tab_matches = []
+			return False
 		return self.complete_path_field("source", dirs_only=False)
 
+	def target_wants_complete(self) -> bool:
+		"""True when Target has a partial path that Tab should complete."""
+		if self._tab_matches:
+			return True
+		val = (self.fields.get("target") or "").strip()
+		if not val:
+			return False
+		if val == cwd_target() or val == os.getcwd():
+			return False
+		return True
+
 	def handle_tab(self) -> bool:
-		"""Tab: complete Source/Target. True if the field kept focus."""
+		"""Tab: complete a partial Source/Target path. True if the field kept focus."""
 		if self.focus in ("source", "target"):
 			val = self.fields.get(self.focus) or ""
 			if val.endswith(" "):
@@ -1887,6 +1904,9 @@ class App:
 				self._tab_matches = []
 				return False
 			if self.focus == "target":
+				if not self.target_wants_complete():
+					self._tab_matches = []
+					return False
 				return self.complete_target_dir()
 			return self.complete_source_path()
 		return False
@@ -2497,6 +2517,7 @@ class App:
 				auto_continue=bool(verify_after),
 			)
 			if verify_after and acq_rc == 0 and find_tool("chckewf"):
+				imager.close_log()
 				run_lines(
 					stdscr, "Verifying (chckewf)...", imager.verify(write_report=True), imager,
 					"Are you sure you want to abort the verification?",
@@ -2538,17 +2559,10 @@ class App:
 			self.focus = "target"
 			self.cur = len(self.fields.get("target") or "")
 			return
-		rep = modal_choice(
-			stdscr, "Check EWF",
-			"Write chckewf report files (.chck.txt and .chck.json)?",
-			("Yes", "No", "Cancel"),
-		)
-		if rep in (None, "Cancel"):
-			return
 		try:
 			insp = EWFInspector(
 				target,
-				write_report=rep == "Yes",
+				write_report=True,
 				jobs=jobs_store(self.fields["jobs"]),
 				config=self.config,
 				coreutils=self.cu,

@@ -45,10 +45,11 @@
 #define PATH_MAX 4096
 #endif
 
-const char *VERSION = "1.0.0_2026-12-01";
+const char *VERSION = "1.1.0_2026-12-20";
 
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <io.h>
 #include <libdeflate.h>
@@ -140,7 +141,12 @@ static void cancel_kick(void) {
 
 static BOOL WINAPI on_console(DWORD type) {
 	if (type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT || type == CTRL_CLOSE_EVENT) {
-		InterlockedExchange(&g_stop, 1);
+		/* First hit: clean stop. Second Ctrl+C / Ctrl+Break: default kill. */
+		if (InterlockedCompareExchange(&g_stop, 1, 0) != 0) {
+			if (type == CTRL_CLOSE_EVENT)
+				return TRUE;
+			return FALSE;
+		}
 		InterlockedExchange(&g_sig, (LONG)SIGINT);
 		cancel_kick();
 		return TRUE;
@@ -1105,7 +1111,7 @@ static uint64_t source_size(HANDLE h, const char *path, int *is_blk) {
 		*is_blk = 1;
 		return (uint64_t)geo.DiskSize.QuadPart;
 	}
-	if (GetFileSizeEx(h, &li) && li.QuadPart > 0)
+	if (GetFileSizeEx(h, &li))
 		return (uint64_t)li.QuadPart;
 	die("cannot get size of %s: %s", path, win_err());
 	return 0;
@@ -1384,14 +1390,26 @@ static void segment_path(char *dst, size_t dstsz, const char *target, int number
 		die("target path too long");
 }
 
+/* WriteFile so a pipe (winfi) sees each progress line; fflush as well. */
 static void stdout_write(const char *s) {
 	HANDLE h;
-	DWORD wr;
+	size_t n, off = 0;
 	if (!s || !s[0]) return;
+	n = strlen(s);
 	h = GetStdHandle(STD_OUTPUT_HANDLE);
-	if (h && h != INVALID_HANDLE_VALUE && WriteFile(h, s, (DWORD)strlen(s), &wr, NULL))
-		return;
-	fputs(s, stdout);
+	if (h && h != INVALID_HANDLE_VALUE) {
+		while (off < n) {
+			DWORD wr = 0;
+			if (!WriteFile(h, s + off, (DWORD)(n - off), &wr, NULL) || wr == 0)
+				break;
+			off += wr;
+		}
+		if (off >= n) {
+			fflush(stdout);
+			return;
+		}
+	}
+	fputs(s + off, stdout);
 	fflush(stdout);
 }
 
@@ -2162,6 +2180,7 @@ static void print_status(mkewf_t *m, uint64_t done_bytes, int force) {
 		snprintf(line, sizeof(line), "...acquired %3d%% of %s, ETA: %s %c", pct, t, eta, sp);
 		overwrite_status(m, line);
 	}
+	fflush(stdout);
 }
 
 static void clear_progress(int tty) {
@@ -2182,7 +2201,10 @@ static void *progress_main(void *arg) {
 			wake_pipeline(m);
 			continue;
 		}
-		print_status(m, atomic_load_explicit(&m->done_bytes, memory_order_relaxed), 0);
+		if (!m->progress_stop) {
+			print_status(m, atomic_load_explicit(&m->done_bytes, memory_order_relaxed), 0);
+			fflush(stdout);
+		}
 	}
 	return NULL;
 }
@@ -2352,6 +2374,9 @@ static void acquire(mkewf_t *m) {
 }
 
 static void bind_stdio(void) {
+	enable_vt();
+	_setmode(_fileno(stdout), _O_BINARY);
+	_setmode(_fileno(stderr), _O_BINARY);
 	setvbuf(stdout, NULL, _IONBF, 0);
 	setvbuf(stderr, NULL, _IONBF, 0);
 }
@@ -2416,9 +2441,7 @@ int main(int argc, char **argv) {	/* parse, open source, proof copy, acquire, si
 	iso_time(tbuf, sizeof(tbuf), m.started);
 	printf("mkewf %s\n\n", VERSION);
 	printf("Storage media information:\n");
-	printf("Type: %s\n",
-		!m.is_blk ? "Regular file" :
-		(is_physical_drive(m.o.source) ? "Physical drive" : "Volume / partition"));
+	printf("Type: %s\n", m.is_blk ? "Device" : "Regular file");
 	human_bytes(hs, sizeof(hs), m.media_size);
 	printf("Media size: %s (%" PRIu64 " bytes)\n", hs, m.media_size);
 	if (m.acquire_size != m.media_size) {
@@ -2452,9 +2475,9 @@ int main(int argc, char **argv) {	/* parse, open source, proof copy, acquire, si
 		printf("SHA256 hash: %s\n", hs);
 		if (m.nerrors)
 			printf("Read errors: %" PRIu32 " (zero-filled)\n", m.nerrors);
-		m.logf = fopen(logpath, "w");
+		m.logf = fopen(logpath, "wb");
 		if (!m.logf) die("cannot write log %s: %s", logpath, strerror(errno));
-		m.jsonf = fopen(jsonpath, "w");
+		m.jsonf = fopen(jsonpath, "wb");
 		if (!m.jsonf) die("cannot write JSON %s: %s", jsonpath, strerror(errno));
 		write_log(&m, done, elapsed);
 		fclose(m.logf);

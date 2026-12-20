@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
-from json import dumps
+from json import dumps, loads
 from pathlib import Path
 
 class Json(dict):
@@ -27,6 +27,34 @@ class Json(dict):
 		"""String representation"""
 		return dumps(self.norm(dict(self)), indent=2)
 
-	def write(self) -> None:
-		"""Write to JSON file"""
-		self.path.write_text(self.__repr__())
+	def write(self, preserve_existing: bool = False) -> None:
+		"""Write to JSON file, keeping keys already on disk."""
+		payload = dict(self)
+		if self.path.is_file():
+			try:
+				existing = loads(self.path.read_text())
+			except (OSError, ValueError):
+				existing = None
+			if isinstance(existing, dict):
+				merged = dict(existing)
+				for key, value in payload.items():
+					if preserve_existing:
+						if key not in merged:
+							merged[key] = value
+						elif (
+							key == "verification"
+							and isinstance(merged.get("verification"), dict)
+							and not isinstance(value, dict)
+							and "verification_status" not in merged
+						):
+							merged["verification_status"] = value
+					elif (
+						key == "verification"
+						and isinstance(merged.get("verification"), dict)
+						and not isinstance(value, dict)
+					):
+						merged["verification_status"] = value
+					else:
+						merged[key] = value
+				payload = merged
+		self.path.write_text(dumps(self.norm(payload), indent=2))

@@ -66,7 +66,7 @@
 
 #define _GNU_SOURCE
 
-const char *VERSION = "1.0.0_2026-12-01";
+const char *VERSION = "1.1.0_2026-12-20";
 
 #include <ctype.h>
 #include <endian.h>
@@ -1356,6 +1356,11 @@ static void segment_path(char *dst, size_t dstsz, const char *target, int number
 		die("target path too long");
 }
 
+static void bind_stdio(void) {
+	setvbuf(stdout, NULL, _IONBF, 0);
+	setvbuf(stderr, NULL, _IONBF, 0);
+}
+
 /* write() so a pipe (Linux TUI) sees each progress line; fflush as well. */
 static void stdout_write(const char *s) {
 	size_t n, off = 0;
@@ -2357,6 +2362,7 @@ static void acquire(mkewf_t *m) {
 
 int main(int argc, char **argv) {	/* parse, open source, acquire, write sidecars */
 	mkewf_t m;
+	bind_stdio();
 	if (argv[0] && argv[0][0])
 		snprintf(g_argv0, sizeof(g_argv0), "%s", argv[0]);
 	char hs[80], tbuf[64], dur[16], logpath[PATH_MAX], jsonpath[PATH_MAX];
@@ -2439,9 +2445,9 @@ int main(int argc, char **argv) {	/* parse, open source, acquire, write sidecars
 		printf("SHA256 hash: %s\n", hs);
 		if (m.nerrors)
 			printf("Read errors: %" PRIu32 " (zero-filled)\n", m.nerrors);
-		m.logf = fopen(logpath, "w");
+		m.logf = fopen(logpath, "wb");
 		if (!m.logf) die("cannot write log %s: %s", logpath, strerror(errno));
-		m.jsonf = fopen(jsonpath, "w");
+		m.jsonf = fopen(jsonpath, "wb");
 		if (!m.jsonf) die("cannot write JSON %s: %s", jsonpath, strerror(errno));
 		write_log(&m, done, elapsed);
 		fclose(m.logf);
