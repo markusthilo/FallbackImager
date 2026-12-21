@@ -61,7 +61,6 @@ gzip -9nf "$MAN1"/*.1 "$MAN8"/*.8
 
 install -m 644 LICENSE "$SHARE/LICENSE"
 install -m 644 DISCLAIMER "$SHARE/DISCLAIMER"
-install -m 644 requirements.txt "$SHARE/requirements.txt"
 for src in mkewf.c chckewf.c blckd.c blockdevsro.c; do
 	install -m 644 "c/$src" "$SHARE/$src"
 done
