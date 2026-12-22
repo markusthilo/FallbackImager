@@ -16,6 +16,7 @@ from pathlib import Path
 from __version__ import __version__
 from utils.config import Config
 from utils.cli import CliJob, coerce_imaging_args
+from utils.interfaces import install_blckd_cleanup, stop_all_blckd
 from utils.tui import run_tui
 
 if __name__ == "__main__":
@@ -178,6 +179,7 @@ if __name__ == "__main__":
 		metavar="SOURCE",
 	)
 	args = arg_parser.parse_args()
+	install_blckd_cleanup()
 	try:
 		if args.mkewf or args.chckewf:
 			print(title, flush=True)
@@ -189,3 +191,5 @@ if __name__ == "__main__":
 		raise SystemExit(run_tui(config, title=tui_title, args=args))
 	except KeyboardInterrupt:
 		raise SystemExit(0)
+	finally:
+		stop_all_blckd()

@@ -20,6 +20,52 @@ from .tools import find_tool
 
 __user__ = getuser()
 
+_ACTIVE_BLCKD: list["BlckD"] = []
+_CLEANUP_SIGNALS = False
+_PREV_HANDLERS: dict[int, object] = {}
+
+
+def stop_all_blckd() -> None:
+	"""Stop every blckd started by this FallbackImager process."""
+	for inst in list(_ACTIVE_BLCKD):
+		try:
+			inst.stop()
+		except Exception:
+			pass
+
+
+def install_blckd_cleanup() -> None:
+	"""Stop blckd on hangup or terminate. atexit does not run for those signals."""
+	global _CLEANUP_SIGNALS
+	if _CLEANUP_SIGNALS:
+		return
+
+	def _handler(signum, frame):
+		stop_all_blckd()
+		prev = _PREV_HANDLERS.get(signum, signal.SIG_DFL)
+		if callable(prev):
+			prev(signum, frame)
+			return
+		if prev == signal.SIG_IGN:
+			return
+		try:
+			signal.signal(signum, signal.SIG_DFL)
+		except Exception:
+			pass
+		os.kill(os.getpid(), signum)
+
+	for sig in (getattr(signal, "SIGHUP", None), signal.SIGTERM):
+		if sig is None:
+			continue
+		try:
+			_PREV_HANDLERS[sig] = signal.getsignal(sig)
+			signal.signal(sig, _handler)
+		except Exception:
+			pass
+	atexit.register(stop_all_blckd)
+	_CLEANUP_SIGNALS = True
+
+
 class BlckD:
 	"""Interface for the software writeblocker blckd"""
 	
@@ -35,28 +81,34 @@ class BlckD:
 		"""Return True if blockd was found"""
 		return self._path is not None
 
+	def _arm_cleanup(self) -> None:
+		"""Keep this daemon in the process-wide stop list."""
+		if self not in _ACTIVE_BLCKD:
+			_ACTIVE_BLCKD.append(self)
+		if not self._atexit:
+			atexit.register(self.stop)
+			self._atexit = True
+		install_blckd_cleanup()
+
 	def start(self) -> bool:
 		"""Launch blckd in the background. New block devices are set read-only."""
-		if self.is_alive():
-			return True
 		if not self._path:
 			return False
 		try:
-			if CoreUtils.i_am_root():
-				self._launch(detach_with_setsid=False, start_new_session=True)
-			else:
-				# sudo keeps this TTY so a cached ticket works; setsid detaches
-				# blckd from the TUI so Ctrl+C does not kill it.
-				self._launch(detach_with_setsid=True, start_new_session=False)
-				if not self.is_alive():
+			if not self.is_alive():
+				if CoreUtils.i_am_root():
 					self._launch(detach_with_setsid=False, start_new_session=True)
+				else:
+					# sudo keeps this TTY so a cached ticket works; setsid detaches
+					# blckd from the TUI so Ctrl+C does not kill it.
+					self._launch(detach_with_setsid=True, start_new_session=False)
+					if not self.is_alive():
+						self._launch(detach_with_setsid=False, start_new_session=True)
 			if not self.is_alive():
 				self._proc = None
 				self._pgid = None
 				return False
-			if not self._atexit:
-				atexit.register(self.stop)
-				self._atexit = True
+			self._arm_cleanup()
 			return True
 		except Exception:
 			self._proc = None
@@ -94,6 +146,20 @@ class BlckD:
 			pass
 		return bool(self._named_pids())
 
+	def _ensure_root_for_kill(self) -> None:
+		"""Use existing root or passwordless sudo so a root blckd can be stopped."""
+		if CoreUtils.i_am_root():
+			return
+		if self._cu is None:
+			self._cu = CoreUtils(sudo=False)
+		if self._cu.has_sudo():
+			return
+		if CoreUtils.no_pw_sudo():
+			try:
+				self._cu.set_sudo()
+			except OSError:
+				pass
+
 	def _kill(self, sig: str, target: str) -> None:
 		"""Signal blckd. sudo is required when blckd was started as root."""
 		cmd = ["kill", f"-{sig}", "--", target]
@@ -124,6 +190,7 @@ class BlckD:
 
 	def stop(self) -> None:
 		"""Stop blckd. New devices are then handled as usual."""
+		self._ensure_root_for_kill()
 		proc = self._proc
 		pgid = self._pgid
 		pid = None
@@ -173,6 +240,11 @@ class BlckD:
 			sleep(0.2)
 			for extra in self._named_pids():
 				self._kill("KILL", str(extra))
+		if not self._named_pids():
+			try:
+				_ACTIVE_BLCKD.remove(self)
+			except ValueError:
+				pass
 
 class Disk:
 	"""Interface for block devices"""

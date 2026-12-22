@@ -21,7 +21,7 @@ except ImportError:  # Debian: apt install python3-curses
 from . import CoreUtils, DetectBlockDevs, Mount
 from .config import Config, Settings, case_from_target_dir, format_target_path
 from .ewf import EWFImager, EWFInspector
-from .interfaces import BlckD
+from .interfaces import BlckD, stop_all_blckd
 from .tools import find_tool
 
 MIN_W, MIN_H = 80, 18
@@ -860,19 +860,25 @@ def _on_sigint(_signum=None, _frame=None) -> None:
 
 
 def _on_sigterm(_signum=None, _frame=None) -> None:
-	raise SystemExit(143)
+	try:
+		stop_all_blckd()
+	except Exception:
+		pass
+	code = 129 if _signum == getattr(signal, "SIGHUP", None) else 143
+	raise SystemExit(code)
 
 
 def stop_blckd(app: App | None) -> None:
 	"""Stop blckd when leaving, including a root daemon started via sudo."""
-	if not app:
-		return
 	try:
-		if app.blckd:
+		if app and app.blckd:
 			app.blckd.stop()
-			return
-		if app.cu:
+		elif app and app.cu:
 			BlckD(app.cu).stop()
+	except Exception:
+		pass
+	try:
+		stop_all_blckd()
 	except Exception:
 		pass
 
@@ -2464,6 +2470,10 @@ class App:
 			if mps:
 				target_dir, target_file = mps[0], None
 			else:
+				if not CoreUtils.i_am_root():
+					if not self.ensure_cu(stdscr, sudo=True):
+						self.set_msg("Need sudo to mount the destination", True)
+						return
 				if self.cu.is_ro(dest_path):
 					if modal_choice(
 						stdscr, "Read-only",
@@ -2601,6 +2611,12 @@ def main_loop(stdscr, app: App) -> None:
 		old_term = signal.signal(signal.SIGTERM, _on_sigterm)
 	except Exception:
 		old_term = None
+	old_hup = None
+	if hasattr(signal, "SIGHUP"):
+		try:
+			old_hup = signal.signal(signal.SIGHUP, _on_sigterm)
+		except Exception:
+			old_hup = None
 	try:
 		app.ensure_cu(stdscr, sudo=False)
 		app.init_blckd(stdscr)
@@ -2620,6 +2636,11 @@ def main_loop(stdscr, app: App) -> None:
 		if old_term is not None:
 			try:
 				signal.signal(signal.SIGTERM, old_term)
+			except Exception:
+				pass
+		if old_hup is not None:
+			try:
+				signal.signal(signal.SIGHUP, old_hup)
 			except Exception:
 				pass
 

@@ -18,7 +18,7 @@ from time import sleep
 from . import CoreUtils, DetectBlockDevs, Mount
 from .config import Config, Settings, _is_ewf_suffix, case_from_target_dir, format_target_path
 from .ewf import EWFImager, EWFInspector, strip_ewf_ext
-from .interfaces import BlckD
+from .interfaces import BlckD, install_blckd_cleanup, stop_all_blckd
 from .pick import pick, pick_yes_no
 from .tools import find_tool
 
@@ -151,6 +151,7 @@ class CliJob:
 			_die("Need --mkewf and/or -k/--chckewf to skip the TUI")
 		coerce_imaging_args(self.args)
 		rc = 0
+		install_blckd_cleanup()
 		try:
 			if do_make:
 				rc = self._run_mkewf()
@@ -168,6 +169,7 @@ class CliJob:
 					self.imager.own_output()
 			return rc
 		finally:
+			stop_all_blckd()
 			self._maybe_unmount()
 
 	def apply_settings(self) -> None:
@@ -418,8 +420,9 @@ class CliJob:
 			_die("Case number required for --mkewf (-C / --case_number, or a named target directory)")
 
 		self.apply_settings()
-		blckd = self._start_blckd()
+		blckd = None
 		try:
+			blckd = self._start_blckd()
 			if not CoreUtils.i_am_root() and not CoreUtils.are_readable([source]):
 				if not self.cu.ensure_sudo():
 					_die("Need sudo to read the source", 1)
