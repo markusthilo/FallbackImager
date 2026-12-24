@@ -1,4 +1,4 @@
-.TH CHCKEWF 1 "1 December 2026" "FallbackImager 1.0.0" "FallbackImager"
+.TH CHCKEWF 1 "24 December 2026" "FallbackImager 1.1.1" "FallbackImager"
 .SH NAME
 chckewf \- verify an EnCase 6 EWF/E01 image
 .SH SYNOPSIS
@@ -36,6 +36,8 @@ Every run appends the verify log to
 and
 .IR <image>.json ,
 or creates those files if missing.
+.B chckewf
+runs as the current user and needs write access to those sidecars.
 .PP
 On Windows the same job is
 .B chckewf_win.exe

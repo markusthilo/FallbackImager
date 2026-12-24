@@ -3,7 +3,7 @@
 Acquire and verify EnCase 6 EWF/E01 images. A fallback when commercial
 tools are missing, broken, or not allowed.
 
-Version 1.0.0 (Stable). Linux TUI/CLI and Windows GUI. Does not use
+Version 1.1.1 (Stable). Linux TUI/CLI and Windows GUI. Does not use
 libewf. Chunks use libdeflate zlib. MD5 is stored in the image. SHA-256
 of the same bytes is written next to the image (EnCase 6 has no SHA-256
 field).
@@ -50,6 +50,15 @@ reports from an aborted acquire are not kept. After a successful
 acquire, an aborted verify leaves the acquire log. Every `chckewf`
 run appends the verify log to `<image>.txt` and `<image>.json`, or
 creates those files if missing. `-w` is accepted for compatibility.
+
+If the source is a disk, partition or volume, `mkewf` also writes
+vendor, model, revision, serial, WWN, bus, labels, filesystem and
+UUIDs to `<target>.txt` and `<target>.json` when the system reports
+them. Linux and Windows use the same field names.
+
+If `mkewf` has to run as root to read the source, the image and
+sidecars are given to the user who started the job. `chckewf` always
+runs as that user and can then append to those files.
 
 ## Linux
 
@@ -140,7 +149,9 @@ is `--media_type` (short `-m` is make). Config is `--config` only
 (`-c` is compression). Full option list: `man fallbackimager`.
 
 Esc and Ctrl+C ask to quit the TUI. A second press confirms. During a
-job they abort the tool, then leave. Arrow keys, Tab and Shift+Tab
+job, `[ Stop ]` or Ctrl+C asks for confirmation, then aborts. Enter
+does not abort a running acquire or verify. Esc during a job asks to
+quit. Arrow keys, Tab and Shift+Tab
 move between fields and buttons. Tab jumps from field to field.
 In Source and Target it completes a path only when a partial path is
 already typed. After the last match, or if the field ends with a space,
@@ -235,6 +246,8 @@ There are no Windows man pages. Use Help in `winfi.exe`, or
 - MD5 of the acquired bytes is stored in the EWF hash and digest
   sections. SHA-256 of the same bytes is in `<target>.txt` and, on
   success, `<target>.json`.
+- For a disk, partition or volume, those sidecars also record device
+  identity (model, serial, labels, filesystem, UUIDs) when available.
 
 ## Help
 

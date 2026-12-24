@@ -1,6 +1,6 @@
 pkgbase = fallbackimager-git
 	pkgdesc = Forensic acquire and verify for EnCase 6 EWF/E01
-	pkgver = 1.0.0.2026.11.06.r427.ga323cc1
+	pkgver = 1.1.1.2026.12.24.r7.gf393bf1
 	pkgrel = 1
 	url = https://codeberg.org/markusthilo/FallbackImager
 	arch = x86_64

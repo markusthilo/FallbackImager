@@ -1,4 +1,4 @@
-.TH FALLBACKIMAGER 1 "1 December 2026" "FallbackImager 1.0.0" "FallbackImager"
+.TH FALLBACKIMAGER 1 "24 December 2026" "FallbackImager 1.1.1" "FallbackImager"
 .SH NAME
 fallbackimager \- acquire and verify EnCase 6 EWF/E01 images
 .SH SYNOPSIS
@@ -200,7 +200,11 @@ Leaving the TUI always stops blckd.
 .PP
 Esc and Ctrl+C ask to quit.
 A second press confirms.
-During a job they abort the tool, then leave.
+During a job,
+.B [ Stop ]
+or Ctrl+C asks for confirmation, then aborts.
+Enter does not abort a running acquire or verify.
+Esc during a job asks to quit.
 .PP
 In-app Help describes disks, Target templates, Blockdevs R/W, and job files.
 .SH FILES
@@ -224,8 +228,13 @@ then
 .TP
 .I <target>.txt
 Acquire log, including SHA-256.
+If the source is a disk, partition or volume, also vendor, model,
+revision, serial, WWN, bus, labels, filesystem and UUIDs when the
+system reports them.
 .B chckewf
 appends the verify log, or creates the file if missing.
+.B chckewf
+always runs as the launching user.
 .TP
 .I <target>.json
 Same facts on success.
@@ -233,6 +242,9 @@ Same facts on success.
 adds a
 .B verification
 object, or creates the file if missing.
+If
+.B mkewf
+ran as root, job files are given to the launching user first.
 .TP
 .I <target>.progs.zip
 Running tool, C source and LICENSE.

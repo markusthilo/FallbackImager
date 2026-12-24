@@ -1,4 +1,4 @@
-.TH MKEWF 1 "1 December 2026" "FallbackImager 1.0.0" "FallbackImager"
+.TH MKEWF 1 "24 December 2026" "FallbackImager 1.1.1" "FallbackImager"
 .SH NAME
 mkewf \- acquire a file or device as EnCase 6 EWF/E01
 .SH SYNOPSIS
@@ -139,6 +139,11 @@ system reports them.
 .TP
 .I <target>.json
 Same facts on success.
+.PP
+If mkewf runs as root, the image, sidecars and proof zip are given to
+the user who invoked sudo, so
+.BR chckewf (1)
+can append as that user.
 .TP
 .I <target>.progs.zip
 mkewf, mkewf.c, LICENSE (Linux names) or mkewf_win.exe, mkewf_win.c, LICENSE (Windows).
