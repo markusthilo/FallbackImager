@@ -54,7 +54,7 @@
 #endif
 #define PATH_MAX 4096
 
-const char *VERSION = "1.1.0_2026-12-20";
+const char *VERSION = "1.1.1_2026-12-24";
 
 /* Dialog / control IDs. Negative IDs in layout() are static labels. */
 #define IDI_APPICON	2
@@ -140,6 +140,7 @@ typedef struct {
 static HWND g_hwnd;
 static HWND g_disk, g_out;
 static HWND g_info, g_info_status, g_info_stop, g_info_close;
+static WNDPROC g_info_stop_orig;
 static HWND g_help, g_help_text, g_help_quit;
 static HBRUSH g_brRed, g_brRed2, g_brGreen, g_brBack, g_brRun;
 static HFONT g_font, g_fontBold;
@@ -1368,6 +1369,7 @@ static void info_set_finished(void) {
 	if (g_info_stop && IsWindow(g_info_stop))
 		ShowWindow(g_info_stop, SW_HIDE);
 	if (g_info_close && IsWindow(g_info_close)) {
+		SendMessage(g_info_close, BM_SETSTYLE, BS_DEFPUSHBUTTON, TRUE);
 		ShowWindow(g_info_close, SW_SHOW);
 		EnableWindow(g_info_close, TRUE);
 		SetFocus(g_info_close);
@@ -1390,6 +1392,19 @@ static void layout_info(HWND hwnd, int cx, int cy) {
 		MoveWindow(g_out, m, m + row + 4, cx - 2 * m, y - (m + row + 8), TRUE);
 }
 
+/* Enter on Stop must not abort; mouse click still does. */
+static LRESULT CALLBACK info_stop_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+	if ((msg == WM_KEYDOWN || msg == WM_KEYUP) && wp == VK_RETURN)
+		return 0;
+	if (msg == WM_CHAR && (wp == '\r' || wp == '\n'))
+		return 0;
+	if (msg == WM_GETDLGCODE) {
+		LRESULT r = CallWindowProcA(g_info_stop_orig, hwnd, msg, wp, lp);
+		return r & ~(DLGC_DEFPUSHBUTTON | DLGC_UNDEFPUSHBUTTON);
+	}
+	return CallWindowProcA(g_info_stop_orig, hwnd, msg, wp, lp);
+}
+
 static LRESULT CALLBACK info_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 	switch (msg) {
 	case WM_SIZE:
@@ -1407,8 +1422,15 @@ static LRESULT CALLBACK info_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 				abort_run(g_hwnd);
 			else if (LOWORD(wp) == ID_INFO_CLOSE)
 				close_info(g_hwnd);
+		} else if (LOWORD(wp) == IDOK && g_info_running) {
+			/* Enter must not abort a running acquire or verify. */
+			return 0;
 		}
 		return 0;
+	case WM_KEYDOWN:
+		if (g_info_running && wp == VK_RETURN)
+			return 0;
+		break;
 	case WM_CLOSE:
 		if (g_info_running)
 			abort_run(g_hwnd);
@@ -1475,11 +1497,13 @@ static int open_info(HWND parent, int verify_only) {
 	SendMessage(g_out, WM_SETFONT, (WPARAM)GetStockObject(ANSI_FIXED_FONT), TRUE);
 	SendMessage(g_out, EM_SETLIMITTEXT, OUT_MAX, 0);
 	g_info_stop = CreateWindowExA(0, "BUTTON", "Stop",
-		WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+		WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
 		0, 0, 10, 10, g_info, (HMENU)(INT_PTR)ID_INFO_STOP, GetModuleHandle(NULL), NULL);
 	SendMessage(g_info_stop, WM_SETFONT, (WPARAM)g_font, TRUE);
+	g_info_stop_orig = (WNDPROC)SetWindowLongPtrA(g_info_stop, GWLP_WNDPROC,
+		(LONG_PTR)info_stop_proc);
 	g_info_close = CreateWindowExA(0, "BUTTON", "Close",
-		WS_CHILD | WS_TABSTOP | BS_DEFPUSHBUTTON,
+		WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
 		0, 0, 10, 10, g_info, (HMENU)(INT_PTR)ID_INFO_CLOSE, GetModuleHandle(NULL), NULL);
 	SendMessage(g_info_close, WM_SETFONT, (WPARAM)g_font, TRUE);
 	ShowWindow(g_info_close, SW_HIDE);

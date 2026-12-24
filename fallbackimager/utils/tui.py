@@ -1538,13 +1538,6 @@ def run_lines(
 				continue
 			if finished and (ch in (10, 13, ord("q"), curses.KEY_ENTER) or is_tab(ch)):
 				break
-			if (not finished) and (ch in (10, 13, curses.KEY_ENTER) or is_tab(ch)):
-				if confirm_stop():
-					user_abort = True
-					kill_job()
-					finished = True
-					title = "Stopped"
-					rc = 130
 	finally:
 		stdscr.nodelay(False)
 	return rc

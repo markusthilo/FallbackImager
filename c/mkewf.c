@@ -66,9 +66,10 @@
 
 #define _GNU_SOURCE
 
-const char *VERSION = "1.1.0_2026-12-20";
+const char *VERSION = "1.1.1_2026-12-24";
 
 #include <ctype.h>
+#include <dirent.h>
 #include <endian.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -85,9 +86,12 @@ const char *VERSION = "1.1.0_2026-12-20";
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/time.h>
+#include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -147,6 +151,7 @@ extern const unsigned int g_proof_license_len;
 
 static int write_proof_files(const char *target);
 static void status_erase(void);
+static void give_to_invoker(const char *path);
 
 /* Wake threads blocked in poll() so they see g_stop. */
 static void cancel_kick(void) {
@@ -232,8 +237,11 @@ static int write_proof_files(const char *target) {
 	if (self_exe(exe, sizeof(exe)) != 0)
 		snprintf(exe, sizeof(exe), "/proc/self/exe");
 	exe_name = proof_zip_basename(exe, "mkewf");
-	return write_progs_zip(zip, exe, exe_name, "mkewf.c",
-		g_proof_src, g_proof_src_len);
+	if (write_progs_zip(zip, exe, exe_name, "mkewf.c",
+			g_proof_src, g_proof_src_len) != 0)
+		return -1;
+	give_to_invoker(zip);
+	return 0;
 }
 
 static void deposit_source_proof(const char *target) {
@@ -648,9 +656,29 @@ typedef struct {
 	char *serial;
 } opts_t;
 
+/* Disk / partition identity written to the sidecar txt and json. */
+typedef struct {
+	char vendor[128];
+	char revision[64];
+	char wwn[128];
+	char bus[32];
+	char source_kind[16];	/* disk, partition, file */
+	char parent[256];
+	char partition_number[16];
+	char partition_table[16];
+	char partition_label[128];
+	char partition_uuid[80];
+	char partition_type[80];
+	char label[128];
+	char filesystem[64];
+	char uuid[80];
+	char volume_serial[32];
+} devinfo_t;
+
 /* Live acquire state: source, pipeline ring, current segment, hashes. */
 typedef struct {
 	opts_t o;
+	devinfo_t dev;
 	int src_fd;
 	int is_blk;
 	uint64_t media_size;
@@ -1122,6 +1150,245 @@ static void read_sysfs_attr(const char *devpath, const char *attr, char **dst) {
 	sanitize(*dst);
 }
 
+static void trim_copy(char *dst, size_t n, const char *src) {
+	size_t L;
+	if (!dst || n == 0) return;
+	dst[0] = '\0';
+	if (!src) return;
+	while (*src == ' ' || *src == '\t') src++;
+	snprintf(dst, n, "%s", src);
+	L = strlen(dst);
+	while (L && (dst[L - 1] == '\n' || dst[L - 1] == '\r' || dst[L - 1] == ' ' || dst[L - 1] == '\t'))
+		dst[--L] = '\0';
+	sanitize(dst);
+}
+
+static void set_if_empty(char *dst, size_t n, const char *src) {
+	char tmp[256];
+	if (!dst || dst[0] || !src || !src[0]) return;
+	trim_copy(tmp, sizeof(tmp), src);
+	if (tmp[0]) snprintf(dst, n, "%s", tmp);
+}
+
+static int read_file_trim(const char *path, char *dst, size_t n) {
+	FILE *fp;
+	char buf[512];
+	if (!path || !dst || n == 0) return 0;
+	fp = fopen(path, "r");
+	if (!fp) return 0;
+	if (!fgets(buf, sizeof(buf), fp)) {
+		fclose(fp);
+		return 0;
+	}
+	fclose(fp);
+	trim_copy(dst, n, buf);
+	return dst[0] != '\0';
+}
+
+static void bus_pretty(char *dst, size_t n, const char *raw) {
+	if (!raw || !raw[0]) return;
+	if (!strcasecmp(raw, "nvme")) snprintf(dst, n, "NVMe");
+	else if (!strcasecmp(raw, "usb")) snprintf(dst, n, "USB");
+	else if (!strcasecmp(raw, "ata") || !strcasecmp(raw, "sata")) snprintf(dst, n, "SATA");
+	else if (!strcasecmp(raw, "scsi")) snprintf(dst, n, "SCSI");
+	else if (!strcasecmp(raw, "mmc") || !strcasecmp(raw, "sd")) snprintf(dst, n, "MMC");
+	else snprintf(dst, n, "%s", raw);
+}
+
+static void lookup_dev_link(const char *dir, const char *devreal, char *dst, size_t n) {
+	DIR *dp;
+	struct dirent *de;
+	char link[PATH_MAX], resolved[PATH_MAX];
+	if (dst[0] || !dir || !devreal || !devreal[0]) return;
+	dp = opendir(dir);
+	if (!dp) return;
+	while ((de = readdir(dp)) != NULL) {
+		if (de->d_name[0] == '.') continue;
+		if (snprintf(link, sizeof(link), "%s/%s", dir, de->d_name) >= (int)sizeof(link))
+			continue;
+		if (!realpath(link, resolved)) continue;
+		if (strcmp(resolved, devreal) == 0) {
+			trim_copy(dst, n, de->d_name);
+			break;
+		}
+	}
+	closedir(dp);
+}
+
+static void read_udev_props(dev_t rdev, devinfo_t *d) {
+	char path[64], line[512], busraw[32];
+	FILE *fp;
+	snprintf(path, sizeof(path), "/run/udev/data/b%u:%u", major(rdev), minor(rdev));
+	fp = fopen(path, "r");
+	if (!fp) return;
+	busraw[0] = '\0';
+	while (fgets(line, sizeof(line), fp)) {
+		char *eq, *key, *val;
+		size_t L = strlen(line);
+		while (L && (line[L - 1] == '\n' || line[L - 1] == '\r')) line[--L] = '\0';
+		if (line[0] != 'E' || line[1] != ':') continue;
+		key = line + 2;
+		eq = strchr(key, '=');
+		if (!eq) continue;
+		*eq = '\0';
+		val = eq + 1;
+		if (!strcmp(key, "ID_VENDOR")) set_if_empty(d->vendor, sizeof(d->vendor), val);
+		else if (!strcmp(key, "ID_MODEL")) { /* model goes to opts later */ }
+		else if (!strcmp(key, "ID_REVISION")) set_if_empty(d->revision, sizeof(d->revision), val);
+		else if (!strcmp(key, "ID_SERIAL_SHORT")) { /* serial later */ }
+		else if (!strcmp(key, "ID_WWN")) set_if_empty(d->wwn, sizeof(d->wwn), val);
+		else if (!strcmp(key, "ID_BUS")) set_if_empty(busraw, sizeof(busraw), val);
+		else if (!strcmp(key, "ID_PATH") && !busraw[0]) {
+			if (strstr(val, "nvme")) snprintf(busraw, sizeof(busraw), "nvme");
+			else if (strstr(val, "usb")) snprintf(busraw, sizeof(busraw), "usb");
+			else if (strstr(val, "ata") || strstr(val, "sata")) snprintf(busraw, sizeof(busraw), "sata");
+		}
+		else if (!strcmp(key, "ID_FS_LABEL")) set_if_empty(d->label, sizeof(d->label), val);
+		else if (!strcmp(key, "ID_FS_TYPE")) set_if_empty(d->filesystem, sizeof(d->filesystem), val);
+		else if (!strcmp(key, "ID_FS_UUID") && val[0]) trim_copy(d->uuid, sizeof(d->uuid), val);
+		else if (!strcmp(key, "ID_PART_TABLE_TYPE")) set_if_empty(d->partition_table, sizeof(d->partition_table), val);
+		else if (!strcmp(key, "ID_PART_TABLE_UUID")) set_if_empty(d->uuid, sizeof(d->uuid), val);
+		else if (!strcmp(key, "ID_PART_ENTRY_NAME")) set_if_empty(d->partition_label, sizeof(d->partition_label), val);
+		else if (!strcmp(key, "ID_PART_ENTRY_UUID")) set_if_empty(d->partition_uuid, sizeof(d->partition_uuid), val);
+		else if (!strcmp(key, "ID_PART_ENTRY_TYPE")) set_if_empty(d->partition_type, sizeof(d->partition_type), val);
+		else if (!strcmp(key, "ID_PART_ENTRY_NUMBER")) set_if_empty(d->partition_number, sizeof(d->partition_number), val);
+	}
+	fclose(fp);
+	if (busraw[0] && !d->bus[0]) bus_pretty(d->bus, sizeof(d->bus), busraw);
+}
+
+/* Fill model/serial plus labels, UUID, parent disk, bus. */
+static void collect_devinfo(mkewf_t *m) {
+	struct stat st;
+	char sys[PATH_MAX], resolved[PATH_MAX], disk[256], part[32];
+	char attr[PATH_MAX], buf[256], src_real[PATH_MAX], busraw[32];
+	buf[0] = '\0';
+	busraw[0] = '\0';
+	char *slash;
+	devinfo_t *d = &m->dev;
+	memset(d, 0, sizeof(*d));
+	if (fstat(m->src_fd, &st) != 0 || !S_ISBLK(st.st_mode)) {
+		snprintf(d->source_kind, sizeof(d->source_kind), "file");
+		return;
+	}
+	if (!realpath(m->o.source, src_real))
+		snprintf(src_real, sizeof(src_real), "%s", m->o.source);
+	snprintf(sys, sizeof(sys), "/sys/dev/block/%u:%u", major(st.st_rdev), minor(st.st_rdev));
+	if (!realpath(sys, resolved))
+		resolved[0] = '\0';
+	slash = resolved[0] ? strrchr(resolved, '/') : NULL;
+	snprintf(disk, sizeof(disk), "%s", slash ? slash + 1 : "");
+	if (resolved[0] && snprintf(attr, sizeof(attr), "%s/partition", resolved) < (int)sizeof(attr)
+	    && read_file_trim(attr, part, sizeof(part))) {
+		char parent_sys[PATH_MAX], parent_real[PATH_MAX], *ps;
+		snprintf(d->source_kind, sizeof(d->source_kind), "partition");
+		set_if_empty(d->partition_number, sizeof(d->partition_number), part);
+		snprintf(parent_sys, sizeof(parent_sys), "%s/..", resolved);
+		if (realpath(parent_sys, parent_real)) {
+			ps = strrchr(parent_real, '/');
+			trim_copy(disk, sizeof(disk), ps ? ps + 1 : parent_real);
+			if (snprintf(d->parent, sizeof(d->parent), "/dev/%s", disk) >= (int)sizeof(d->parent))
+				d->parent[sizeof(d->parent) - 1] = '\0';
+		}
+	} else {
+		snprintf(d->source_kind, sizeof(d->source_kind), "disk");
+	}
+	if (disk[0]) {
+		buf[0] = '\0';
+		snprintf(attr, sizeof(attr), "/sys/class/block/%s/device/vendor", disk);
+		if (read_file_trim(attr, buf, sizeof(buf)))
+			set_if_empty(d->vendor, sizeof(d->vendor), buf);
+		snprintf(attr, sizeof(attr), "/sys/class/block/%s/device/model", disk);
+		if (read_file_trim(attr, buf, sizeof(buf)) && buf[0]) {
+			free(m->o.model);
+			m->o.model = xstrdup(buf);
+		}
+		snprintf(attr, sizeof(attr), "/sys/class/block/%s/device/serial", disk);
+		if (read_file_trim(attr, buf, sizeof(buf)) && buf[0]) {
+			free(m->o.serial);
+			m->o.serial = xstrdup(buf);
+		}
+		snprintf(attr, sizeof(attr), "/sys/class/block/%s/device/rev", disk);
+		if (!read_file_trim(attr, buf, sizeof(buf))) {
+			snprintf(attr, sizeof(attr), "/sys/class/block/%s/device/firmware_rev", disk);
+			if (!read_file_trim(attr, buf, sizeof(buf)))
+				buf[0] = '\0';
+		}
+		set_if_empty(d->revision, sizeof(d->revision), buf);
+		snprintf(attr, sizeof(attr), "/sys/class/block/%s/device/wwid", disk);
+		if (!read_file_trim(attr, buf, sizeof(buf))) {
+			snprintf(attr, sizeof(attr), "/sys/class/block/%s/wwid", disk);
+			if (!read_file_trim(attr, buf, sizeof(buf)))
+				buf[0] = '\0';
+		}
+		set_if_empty(d->wwn, sizeof(d->wwn), buf);
+		snprintf(attr, sizeof(attr), "/sys/class/block/%s/device/subsystem", disk);
+		if (realpath(attr, resolved)) {
+			char *ss = strrchr(resolved, '/');
+			trim_copy(busraw, sizeof(busraw), ss ? ss + 1 : resolved);
+			if (busraw[0] && strcasecmp(busraw, "block") != 0)
+				bus_pretty(d->bus, sizeof(d->bus), busraw);
+		}
+	}
+	read_udev_props(st.st_rdev, d);
+	if (!m->o.model[0] || !m->o.serial[0]) {
+		char line[512], path[64];
+		FILE *fp;
+		snprintf(path, sizeof(path), "/run/udev/data/b%u:%u", major(st.st_rdev), minor(st.st_rdev));
+		fp = fopen(path, "r");
+		if (fp) {
+			while (fgets(line, sizeof(line), fp)) {
+				char *eq, *key, *val;
+				size_t L = strlen(line);
+				while (L && (line[L - 1] == '\n' || line[L - 1] == '\r')) line[--L] = '\0';
+				if (line[0] != 'E' || line[1] != ':') continue;
+				key = line + 2;
+				eq = strchr(key, '=');
+				if (!eq) continue;
+				*eq = '\0';
+				val = eq + 1;
+				if (!m->o.model[0] && !strcmp(key, "ID_MODEL") && val[0]) {
+					free(m->o.model);
+					m->o.model = xstrdup(val);
+					sanitize(m->o.model);
+				}
+				if (!m->o.serial[0] && !strcmp(key, "ID_SERIAL_SHORT") && val[0]) {
+					free(m->o.serial);
+					m->o.serial = xstrdup(val);
+					sanitize(m->o.serial);
+				}
+			}
+			fclose(fp);
+		}
+	}
+	lookup_dev_link("/dev/disk/by-label", src_real, d->label, sizeof(d->label));
+	lookup_dev_link("/dev/disk/by-uuid", src_real, d->uuid, sizeof(d->uuid));
+	lookup_dev_link("/dev/disk/by-partlabel", src_real, d->partition_label, sizeof(d->partition_label));
+	lookup_dev_link("/dev/disk/by-partuuid", src_real, d->partition_uuid, sizeof(d->partition_uuid));
+}
+
+static void print_devinfo(const mkewf_t *m) {
+	const devinfo_t *d = &m->dev;
+	if (!m->is_blk) return;
+	if (d->vendor[0]) printf("Vendor: %s\n", d->vendor);
+	if (m->o.model[0]) printf("Model: %s\n", m->o.model);
+	if (d->revision[0]) printf("Revision: %s\n", d->revision);
+	if (m->o.serial[0]) printf("Serial: %s\n", m->o.serial);
+	if (d->wwn[0]) printf("WWN: %s\n", d->wwn);
+	if (d->bus[0]) printf("Bus: %s\n", d->bus);
+	if (d->source_kind[0]) printf("Source kind: %s\n", d->source_kind);
+	if (d->parent[0]) printf("Parent: %s\n", d->parent);
+	if (d->partition_number[0]) printf("Partition number: %s\n", d->partition_number);
+	if (d->partition_table[0]) printf("Partition table: %s\n", d->partition_table);
+	if (d->partition_label[0]) printf("Partition label: %s\n", d->partition_label);
+	if (d->partition_uuid[0]) printf("Partition UUID: %s\n", d->partition_uuid);
+	if (d->partition_type[0]) printf("Partition type: %s\n", d->partition_type);
+	if (d->label[0]) printf("Label: %s\n", d->label);
+	if (d->filesystem[0]) printf("Filesystem: %s\n", d->filesystem);
+	if (d->uuid[0]) printf("UUID: %s\n", d->uuid);
+	if (d->volume_serial[0]) printf("Volume serial: %s\n", d->volume_serial);
+}
+
 static int write_full(FILE *fp, const void *buf, size_t n) {
 	const unsigned char *p = buf;
 	while (n) {
@@ -1356,6 +1623,43 @@ static void segment_path(char *dst, size_t dstsz, const char *target, int number
 		die("target path too long");
 }
 
+/* sudo mkewf runs as root; give the file to the user who invoked sudo. */
+static void give_to_invoker(const char *path) {
+	const char *uid_s, *gid_s;
+	uid_t uid;
+	gid_t gid;
+
+	if (!path || !path[0] || geteuid() != 0)
+		return;
+	uid_s = getenv("SUDO_UID");
+	gid_s = getenv("SUDO_GID");
+	if (!uid_s || !uid_s[0] || !gid_s || !gid_s[0])
+		return;
+	uid = (uid_t)strtoul(uid_s, NULL, 10);
+	gid = (gid_t)strtoul(gid_s, NULL, 10);
+	if (chown(path, uid, gid) != 0)
+		return;
+	(void)chmod(path, 0644);
+}
+
+static void give_job_files_to_invoker(const char *target, int seg_no) {
+	char path[PATH_MAX];
+	int i;
+
+	if (!target || !target[0])
+		return;
+	for (i = 1; i <= seg_no; i++) {
+		segment_path(path, sizeof(path), target, i);
+		give_to_invoker(path);
+	}
+	if (snprintf(path, sizeof(path), "%s.txt", target) < (int)sizeof(path))
+		give_to_invoker(path);
+	if (snprintf(path, sizeof(path), "%s.json", target) < (int)sizeof(path))
+		give_to_invoker(path);
+	if (snprintf(path, sizeof(path), "%s.progs.zip", target) < (int)sizeof(path))
+		give_to_invoker(path);
+}
+
 static void bind_stdio(void) {
 	setvbuf(stdout, NULL, _IONBF, 0);
 	setvbuf(stderr, NULL, _IONBF, 0);
@@ -1480,6 +1784,7 @@ static void open_segment(mkewf_t *m, int number) {
 	segment_path(path, sizeof(path), m->o.target, number);
 	m->fp = fopen(path, "w+b");
 	if (!m->fp) die("cannot create %s: %s", path, strerror(errno));
+	give_to_invoker(path);
 	setvbuf(m->fp, NULL, _IOFBF, IO_BUF_SIZE);
 	m->seg_no = number;
 	m->pos = 0;
@@ -2000,6 +2305,23 @@ static void write_json(mkewf_t *m, const char *clvl, const char *sizeh, const ch
 	json_key_str(f, "system_date", t0);
 	json_key_str(f, "model", m->o.model);
 	json_key_str(f, "serial_number", m->o.serial);
+	if (m->is_blk) {
+		json_key_str(f, "vendor", m->dev.vendor);
+		json_key_str(f, "revision", m->dev.revision);
+		json_key_str(f, "wwn", m->dev.wwn);
+		json_key_str(f, "bus", m->dev.bus);
+		json_key_str(f, "source_kind", m->dev.source_kind);
+		json_key_str(f, "parent_device", m->dev.parent);
+		json_key_str(f, "partition_number", m->dev.partition_number);
+		json_key_str(f, "partition_table", m->dev.partition_table);
+		json_key_str(f, "partition_label", m->dev.partition_label);
+		json_key_str(f, "partition_uuid", m->dev.partition_uuid);
+		json_key_str(f, "partition_type", m->dev.partition_type);
+		json_key_str(f, "label", m->dev.label);
+		json_key_str(f, "filesystem", m->dev.filesystem);
+		json_key_str(f, "uuid", m->dev.uuid);
+		json_key_str(f, "volume_serial", m->dev.volume_serial);
+	}
 	json_key_str(f, "media_type", media_type_name(m->o.media_type));
 	json_key_str(f, "media_flags", (m->o.media_flags & FLAG_PHYSICAL) ? "physical" : "logical");
 	json_key_str(f, "compression_level", clvl);
@@ -2078,6 +2400,23 @@ static void write_log(mkewf_t *m, time_t ended, double elapsed) {
 	log_line(m, "  system_date:                  %s", t0);
 	log_line(m, "  model:                        %s", m->o.model);
 	log_line(m, "  serial_number:                %s", m->o.serial);
+	if (m->is_blk) {
+		log_line(m, "  vendor:                       %s", m->dev.vendor);
+		log_line(m, "  revision:                     %s", m->dev.revision);
+		log_line(m, "  wwn:                          %s", m->dev.wwn);
+		log_line(m, "  bus:                          %s", m->dev.bus);
+		log_line(m, "  source_kind:                  %s", m->dev.source_kind);
+		log_line(m, "  parent_device:                %s", m->dev.parent);
+		log_line(m, "  partition_number:             %s", m->dev.partition_number);
+		log_line(m, "  partition_table:              %s", m->dev.partition_table);
+		log_line(m, "  partition_label:              %s", m->dev.partition_label);
+		log_line(m, "  partition_uuid:               %s", m->dev.partition_uuid);
+		log_line(m, "  partition_type:               %s", m->dev.partition_type);
+		log_line(m, "  label:                        %s", m->dev.label);
+		log_line(m, "  filesystem:                   %s", m->dev.filesystem);
+		log_line(m, "  uuid:                         %s", m->dev.uuid);
+		log_line(m, "  volume_serial:                %s", m->dev.volume_serial);
+	}
 	log_line(m, "  media_type:                   %s", media_type_name(m->o.media_type));
 	log_line(m, "  media_flags:                  %s", (m->o.media_flags & FLAG_PHYSICAL) ? "physical" : "logical");
 	log_line(m, "  compression_level:            %s", clvl);
@@ -2385,8 +2724,11 @@ int main(int argc, char **argv) {	/* parse, open source, acquire, write sidecars
 	if (!m.o.bytes_per_sector) m.o.bytes_per_sector = source_sector_size(m.src_fd, m.is_blk);
 	m.o.media_flags = m.is_blk ? (FLAG_IMAGE | FLAG_PHYSICAL) : FLAG_IMAGE;
 	if (m.is_blk) {
-		read_sysfs_attr(m.o.source, "model", &m.o.model);
-		read_sysfs_attr(m.o.source, "serial", &m.o.serial);
+		collect_devinfo(&m);
+		if (!m.o.model[0])
+			read_sysfs_attr(m.o.source, "model", &m.o.model);
+		if (!m.o.serial[0])
+			read_sysfs_attr(m.o.source, "serial", &m.o.serial);
 #ifdef BLKRAGET
 		if (ioctl(m.src_fd, BLKRAGET, &m.old_ra) == 0 &&
 		    ioctl(m.src_fd, BLKRASET, (unsigned long)BLK_READAHEAD_SECT) == 0)
@@ -2420,8 +2762,12 @@ int main(int argc, char **argv) {	/* parse, open source, acquire, write sidecars
 			hs, m.acquire_size);
 	}
 	printf("Bytes per sector: %" PRIu32 "\n", m.o.bytes_per_sector);
-	if (m.o.model[0]) printf("Model: %s\n", m.o.model);
-	if (m.o.serial[0]) printf("Serial: %s\n", m.o.serial);
+	if (m.is_blk)
+		print_devinfo(&m);
+	else {
+		if (m.o.model[0]) printf("Model: %s\n", m.o.model);
+		if (m.o.serial[0]) printf("Serial: %s\n", m.o.serial);
+	}
 	printf("\nAcquiry started at: %s\n\n", tbuf);
 	printf("This could take a while.\n\n");
 	{
@@ -2454,6 +2800,8 @@ int main(int argc, char **argv) {	/* parse, open source, acquire, write sidecars
 		m.logf = NULL;
 		fclose(m.jsonf);
 		m.jsonf = NULL;
+		give_to_invoker(logpath);
+		give_to_invoker(jsonpath);
 	}
 #ifdef BLKRASET
 	if (m.have_ra)
@@ -2463,6 +2811,7 @@ int main(int argc, char **argv) {	/* parse, open source, acquire, write sidecars
 	if (g_cancel_r >= 0) close(g_cancel_r);
 	if (g_cancel_w >= 0) close(g_cancel_w);
 	write_proof_files(m.o.target);
+	give_job_files_to_invoker(m.o.target, m.seg_no);
 	free(m.table);
 	free(m.errors);
 	free(m.o.source);

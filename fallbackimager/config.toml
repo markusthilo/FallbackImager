@@ -87,7 +87,7 @@
 
 [definitions]
 
-target_path = "%E_%D_backup/%E_%D"
+target_path = "%E_DS/%E_%D"
 start_writeblocker = true
 
 [settings]

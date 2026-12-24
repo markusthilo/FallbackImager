@@ -579,10 +579,16 @@ class CoreUtils:
 	def chown(self, path: Path | str, as_root: bool | None = None, recursive: bool = False) -> None:
 		"""Give path to the user who started FallbackImager (sudo chown after root mkewf)."""
 		user = self.login_user()
+		try:
+			from pwd import getpwnam
+			pw = getpwnam(user)
+			owner = f"{pw.pw_uid}:{pw.pw_gid}"
+		except Exception:
+			owner = user
 		cmd = ["chown"]
 		if recursive:
 			cmd.append("-R")
-		cmd.extend([f"{user}:{user}", f"{path}"])
+		cmd.extend([owner, f"{path}"])
 		stdout, stderr = self.run(cmd, as_root=as_root)
 		if stderr:
 			raise ChildProcessError(stderr)

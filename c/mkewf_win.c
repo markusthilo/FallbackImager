@@ -45,7 +45,7 @@
 #define PATH_MAX 4096
 #endif
 
-const char *VERSION = "1.1.0_2026-12-20";
+const char *VERSION = "1.1.1_2026-12-24";
 
 #include <ctype.h>
 #include <errno.h>
@@ -562,9 +562,29 @@ typedef struct {
 	char *serial;
 } opts_t;
 
+/* Disk / partition identity written to the sidecar txt and json. */
+typedef struct {
+	char vendor[128];
+	char revision[64];
+	char wwn[128];
+	char bus[32];
+	char source_kind[16];	/* disk, partition, volume, file */
+	char parent[256];
+	char partition_number[16];
+	char partition_table[16];
+	char partition_label[128];
+	char partition_uuid[80];
+	char partition_type[80];
+	char label[128];
+	char filesystem[64];
+	char uuid[80];
+	char volume_serial[32];
+} devinfo_t;
+
 /* Live acquire state: source HANDLE, pipeline ring, current segment, hashes. */
 typedef struct {
 	opts_t o;
+	devinfo_t dev;
 	HANDLE src_h;
 	int is_blk;
 	uint64_t media_size;
@@ -1134,6 +1154,66 @@ static uint64_t pad_to_sector(uint64_t n, uint32_t bps) {
 	return n + (bps - rem);
 }
 
+static void trim_copy(char *dst, size_t n, const char *src) {
+	size_t L;
+	if (!dst || n == 0) return;
+	dst[0] = '\0';
+	if (!src) return;
+	while (*src == ' ' || *src == '\t') src++;
+	snprintf(dst, n, "%s", src);
+	L = strlen(dst);
+	while (L && (dst[L - 1] == '\n' || dst[L - 1] == '\r' || dst[L - 1] == ' ' || dst[L - 1] == '\t'))
+		dst[--L] = '\0';
+	sanitize(dst);
+}
+
+static void set_if_empty(char *dst, size_t n, const char *src) {
+	char tmp[256];
+	if (!dst || dst[0] || !src || !src[0]) return;
+	trim_copy(tmp, sizeof(tmp), src);
+	if (tmp[0]) snprintf(dst, n, "%s", tmp);
+}
+
+static const char *bus_name(STORAGE_BUS_TYPE t) {
+	switch (t) {
+	case BusTypeScsi: return "SCSI";
+	case BusTypeAtapi: return "ATAPI";
+	case BusTypeAta: return "ATA";
+	case BusType1394: return "1394";
+	case BusTypeSsa: return "SSA";
+	case BusTypeFibre: return "Fibre";
+	case BusTypeUsb: return "USB";
+	case BusTypeRAID: return "RAID";
+	case BusTypeiScsi: return "iSCSI";
+	case BusTypeSas: return "SAS";
+	case BusTypeSata: return "SATA";
+	case BusTypeSd: return "SD";
+	case BusTypeMmc: return "MMC";
+	case BusTypeVirtual: return "Virtual";
+	case BusTypeFileBackedVirtual: return "VHD";
+	case BusTypeSpaces: return "Spaces";
+	case BusTypeNvme: return "NVMe";
+	default: return "";
+	}
+}
+
+static void guid_str(const GUID *g, char *dst, size_t n) {
+	if (!g || !dst || n == 0) return;
+	snprintf(dst, n, "%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+		(unsigned long)g->Data1, g->Data2, g->Data3,
+		g->Data4[0], g->Data4[1], g->Data4[2], g->Data4[3],
+		g->Data4[4], g->Data4[5], g->Data4[6], g->Data4[7]);
+}
+
+static void wchar_to_utf8(const WCHAR *w, char *dst, size_t n) {
+	if (!dst || n == 0) return;
+	dst[0] = '\0';
+	if (!w || !w[0]) return;
+	if (WideCharToMultiByte(CP_UTF8, 0, w, -1, dst, (int)n, NULL, NULL) <= 0)
+		dst[0] = '\0';
+	sanitize(dst);
+}
+
 static void read_storage_id(HANDLE h, char **model, char **serial) {
 	STORAGE_PROPERTY_QUERY q;
 	unsigned char buf[1024];
@@ -1155,6 +1235,146 @@ static void read_storage_id(HANDLE h, char **model, char **serial) {
 		*serial = xstrdup((char *)buf + d->SerialNumberOffset);
 		sanitize(*serial);
 	}
+}
+
+static void volume_root_path(const char *src, char *dst, size_t n) {
+	const char *p = src;
+	dst[0] = '\0';
+	if (!src || !src[0] || n < 8) return;
+	if (is_device_prefix(p)) p += 4;
+	if (is_drive_letter_path(p) || (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && p[2] == '\0')) {
+		snprintf(dst, n, "%c:\\", (p[0] >= 'a' && p[0] <= 'z') ? (char)(p[0] - 32) : p[0]);
+		return;
+	}
+	if (_strnicmp(p, "Volume{", 7) == 0) {
+		snprintf(dst, n, "\\\\?\\%s\\", p);
+		return;
+	}
+	if (_strnicmp(src, "\\\\?\\Volume{", 11) == 0 || _strnicmp(src, "\\\\.\\Volume{", 11) == 0) {
+		snprintf(dst, n, "\\\\?\\%s\\", src + 4);
+	}
+}
+
+/* Fill model/serial plus labels, UUID, parent disk, bus. */
+static void collect_devinfo(mkewf_t *m) {
+	STORAGE_PROPERTY_QUERY q;
+	unsigned char buf[1024];
+	DWORD got = 0;
+	STORAGE_DEVICE_DESCRIPTOR *desc;
+	STORAGE_DEVICE_NUMBER sdn;
+	PARTITION_INFORMATION_EX pie;
+	devinfo_t *d = &m->dev;
+	char root[PATH_MAX], volname[PATH_MAX], fs[64], lab[128];
+	DWORD serial = 0, maxcomp = 0, flags = 0;
+	memset(d, 0, sizeof(*d));
+	if (!m->is_blk) {
+		snprintf(d->source_kind, sizeof(d->source_kind), "file");
+		return;
+	}
+	memset(&q, 0, sizeof(q));
+	q.PropertyId = StorageDeviceProperty;
+	q.QueryType = PropertyStandardQuery;
+	if (DeviceIoControl(m->src_h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof(q), buf, sizeof(buf), &got, NULL)) {
+		desc = (STORAGE_DEVICE_DESCRIPTOR *)buf;
+		if (desc->VendorIdOffset && desc->VendorIdOffset < got)
+			set_if_empty(d->vendor, sizeof(d->vendor), (char *)buf + desc->VendorIdOffset);
+		if (desc->ProductIdOffset && desc->ProductIdOffset < got && !m->o.model[0]) {
+			free(m->o.model);
+			m->o.model = xstrdup((char *)buf + desc->ProductIdOffset);
+			sanitize(m->o.model);
+		}
+		if (desc->ProductRevisionOffset && desc->ProductRevisionOffset < got)
+			set_if_empty(d->revision, sizeof(d->revision), (char *)buf + desc->ProductRevisionOffset);
+		if (desc->SerialNumberOffset && desc->SerialNumberOffset < got && !m->o.serial[0]) {
+			free(m->o.serial);
+			m->o.serial = xstrdup((char *)buf + desc->SerialNumberOffset);
+			sanitize(m->o.serial);
+		}
+		set_if_empty(d->bus, sizeof(d->bus), bus_name(desc->BusType));
+	}
+	memset(&sdn, 0, sizeof(sdn));
+	if (DeviceIoControl(m->src_h, IOCTL_STORAGE_GET_DEVICE_NUMBER, NULL, 0, &sdn, sizeof(sdn), &got, NULL)) {
+		snprintf(d->parent, sizeof(d->parent), "\\\\.\\PhysicalDrive%lu", (unsigned long)sdn.DeviceNumber);
+		if (sdn.PartitionNumber > 0)
+			snprintf(d->partition_number, sizeof(d->partition_number), "%lu", (unsigned long)sdn.PartitionNumber);
+	}
+	memset(&pie, 0, sizeof(pie));
+	if (DeviceIoControl(m->src_h, IOCTL_DISK_GET_PARTITION_INFO_EX, NULL, 0, &pie, sizeof(pie), &got, NULL)) {
+		if (pie.PartitionNumber > 0 && !d->partition_number[0])
+			snprintf(d->partition_number, sizeof(d->partition_number), "%lu", (unsigned long)pie.PartitionNumber);
+		if (pie.PartitionStyle == PARTITION_STYLE_GPT) {
+			snprintf(d->partition_table, sizeof(d->partition_table), "gpt");
+			guid_str(&pie.Gpt.PartitionId, d->partition_uuid, sizeof(d->partition_uuid));
+			guid_str(&pie.Gpt.PartitionType, d->partition_type, sizeof(d->partition_type));
+			wchar_to_utf8(pie.Gpt.Name, d->partition_label, sizeof(d->partition_label));
+		} else if (pie.PartitionStyle == PARTITION_STYLE_MBR) {
+			snprintf(d->partition_table, sizeof(d->partition_table), "dos");
+			snprintf(d->partition_type, sizeof(d->partition_type), "0x%02x", pie.Mbr.PartitionType);
+		}
+	}
+	if (is_physical_drive(m->o.source) && !d->partition_number[0]) {
+		snprintf(d->source_kind, sizeof(d->source_kind), "disk");
+		d->parent[0] = '\0';
+		{
+			unsigned char layout[4096];
+			DRIVE_LAYOUT_INFORMATION_EX *dl = (DRIVE_LAYOUT_INFORMATION_EX *)layout;
+			if (DeviceIoControl(m->src_h, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, NULL, 0, layout, sizeof(layout), &got, NULL)) {
+				if (dl->PartitionStyle == PARTITION_STYLE_GPT) {
+					snprintf(d->partition_table, sizeof(d->partition_table), "gpt");
+					guid_str(&dl->Gpt.DiskId, d->uuid, sizeof(d->uuid));
+				} else if (dl->PartitionStyle == PARTITION_STYLE_MBR) {
+					snprintf(d->partition_table, sizeof(d->partition_table), "dos");
+					snprintf(d->uuid, sizeof(d->uuid), "%08lx", (unsigned long)dl->Mbr.Signature);
+				}
+			}
+		}
+	} else if (d->partition_number[0]) {
+		snprintf(d->source_kind, sizeof(d->source_kind), "partition");
+	} else {
+		snprintf(d->source_kind, sizeof(d->source_kind), "volume");
+	}
+	volume_root_path(m->o.source, root, sizeof(root));
+	if (root[0] && GetVolumeInformationA(root, lab, sizeof(lab), &serial, &maxcomp, &flags, fs, sizeof(fs))) {
+		set_if_empty(d->label, sizeof(d->label), lab);
+		set_if_empty(d->filesystem, sizeof(d->filesystem), fs);
+		snprintf(d->volume_serial, sizeof(d->volume_serial), "%04X-%04X",
+			(unsigned)((serial >> 16) & 0xffff), (unsigned)(serial & 0xffff));
+	}
+	if (root[0] && GetVolumeNameForVolumeMountPointA(root, volname, sizeof(volname))) {
+		char *a = strstr(volname, "Volume{");
+		char *b;
+		if (a) {
+			a += 7;
+			b = strchr(a, '}');
+			if (b) {
+				*b = '\0';
+				if (!d->uuid[0] || d->source_kind[0] != 'd')
+					set_if_empty(d->uuid, sizeof(d->uuid), a);
+			}
+		}
+	}
+}
+
+static void print_devinfo(const mkewf_t *m) {
+	const devinfo_t *d = &m->dev;
+	if (!m->is_blk) return;
+	if (d->vendor[0]) printf("Vendor: %s\n", d->vendor);
+	if (m->o.model[0]) printf("Model: %s\n", m->o.model);
+	if (d->revision[0]) printf("Revision: %s\n", d->revision);
+	if (m->o.serial[0]) printf("Serial: %s\n", m->o.serial);
+	if (d->wwn[0]) printf("WWN: %s\n", d->wwn);
+	if (d->bus[0]) printf("Bus: %s\n", d->bus);
+	if (d->source_kind[0]) printf("Source kind: %s\n", d->source_kind);
+	if (d->parent[0]) printf("Parent: %s\n", d->parent);
+	if (d->partition_number[0]) printf("Partition number: %s\n", d->partition_number);
+	if (d->partition_table[0]) printf("Partition table: %s\n", d->partition_table);
+	if (d->partition_label[0]) printf("Partition label: %s\n", d->partition_label);
+	if (d->partition_uuid[0]) printf("Partition UUID: %s\n", d->partition_uuid);
+	if (d->partition_type[0]) printf("Partition type: %s\n", d->partition_type);
+	if (d->label[0]) printf("Label: %s\n", d->label);
+	if (d->filesystem[0]) printf("Filesystem: %s\n", d->filesystem);
+	if (d->uuid[0]) printf("UUID: %s\n", d->uuid);
+	if (d->volume_serial[0]) printf("Volume serial: %s\n", d->volume_serial);
 }
 
 static int write_full(FILE *fp, const void *buf, size_t n) {
@@ -2025,6 +2245,23 @@ static void write_json(mkewf_t *m, const char *clvl, const char *sizeh, const ch
 	json_key_str(f, "system_date", t0);
 	json_key_str(f, "model", m->o.model);
 	json_key_str(f, "serial_number", m->o.serial);
+	if (m->is_blk) {
+		json_key_str(f, "vendor", m->dev.vendor);
+		json_key_str(f, "revision", m->dev.revision);
+		json_key_str(f, "wwn", m->dev.wwn);
+		json_key_str(f, "bus", m->dev.bus);
+		json_key_str(f, "source_kind", m->dev.source_kind);
+		json_key_str(f, "parent_device", m->dev.parent);
+		json_key_str(f, "partition_number", m->dev.partition_number);
+		json_key_str(f, "partition_table", m->dev.partition_table);
+		json_key_str(f, "partition_label", m->dev.partition_label);
+		json_key_str(f, "partition_uuid", m->dev.partition_uuid);
+		json_key_str(f, "partition_type", m->dev.partition_type);
+		json_key_str(f, "label", m->dev.label);
+		json_key_str(f, "filesystem", m->dev.filesystem);
+		json_key_str(f, "uuid", m->dev.uuid);
+		json_key_str(f, "volume_serial", m->dev.volume_serial);
+	}
 	json_key_str(f, "media_type", media_type_name(m->o.media_type));
 	json_key_str(f, "media_flags", (m->o.media_flags & FLAG_PHYSICAL) ? "physical" : "logical");
 	json_key_str(f, "compression_level", clvl);
@@ -2102,6 +2339,23 @@ static void write_log(mkewf_t *m, time_t ended, double elapsed) {
 	log_line(m, "  system_date:                  %s", t0);
 	log_line(m, "  model:                        %s", m->o.model);
 	log_line(m, "  serial_number:                %s", m->o.serial);
+	if (m->is_blk) {
+		log_line(m, "  vendor:                       %s", m->dev.vendor);
+		log_line(m, "  revision:                     %s", m->dev.revision);
+		log_line(m, "  wwn:                          %s", m->dev.wwn);
+		log_line(m, "  bus:                          %s", m->dev.bus);
+		log_line(m, "  source_kind:                  %s", m->dev.source_kind);
+		log_line(m, "  parent_device:                %s", m->dev.parent);
+		log_line(m, "  partition_number:             %s", m->dev.partition_number);
+		log_line(m, "  partition_table:              %s", m->dev.partition_table);
+		log_line(m, "  partition_label:              %s", m->dev.partition_label);
+		log_line(m, "  partition_uuid:               %s", m->dev.partition_uuid);
+		log_line(m, "  partition_type:               %s", m->dev.partition_type);
+		log_line(m, "  label:                        %s", m->dev.label);
+		log_line(m, "  filesystem:                   %s", m->dev.filesystem);
+		log_line(m, "  uuid:                         %s", m->dev.uuid);
+		log_line(m, "  volume_serial:                %s", m->dev.volume_serial);
+	}
 	log_line(m, "  media_type:                   %s", media_type_name(m->o.media_type));
 	log_line(m, "  media_flags:                  %s", (m->o.media_flags & FLAG_PHYSICAL) ? "physical" : "logical");
 	log_line(m, "  compression_level:            %s", clvl);
@@ -2420,9 +2674,10 @@ int main(int argc, char **argv) {	/* parse, open source, proof copy, acquire, si
 	m.media_size = source_size(m.src_h, m.o.source, &m.is_blk);
 	if (!m.o.bytes_per_sector) m.o.bytes_per_sector = source_sector_size(m.src_h, m.is_blk);
 	m.o.media_flags = m.is_blk ? (FLAG_IMAGE | FLAG_PHYSICAL) : FLAG_IMAGE;
-	if (m.is_blk)
+	if (m.is_blk) {
 		read_storage_id(m.src_h, &m.o.model, &m.o.serial);
-	else {
+		collect_devinfo(&m);
+	} else {
 		free(m.o.model);
 		m.o.model = xstrdup("file");
 	}
@@ -2450,8 +2705,12 @@ int main(int argc, char **argv) {	/* parse, open source, proof copy, acquire, si
 			hs, m.acquire_size);
 	}
 	printf("Bytes per sector: %" PRIu32 "\n", m.o.bytes_per_sector);
-	if (m.o.model[0]) printf("Model: %s\n", m.o.model);
-	if (m.o.serial[0]) printf("Serial: %s\n", m.o.serial);
+	if (m.is_blk)
+		print_devinfo(&m);
+	else {
+		if (m.o.model[0]) printf("Model: %s\n", m.o.model);
+		if (m.o.serial[0]) printf("Serial: %s\n", m.o.serial);
+	}
 	printf("\nAcquiry started at: %s\n\n", tbuf);
 	printf("This could take a while.\n\n");
 	{

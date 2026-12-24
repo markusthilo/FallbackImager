@@ -82,15 +82,66 @@ def collect_output_paths(
 	return found
 
 
+def _starter_uid() -> int | None:
+	"""UID of the user who started FallbackImager."""
+	try:
+		from pwd import getpwnam
+		return getpwnam(CoreUtils.login_user()).pw_uid
+	except Exception:
+		try:
+			return os.getuid()
+		except Exception:
+			return None
+
+
+def _needs_owner_fix(path: Path) -> bool:
+	"""True if path is missing write access for the starter user."""
+	try:
+		st = path.stat()
+	except OSError:
+		return False
+	uid = _starter_uid()
+	if uid is not None and st.st_uid != uid:
+		return True
+	try:
+		return not os.access(path, os.W_OK)
+	except OSError:
+		return True
+
+
+def _ensure_chown_sudo(cu: CoreUtils) -> bool:
+	"""Enable sudo chown when job files are still owned by root."""
+	if CoreUtils.i_am_root() or cu.has_sudo():
+		return True
+	if CoreUtils.no_pw_sudo():
+		try:
+			cu.set_sudo()
+			return True
+		except OSError:
+			return False
+	return False
+
+
 def _chown_as_starter(cu: CoreUtils) -> bool:
 	"""sudo chown after mkewf ran as root. Already-root chowns without sudo."""
 	if CoreUtils.i_am_root():
 		return False
+	_ensure_chown_sudo(cu)
 	return cu.has_sudo()
 
 
 def own_output_paths(cu: CoreUtils, paths: list[Path], recursive_dirs: bool = False) -> None:
 	"""Give output to the user who started FallbackImager, with normal rw."""
+	need_fix = False
+	for path in paths:
+		try:
+			if path.exists() and _needs_owner_fix(path):
+				need_fix = True
+				break
+		except OSError:
+			continue
+	if need_fix:
+		_ensure_chown_sudo(cu)
 	as_root = _chown_as_starter(cu)
 	for path in paths:
 		try:
@@ -523,6 +574,7 @@ class EWFImager:
 				self.own_output()
 
 	def verify(self, write_report: bool = True) -> Generator[str, None, None]:
+		self.own_output()
 		self.ewf_cmd = self._chckewf_cmd(write_report)
 		self.log(" ".join(self.ewf_cmd))
 		self.infos["verification"] = "FAILED"
@@ -619,6 +671,7 @@ class EWFInspector:
 			self._logfh = None
 
 	def verify(self) -> Generator[str, None, None]:
+		self.own_output()
 		exe = find_tool(getattr(self._config.ewf, "verify_executable", None) or "chckewf")
 		if not exe:
 			raise FileNotFoundError("chckewf not found (next to FallbackImager or in PATH)")
