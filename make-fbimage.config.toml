@@ -64,6 +64,9 @@
 		"dosfstools",
 		"locales",
 		"ca-certificates",
+		"file",
+		"procps",
+		"udev",
 	]
 
 [mkewf]

@@ -1,5 +1,7 @@
 #!/bin/bash
-# Build Linux tools (mkewf, chckewf, blckd, blockdevsro).
+# Build Linux tools for this host: the machine where gcc and fallbackimager run.
+# mkewf, chckewf, blckd, blockdevsro. Honors CFLAGS/LDFLAGS.
+# Boot-image tools are compiled separately by make-fbimage.py.
 #   ./make-bin.sh
 #   ./make-bin.sh --deb    also build dist/*.deb (needs dpkg-deb)
 set -euo pipefail
@@ -9,7 +11,7 @@ cd "$(dirname "$0")"
 BUILD_DEB=0
 usage() {
 	cat <<EOF
-Build FallbackImager Linux binaries (mkewf, chckewf, blckd, blockdevsro).
+Build FallbackImager Linux binaries for this host (mkewf, chckewf, blckd, blockdevsro).
 
   $0
   $0 --deb     then build a Debian package into dist/ (needs dpkg-deb)

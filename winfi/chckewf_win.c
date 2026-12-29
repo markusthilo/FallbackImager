@@ -43,7 +43,7 @@
 #define PATH_MAX 4096
 #endif
 
-const char *VERSION = "1.1.0_2026-12-20";
+const char *VERSION = "1.2.0_2026-12-29";
 
 #include <ctype.h>
 #include <errno.h>
@@ -105,6 +105,7 @@ static void enable_vt(void) {
 #define EWF_TABLE_COMPRESSED	0x80000000u
 #define EWF_TABLE_OFFSET_MASK	0x7fffffffu
 #define PROGRESS_INTERVAL	1	/* seconds between progress flushes */
+#define PROGRESS_ETA_DELAY	60	/* seconds before ETA is shown */
 #define SPIN_FRAMES		"-/|\\"
 #define LIVE_MAX		512	/* one terminal row; never wrap a live status line */
 #define READ_WINDOW		(4u << 20)
@@ -433,6 +434,32 @@ static void human_bytes(char *dst, size_t dstsz, uint64_t n) {
 	else snprintf(dst, dstsz, "%.1f %s", v, u[i]);
 }
 
+/* Info line: always 3 digits, e.g. 1.23 TiB, 30.2 MiB, 320 KiB. */
+static void human_bytes_info(char *dst, size_t dstsz, uint64_t n) {
+	static const char *u[] = { "B", "KiB", "MiB", "GiB", "TiB", "PiB" };
+	double v = (double)n;
+	int i = 0;
+	while (v >= 1024.0 && i < 5) { v /= 1024.0; i++; }
+	if (i == 0) {
+		snprintf(dst, dstsz, "%" PRIu64 " B", n);
+		return;
+	}
+	for (;;) {
+		int dec = (v >= 99.95) ? 0 : (v >= 9.995) ? 1 : 2;
+		double scale = (dec == 0) ? 1.0 : (dec == 1) ? 10.0 : 100.0;
+		double shown = (double)((long long)(v * scale + 0.5)) / scale;
+		if (shown >= 1024.0 && i < 5) {
+			v /= 1024.0;
+			i++;
+			continue;
+		}
+		if (dec == 0) snprintf(dst, dstsz, "%.0f %s", shown, u[i]);
+		else if (dec == 1) snprintf(dst, dstsz, "%.1f %s", shown, u[i]);
+		else snprintf(dst, dstsz, "%.2f %s", shown, u[i]);
+		return;
+	}
+}
+
 static void human_duration(char *dst, size_t dstsz, double sec) {
 	unsigned long total, h, m, s;
 	if (sec < 0) sec = 0;
@@ -530,6 +557,22 @@ static int segment_path(char *dst, size_t dstsz, const char *base, int number) {
 	return snprintf(dst, dstsz, "%s.%s", base, ext) >= (int)dstsz ? -1 : 0;
 }
 
+/* Sum of existing EWF/E01 segment files, not the uncompressed media size. */
+static uint64_t ewf_files_size(const char *base) {
+	uint64_t sum = 0;
+	int n;
+	char path[PATH_MAX];
+	WIN32_FILE_ATTRIBUTE_DATA fad;
+	for (n = 1; n < 100000; n++) {
+		if (segment_path(path, sizeof(path), base, n) != 0)
+			break;
+		if (!GetFileAttributesExA(path, GetFileExInfoStandard, &fad))
+			break;
+		sum += ((uint64_t)fad.nFileSizeHigh << 32) | (uint64_t)fad.nFileSizeLow;
+	}
+	return sum;
+}
+
 static void strip_ewf_ext(char *base) {
 	size_t n = strlen(base);
 	if (n >= 4 && base[n - 4] == '.' && (base[n - 3] == 'E' || base[n - 3] == 'e') &&
@@ -582,6 +625,7 @@ typedef struct {
 	sha256_ctx sha256;
 	uint64_t done_bytes;
 	uint64_t media_size;
+	uint64_t ewf_size;	/* sum of EWF/E01 segment file sizes */
 	uint32_t chunk_count;
 	uint32_t sectors_per_chunk;
 	uint32_t bytes_per_sector;
@@ -827,14 +871,16 @@ static void print_progress(chk_t *c, int force) {
 	if (elapsed <= 0) elapsed = 0.001;
 	total = c->media_size ? c->media_size : c->done_bytes;
 	rate = (uint64_t)(c->done_bytes / elapsed);
-	if (total && c->done_bytes >= total) remain = 0;
+	if (elapsed < PROGRESS_ETA_DELAY)
+		remain = -1;
+	else if (total && c->done_bytes >= total) remain = 0;
 	else if (rate && total > c->done_bytes)
 		remain = (double)(total - c->done_bytes) / (double)rate;
 	else
 		remain = -1;
 	pct = total ? (int)((c->done_bytes * 100) / total) : 0;
 	if (pct > 100) pct = 100;
-	human_bytes(t, sizeof(t), total ? total : c->done_bytes);
+	human_bytes_info(t, sizeof(t), c->ewf_size ? c->ewf_size : (total ? total : c->done_bytes));
 	if (remain < 0)
 		snprintf(eta, sizeof(eta), "--:--:--");
 	else {
@@ -1897,6 +1943,7 @@ static int verify_image(const char *input, int write_report, int jobs) {
 	}
 	snprintf(base, sizeof(base), "%s", input);
 	strip_ewf_ext(base);
+	c.ewf_size = ewf_files_size(base);
 	if (deposit_source_proof(base) != 0)
 		return 1;
 	c.jobs = jobs < 1 ? 1 : jobs;

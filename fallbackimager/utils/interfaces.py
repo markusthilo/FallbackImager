@@ -5,11 +5,13 @@ import atexit
 import os
 import shutil
 import signal
+import struct
 import tempfile
 from pathlib import Path
 from select import select
 from time import monotonic, sleep
-from subprocess import DEVNULL, PIPE, CalledProcessError, check_output
+from subprocess import DEVNULL, PIPE, CalledProcessError, check_output, run as sp_run
+from urllib.request import urlopen
 from getpass import getuser
 from collections.abc import Generator
 from . import CoreUtils, LoopDevice
@@ -257,10 +259,30 @@ class Disk:
 		self._cu = coreutils if coreutils else CoreUtils()
 
 	def run_parted(self, cmd: list[str]) -> None:
-		"""Run parted command"""
-		stdout, stderr = self._cu.run(["parted", "--script", f"{self._disk_path}", *cmd])
-		if stderr:
-			raise ChildProcessError(stderr)
+		"""Run parted. Alignment warnings are ignored; other stderr fails."""
+		proc = self._cu.popen(
+			["parted", "--script", f"{self._disk_path}", *cmd],
+			stdout=PIPE,
+			stderr=PIPE,
+		)
+		_stdout, stderr = proc.communicate()
+		stderr = self._cu._strip_sudo_prompt(stderr or "")
+		errors: list[str] = []
+		for line in stderr.splitlines():
+			text = line.strip()
+			if not text:
+				continue
+			# USB bridges often report a bogus 65535-sector optimum.
+			# 1MiB starts are still valid; parted only warns.
+			if text.lower().startswith("warning:"):
+				continue
+			errors.append(text)
+		if proc.returncode != 0 or errors:
+			raise ChildProcessError(
+				"\n".join(errors) or stderr.strip() or (
+					"parted failed with status %s" % proc.returncode
+				)
+			)
 
 	def wait_new_partition(self, old_partitions: set[Path] | None = None) -> Path:
 		"""Wait for new partition to be available"""
@@ -348,6 +370,12 @@ class Installer:
 	REPO_ROOT = repo_root() or package_dir()
 	PKG_ROOT = package_dir()
 	TOOLS = ("mkewf", "chckewf", "blockdevsro")
+	# Boot image copies: next to fallbackup.py, and on the Debian PATH.
+	TOOL_DEST = {
+		"mkewf": ("opt/fallbackimager/mkewf", "usr/bin/mkewf"),
+		"chckewf": ("opt/fallbackimager/chckewf", "usr/bin/chckewf"),
+		"blockdevsro": ("opt/fallbackimager/blockdevsro", "usr/sbin/blockdevsro"),
+	}
 	IMAGE_PY = (
 		"fallbackup.py",
 		"__version__.py",
@@ -361,6 +389,61 @@ class Installer:
 		"utils/pick.py",
 	)
 	IMAGE_SRC = ("LICENSE", "DISCLAIMER", "c/mkewf.c", "c/chckewf.c", "c/blockdevsro.c")
+	# Boot-image tools: portable amd64, separate from ./make-bin.sh host builds.
+	IMAGE_TOOL_DIRNAME = "fbimage"
+	DEFLATE_VER = "1.22"
+	# Baseline x86-64: SSE2 only. Runs on Intel Celeron and older AMD.
+	# Do not inherit CFLAGS (those may contain -march=native).
+	# Host Scrt1.o can still stamp x86-64-v3 as ISA needed; that note is
+	# rewritten after link so Debian's loader will start the binary.
+	IMAGE_CFLAGS = ("-O2", "-march=x86-64", "-mtune=generic", "-mno-avx", "-mno-avx2")
+	# GNU property: x86 ISA needed. Bit 0 is baseline; bits 1-3 are v2/v3/v4.
+	_GNU_PROPERTY_X86_ISA_1_NEEDED = 0xC0008002
+	_X86_ISA_BASELINE = 1
+	DEFLATE_CFLAGS = ("-O2", "-fPIC", "-march=x86-64", "-mtune=generic")
+	DEFLATE_SOURCES = (
+		"lib/utils.c",
+		"lib/adler32.c",
+		"lib/crc32.c",
+		"lib/deflate_compress.c",
+		"lib/deflate_decompress.c",
+		"lib/zlib_compress.c",
+		"lib/zlib_decompress.c",
+		"lib/x86/cpu_features.c",
+		"lib/arm/cpu_features.c",
+	)
+	# Runtime packages for the boot image: kernel, acquire dialog, C tools.
+	REQUIRED_PACKAGES = (
+		"linux-image-amd64", "initramfs-tools", "systemd-sysv", "coreutils",
+		"bash", "util-linux", "util-linux-extra", "fdisk", "kmod", "kbd",
+		"console-data", "python3", "e2fsprogs", "ntfs-3g", "exfatprogs",
+		"dosfstools", "locales", "ca-certificates", "file", "procps", "udev",
+	)
+	# Commands fallbackup.py, autostart and imaging actually run.
+	RUNTIME_COMMANDS = {
+		"python3": ("usr/bin/python3",),
+		"bash": ("usr/bin/bash", "bin/bash"),
+		"lsblk": ("usr/bin/lsblk", "bin/lsblk"),
+		"blockdev": ("usr/sbin/blockdev", "sbin/blockdev"),
+		"mount": ("usr/bin/mount", "bin/mount"),
+		"umount": ("usr/bin/umount", "bin/umount"),
+		"hwclock": ("usr/sbin/hwclock", "sbin/hwclock"),
+		"loadkeys": ("usr/bin/loadkeys", "bin/loadkeys"),
+		"fdisk": ("usr/sbin/fdisk", "sbin/fdisk"),
+		"file": ("usr/bin/file", "bin/file"),
+		"ps": ("usr/bin/ps", "bin/ps"),
+		"whoami": ("usr/bin/whoami", "bin/whoami"),
+		"shutdown": ("usr/sbin/shutdown", "sbin/shutdown", "usr/bin/shutdown"),
+		"losetup": ("usr/sbin/losetup", "sbin/losetup"),
+		"blkid": ("usr/sbin/blkid", "sbin/blkid"),
+		"ntfs-3g": ("usr/bin/ntfs-3g", "bin/ntfs-3g"),
+		"mount.ntfs": ("usr/sbin/mount.ntfs", "sbin/mount.ntfs"),
+		"login": ("usr/bin/login", "bin/login"),
+		"agetty": ("usr/sbin/agetty", "sbin/agetty"),
+		"udevadm": ("usr/bin/udevadm", "bin/udevadm"),
+		"cp": ("usr/bin/cp", "bin/cp"),
+		"chmod": ("usr/bin/chmod", "bin/chmod"),
+	}
 	# Signed EFI packages run grub-install in postinst; debootstrap cannot
 	# configure them. They are downloaded and unpacked onto the image later.
 	# python3-curses is Ubuntu; Debian ships curses in python3.
@@ -411,13 +494,7 @@ class Installer:
 		self.debian_path = Path(inst.get("local_debootstrap") or "/var/cache/debootstrap")
 		self.debian_release = inst.get("release") or "stable"
 		self.debian_url = inst.get("url") or "http://deb.debian.org/debian"
-		self.debian_include = inst.get("debootstrap_include") or (
-			"linux-image-amd64", "initramfs-tools",
-			"systemd-sysv", "coreutils", "bash", "util-linux", "util-linux-extra",
-			"fdisk", "kmod", "kbd", "console-data", "python3",
-			"e2fsprogs", "ntfs-3g", "exfatprogs", "dosfstools",
-			"locales", "ca-certificates",
-		)
+		self.debian_include = inst.get("debootstrap_include") or self.REQUIRED_PACKAGES
 		self.debian_arch = inst.get("arch") or "amd64"
 		self.disk = None
 		self.image = None
@@ -509,10 +586,162 @@ class Installer:
 
 	def _debootstrap_include(self) -> list[str]:
 		include = [p for p in self.debian_include if p and p not in self.DEBOOTSTRAP_SKIP_PACKAGES]
-		for extra in ("linux-image-amd64", "initramfs-tools"):
+		for extra in self.REQUIRED_PACKAGES:
 			if extra not in include:
 				include.append(extra)
 		return include
+
+	def _installed_packages(self, root: Path) -> set[str]:
+		"""Package names marked install ok installed in a Debian tree."""
+		status = root / "var" / "lib" / "dpkg" / "status"
+		installed: set[str] = set()
+		if not status.is_file():
+			return installed
+		pkg = None
+		ok = False
+		for line in status.read_text(errors="replace").splitlines():
+			if line.startswith("Package: "):
+				if pkg and ok:
+					installed.add(pkg)
+				pkg = line.split(": ", 1)[1].strip()
+				ok = False
+			elif line.startswith("Status: ") and "install ok installed" in line:
+				ok = True
+		if pkg and ok:
+			installed.add(pkg)
+		return installed
+
+	def missing_packages(self, root: Path | str | None = None) -> list[str]:
+		"""Required runtime packages that are not installed in root."""
+		base = Path(root) if root else self.debian_path
+		have = self._installed_packages(base)
+		return [pkg for pkg in self.REQUIRED_PACKAGES if pkg not in have]
+
+	def missing_commands(self, root: Path | str | None = None) -> list[str]:
+		"""Required runtime commands that are not present in root."""
+		base = Path(root) if root else self.debian_path
+		missing: list[str] = []
+		for name, rels in self.RUNTIME_COMMANDS.items():
+			if not any((base / rel).exists() for rel in rels):
+				missing.append(name)
+		return missing
+
+	def _locale_ready(self, root: Path) -> bool:
+		"""True if en_US.UTF-8 is generated in the Debian tree."""
+		loc = root / "usr" / "lib" / "locale"
+		if (loc / "en_US.utf8").is_dir() or (loc / "en_US.UTF-8").is_dir():
+			return True
+		archive = loc / "locale-archive"
+		if not archive.is_file():
+			return False
+		data = archive.read_bytes()
+		return b"en_US.utf8" in data or b"en_US.UTF-8" in data
+
+	def _ensure_locale(self, root: Path) -> None:
+		"""Enable and generate en_US.UTF-8 in the Debian tree."""
+		if self._locale_ready(root):
+			return
+		gen = root / "etc" / "locale.gen"
+		text = gen.read_text(errors="replace") if gen.is_file() else ""
+		lines: list[str] = []
+		found = False
+		for line in text.splitlines():
+			stripped = line.lstrip("#").strip()
+			if stripped.startswith("en_US.UTF-8"):
+				lines.append("en_US.UTF-8 UTF-8")
+				found = True
+			else:
+				lines.append(line)
+		if not found:
+			lines.append("en_US.UTF-8 UTF-8")
+		self._cu.write_text("\n".join(lines) + "\n", gen)
+		mounted = self._setup_chroot(root)
+		try:
+			proc = self._cu.popen(
+				["chroot", f"{root}", "/usr/sbin/locale-gen"],
+				stdout=None,
+				stderr=None,
+				as_root=True,
+			)
+			if proc.wait() != 0:
+				raise ChildProcessError("locale-gen failed in the Debian tree")
+		finally:
+			self._teardown_chroot(mounted)
+		if not self._locale_ready(root):
+			raise FileNotFoundError("en_US.UTF-8 locale is missing in the Debian tree")
+
+	def _install_runtime_packages(self, root: Path, packages: list[str]) -> None:
+		"""apt-get install missing runtime packages into a Debian tree."""
+		mounted = self._setup_chroot(root)
+		try:
+			update = self._cu.popen(
+				[
+					"chroot", f"{root}", "env",
+					"PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+					"apt-get", "update",
+				],
+				stdout=None,
+				stderr=None,
+				as_root=True,
+			)
+			if update.wait() != 0:
+				raise ChildProcessError("apt-get update failed in the Debian tree")
+			install = self._cu.popen(
+				[
+					"chroot", f"{root}", "env",
+					"PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+					"DEBIAN_FRONTEND=noninteractive",
+					"apt-get", "install", "-y", "--no-install-recommends",
+					*packages,
+				],
+				stdout=None,
+				stderr=None,
+				as_root=True,
+			)
+			if install.wait() != 0:
+				raise ChildProcessError(
+					"apt-get install failed for: %s" % ", ".join(packages)
+				)
+		finally:
+			self._teardown_chroot(mounted)
+
+	def ensure_runtime(self, root: Path | str | None = None) -> Generator[str, ...]:
+		"""Install missing runtime packages, generate locale, then verify commands."""
+		base = Path(root) if root else self.debian_path
+		missing = self.missing_packages(base)
+		if missing:
+			yield "Installing Debian runtime packages: %s" % ", ".join(missing)
+			self._install_runtime_packages(base, missing)
+			still = self.missing_packages(base)
+			if still:
+				raise FileNotFoundError(
+					"Debian tree is missing packages: %s" % ", ".join(still)
+				)
+		if not self._locale_ready(base):
+			yield "Generating en_US.UTF-8 locale"
+			self._ensure_locale(base)
+		cmds = self.missing_commands(base)
+		if cmds:
+			raise FileNotFoundError(
+				"Debian tree is missing commands: %s" % ", ".join(cmds)
+			)
+		yield "Debian runtime packages and commands are present"
+
+	def verify_runtime(self, root: Path | str | None = None) -> None:
+		"""Raise if the Debian tree lacks a required package, command or locale."""
+		base = Path(root) if root else self.debian_path
+		missing = self.missing_packages(base)
+		if missing:
+			raise FileNotFoundError(
+				"Debian tree is missing packages: %s" % ", ".join(missing)
+			)
+		cmds = self.missing_commands(base)
+		if cmds:
+			raise FileNotFoundError(
+				"Debian tree is missing commands: %s" % ", ".join(cmds)
+			)
+		if not self._locale_ready(base):
+			raise FileNotFoundError("en_US.UTF-8 locale is missing in the Debian tree")
 
 	def _pacman_debootstrap_arch(self) -> str | None:
 		"""Debian host arch when pacman-conf would make debootstrap exit 1.
@@ -621,6 +850,7 @@ class Installer:
 			)
 		yield "Fetching EFI bootloader packages into the Debian cache"
 		self._install_efi_packages(self.debian_path, fetch=True)
+		yield from self.ensure_runtime(self.debian_path)
 		yield "debootstrap finished"
 
 	def prepare_debian(
@@ -638,6 +868,7 @@ class Installer:
 			return
 		if self.debian_tree_ok(self.debian_path):
 			yield "Using Debian cache at %s" % self.debian_path
+			yield from self.ensure_runtime(self.debian_path)
 			return
 		raise FileNotFoundError(
 			"Debian cache at %s is missing or incomplete. Pass --download" % self.debian_path
@@ -657,6 +888,7 @@ class Installer:
 		if not self.root_mnt.is_dir():
 			raise NotADirectoryError(f"Mount point {self.root_mnt} is not a directory")
 		self._cu.cp_into(self.debian_path, self.root_mnt)
+		self.verify_runtime(self.root_mnt)
 		return self.root_mnt
 
 	def gen_fstab(self) -> str:
@@ -697,6 +929,16 @@ class Installer:
 				return matches[-1]
 		raise FileNotFoundError("Missing %s in the Debian tree" % name)
 
+	def _chroot_mount(self, dest: Path, extra: list[str]) -> None:
+		"""Mount dest for a chroot and keep unmounts from propagating to the host."""
+		self._cu.mkdir(dest, parents=True, chown=False)
+		stdout, stderr = self._cu.run(["mount", *extra, f"{dest}"], as_root=True)
+		if stderr and "already mounted" not in stderr.lower():
+			raise ChildProcessError(stderr)
+		stdout, stderr = self._cu.run(["mount", "--make-rprivate", f"{dest}"], as_root=True)
+		if stderr:
+			raise ChildProcessError(stderr)
+
 	def _setup_chroot(self, root: Path) -> list[Path]:
 		mounted = list[Path]()
 		for rel, extra in (
@@ -705,11 +947,12 @@ class Installer:
 			("dev", ["--bind", "/dev"]),
 		):
 			dest = root / rel
-			self._cu.mkdir(dest, parents=True, chown=False)
-			stdout, stderr = self._cu.run(["mount", *extra, f"{dest}"], as_root=True)
-			if stderr and "already mounted" not in stderr.lower():
-				raise ChildProcessError(stderr)
+			self._chroot_mount(dest, extra)
 			mounted.append(dest)
+		# Bind of /dev does not copy nested mounts; give the chroot its own pts.
+		pts = root / "dev" / "pts"
+		self._chroot_mount(pts, ["-t", "devpts", "-o", "gid=5,mode=620,ptmxmode=666", "devpts"])
+		mounted.append(pts)
 		resolv = root / "etc" / "resolv.conf"
 		self._cu.mkdir(resolv.parent, parents=True, chown=False)
 		self._cu.write_text("nameserver 1.1.1.1\nnameserver 9.9.9.9\n", resolv)
@@ -717,10 +960,9 @@ class Installer:
 
 	def _teardown_chroot(self, mounted: list[Path]) -> None:
 		for mnt in reversed(mounted):
-			try:
-				self._cu.umount(mnt, rmdir=False)
-			except Exception:
-				self._cu.run(["umount", "-l", f"{mnt}"], as_root=True)
+			stdout, stderr = self._cu.run(["umount", "-R", f"{mnt}"], as_root=True)
+			if stderr and "not mounted" not in stderr.lower():
+				self._cu.run(["umount", "-R", "-l", f"{mnt}"], as_root=True)
 
 	def _install_efi_packages(self, root: Path, fetch: bool = False) -> None:
 		"""Unpack signed EFI debs into root. Network only when fetch is True (--download)."""
@@ -817,8 +1059,28 @@ menuentry "{self.name}" {{
 				raise ChildProcessError(stderr)
 		return self.efi_mnt
 
+	def _mask_unit(self, name: str) -> None:
+		"""Mask a systemd unit on the Debian image (symlink to /dev/null)."""
+		dest = self.root_mnt / "etc" / "systemd" / "system" / name
+		self._cu.mkdir(dest.parent, parents=True, chown=False)
+		_stdout, stderr = self._cu.run(["ln", "-sfn", "/dev/null", f"{dest}"], as_root=True)
+		if stderr:
+			raise ChildProcessError(stderr)
+
+	def _enable_unit(self, name: str, target: str = "multi-user.target") -> None:
+		"""Enable a unit on the Debian image under target.wants."""
+		wants = self.root_mnt / "etc" / "systemd" / "system" / f"{target}.wants"
+		self._cu.mkdir(wants, parents=True, chown=False)
+		dest = wants / name
+		_stdout, stderr = self._cu.run(
+			["ln", "-sfn", f"/etc/systemd/system/{name}", f"{dest}"],
+			as_root=True,
+		)
+		if stderr:
+			raise ChildProcessError(stderr)
+
 	def gen_autostart(self) -> None:
-		"""Locale, hostname, root autologin on tty1, blockdevsro, acquire dialog."""
+		"""Locale, hostname, tty1 autologin only, blockdevsro, acquire dialog."""
 		etc = self.root_mnt / "etc"
 		sd = etc / "systemd" / "system"
 		self._cu.mkdir(self.root_mnt / "mnt" / "data", parents=True, chown=False)
@@ -830,6 +1092,75 @@ menuentry "{self.name}" {{
 ExecStart=
 ExecStart=-/sbin/agetty --autologin root --noclear - $TERM
 """, getty_dropin / "autologin.conf")
+		self._cu.mkdir(sd / "getty.target.wants", parents=True, chown=False)
+		_stdout, stderr = self._cu.run(
+			[
+				"ln", "-sfn",
+				"/usr/lib/systemd/system/getty@.service",
+				f"{sd / 'getty.target.wants' / 'getty@tty1.service'}",
+			],
+			as_root=True,
+		)
+		if stderr:
+			raise ChildProcessError(stderr)
+		# Only tty1: no logind autospawn, no extra gettys, no serial console.
+		self._cu.mkdir(etc / "systemd" / "logind.conf.d", parents=True, chown=False)
+		self._cu.write_text("""[Login]
+NAutoVTs=1
+ReserveVT=0
+""", etc / "systemd" / "logind.conf.d" / "one-tty.conf")
+		for n in range(2, 13):
+			self._mask_unit(f"getty@tty{n}.service")
+			self._mask_unit(f"autovt@tty{n}.service")
+		for unit in (
+			"serial-getty@.service",
+			"serial-getty@ttyS0.service",
+			"serial-getty@ttyS1.service",
+			"console-getty.service",
+			"container-getty@.service",
+		):
+			self._mask_unit(unit)
+		# Keep Alt+Fn / Ctrl+Alt+Fn from leaving tty1.
+		self._cu.write_text("""# FallbackImager: only tty1. Alt+F2..F12 and console-switch keys do nothing.
+alt keycode 60 = F2
+alt keycode 61 = F3
+alt keycode 62 = F4
+alt keycode 63 = F5
+alt keycode 64 = F6
+alt keycode 65 = F7
+alt keycode 66 = F8
+alt keycode 67 = F9
+alt keycode 68 = F10
+alt keycode 87 = F11
+alt keycode 88 = F12
+control alt keycode 60 = F2
+control alt keycode 61 = F3
+control alt keycode 62 = F4
+control alt keycode 63 = F5
+control alt keycode 64 = F6
+control alt keycode 65 = F7
+control alt keycode 66 = F8
+control alt keycode 67 = F9
+control alt keycode 68 = F10
+control alt keycode 87 = F11
+control alt keycode 88 = F12
+alt keycode 105 = Left
+alt keycode 106 = Right
+""", etc / "fallbackimager" / "only-tty1.map")
+		self._cu.write_text("""[Unit]
+Description=Keep only tty1
+After=systemd-vconsole-setup.service
+Before=getty.target
+
+[Service]
+Type=oneshot
+ExecStart=-/usr/bin/loadkeys /etc/fallbackimager/only-tty1.map
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+""", sd / "fallbackimager-tty1.service")
+		self._enable_unit("fallbackimager-tty1.service")
 		self._cu.write_text("""# FallbackImager acquire dialog on tty1
 if [ "$(tty)" = "/dev/tty1" ]; then
 	export PYTHONPATH=/opt/fallbackimager
@@ -841,8 +1172,299 @@ if [ "$(tty)" = "/dev/tty1" ]; then
 fi
 """, self.root_mnt / "root" / ".bash_profile")
 
+	@staticmethod
+	def image_tool_dir() -> Path:
+		"""Directory for the make-fbimage builds of mkewf, chckewf and blockdevsro."""
+		root = repo_root()
+		if root:
+			return root / "build" / Installer.IMAGE_TOOL_DIRNAME
+		return Path.home() / ".cache" / "fallbackimager" / Installer.IMAGE_TOOL_DIRNAME
+
+	@staticmethod
+	def _need_src(rel: str) -> Path:
+		path = find_data(rel)
+		if path is None:
+			raise FileNotFoundError("Missing %s" % rel)
+		return path
+
+	@staticmethod
+	def _run_build(cmd: list[str], cwd: Path | None = None) -> None:
+		ret = sp_run(cmd, cwd=f"{cwd}" if cwd else None, capture_output=True, text=True)
+		if ret.returncode != 0:
+			detail = (ret.stderr or ret.stdout or "").strip()
+			raise ChildProcessError(
+				"%s failed%s" % (cmd[0], (": " + detail) if detail else "")
+			)
+
+	@staticmethod
+	def _elf_isa_needed_offsets(data: bytes) -> list[int]:
+		"""File offsets of x86 ISA needed property values in a 64-bit ELF."""
+		if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+			raise ChildProcessError("Image tool is not a little-endian ELF64 binary")
+		e_shoff = struct.unpack_from("<Q", data, 40)[0]
+		e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", data, 58)
+		if e_shentsize < 64 or e_shnum == 0 or e_shstrndx >= e_shnum:
+			raise ChildProcessError("Image tool has no ELF section headers")
+		shstr_off = e_shoff + e_shstrndx * e_shentsize
+		str_offset, str_size = struct.unpack_from("<QQ", data, shstr_off + 24)
+		strtab = data[str_offset:str_offset + str_size]
+		note_off = note_size = None
+		for i in range(e_shnum):
+			sh = e_shoff + i * e_shentsize
+			name_off = struct.unpack_from("<I", data, sh)[0]
+			name_end = strtab.find(b"\x00", name_off)
+			name = strtab[name_off:name_end] if name_end >= 0 else b""
+			if name == b".note.gnu.property":
+				note_off, note_size = struct.unpack_from("<QQ", data, sh + 24)
+				break
+		if note_off is None:
+			return []
+		offsets: list[int] = []
+		pos = note_off
+		end = note_off + note_size
+		while pos + 12 <= end:
+			namesz, descsz, ntype = struct.unpack_from("<III", data, pos)
+			name_start = pos + 12
+			desc_start = name_start + ((namesz + 3) & ~3)
+			desc_end = desc_start + descsz
+			if desc_end > end:
+				break
+			name = data[name_start:name_start + namesz]
+			if ntype == 5 and name.startswith(b"GNU"):
+				p = desc_start
+				while p + 8 <= desc_end:
+					pr_type, pr_datasz = struct.unpack_from("<II", data, p)
+					val_off = p + 8
+					if pr_type == Installer._GNU_PROPERTY_X86_ISA_1_NEEDED and pr_datasz >= 4:
+						offsets.append(val_off)
+					p = val_off + ((pr_datasz + 7) & ~7)
+			pos = desc_start + ((descsz + 3) & ~3)
+		return offsets
+
+	@staticmethod
+	def _mark_image_isa_baseline(path: Path) -> None:
+		"""Force the ELF ISA-needed note to x86-64 baseline.
+
+		glibc refuses to start a binary whose note requires v2/v3/v4 and
+		exits 127 with "CPU ISA level is lower than required". Linking on
+		this host copies that requirement from Scrt1.o even with
+		-march=x86-64.
+		"""
+		data = bytearray(path.read_bytes())
+		offsets = Installer._elf_isa_needed_offsets(data)
+		for off in offsets:
+			struct.pack_into("<I", data, off, Installer._X86_ISA_BASELINE)
+		if offsets:
+			path.write_bytes(data)
+		needed = Installer._image_isa_needed(path)
+		if needed is not None and needed != Installer._X86_ISA_BASELINE:
+			raise ChildProcessError(
+				"%s still requires x86 ISA 0x%x after baseline rewrite" % (path.name, needed)
+			)
+
+	@staticmethod
+	def _image_isa_needed(path: Path) -> int | None:
+		"""Return the x86 ISA needed mask, or None if the note is absent."""
+		data = path.read_bytes()
+		offsets = Installer._elf_isa_needed_offsets(data)
+		if not offsets:
+			return None
+		return struct.unpack_from("<I", data, offsets[0])[0]
+
+	@staticmethod
+	def _ensure_image_libdeflate(out_dir: Path) -> Path:
+		"""Rebuild static libdeflate for the image tools on every run."""
+		libdir = out_dir / "libdeflate"
+		archive = libdir / "libdeflate.a"
+		header = libdir / "libdeflate.h"
+		libdir.mkdir(parents=True, exist_ok=True)
+		if archive.exists():
+			archive.unlink()
+		if header.exists():
+			header.unlink()
+		tarball = out_dir / ("libdeflate-%s.tar.gz" % Installer.DEFLATE_VER)
+		url = (
+			"https://github.com/ebiggers/libdeflate/archive/refs/tags/v%s.tar.gz"
+			% Installer.DEFLATE_VER
+		)
+		if not tarball.is_file():
+			try:
+				with urlopen(url, timeout=60) as resp:
+					tarball.write_bytes(resp.read())
+			except OSError as e:
+				raise FileNotFoundError(
+					"Need libdeflate %s sources to compile the image tools: %s"
+					% (Installer.DEFLATE_VER, e)
+				) from e
+		srcdir = out_dir / ("libdeflate-%s" % Installer.DEFLATE_VER)
+		if srcdir.exists():
+			shutil.rmtree(srcdir)
+		try:
+			import tarfile
+			with tarfile.open(tarball, "r:gz") as tf:
+				tf.extractall(out_dir)
+		except Exception as e:
+			raise ChildProcessError("Cannot extract libdeflate: %s" % e) from e
+		if not srcdir.is_dir():
+			raise FileNotFoundError("libdeflate source tree missing after extract")
+		objs: list[str] = []
+		for rel in Installer.DEFLATE_SOURCES:
+			obj = srcdir / (rel.replace("/", "_").removesuffix(".c") + ".o")
+			Installer._run_build(
+				["gcc", *Installer.DEFLATE_CFLAGS, "-I", f"{srcdir}", "-c", f"{srcdir / rel}", "-o", f"{obj}"]
+			)
+			objs.append(f"{obj}")
+		Installer._run_build(["ar", "rcs", f"{archive}", *objs])
+		shutil.copy2(srcdir / "libdeflate.h", header)
+		shutil.rmtree(srcdir)
+		if not archive.is_file() or not header.is_file():
+			raise FileNotFoundError("Failed to build static libdeflate for the image tools")
+		return libdir
+
+	@staticmethod
+	def build_image_tools() -> dict[str, Path]:
+		"""Compile mkewf, chckewf and blockdevsro for the Debian USB.
+
+		Always rebuilds libdeflate and the three tools. The USB must run
+		on every amd64 machine, so flags are baseline x86-64 and host
+		CFLAGS are ignored. Output goes to build/fbimage (or
+		~/.cache/fallbackimager/fbimage), not next to the ./make-bin.sh
+		binaries built for this host.
+		"""
+		if not shutil.which("gcc"):
+			raise FileNotFoundError("gcc is required to compile the image tools")
+		if not shutil.which("ar"):
+			raise FileNotFoundError("ar is required to compile the image tools")
+		out_dir = Installer.image_tool_dir()
+		out_dir.mkdir(parents=True, exist_ok=True)
+		for name in Installer.TOOLS:
+			old = out_dir / name
+			if old.exists():
+				old.unlink()
+		libdir = Installer._ensure_image_libdeflate(out_dir)
+		embed = find_data("embed-proof.py")
+		if embed is None:
+			pkg = package_dir() / "utils" / "embed-proof.py"
+			embed = pkg if pkg.is_file() else None
+		if embed is None:
+			raise FileNotFoundError("Missing embed-proof.py")
+		license_path = Installer._need_src("LICENSE")
+		c_inc = Installer._need_src("mkewf.c").parent
+		found: dict[str, Path] = {}
+		for name in Installer.TOOLS:
+			src = Installer._need_src("%s.c" % name)
+			dst = out_dir / name
+			flags = ["gcc", *Installer.IMAGE_CFLAGS, "-I", f"{c_inc}"]
+			libs: list[str] = []
+			text = src.read_text(errors="replace")
+			if "libdeflate.h" in text:
+				flags.extend(["-I", f"{libdir}"])
+				libs.append(f"{libdir / 'libdeflate.a'}")
+			if "pthread.h" in text or "pthread_" in text:
+				flags.append("-pthread")
+			if name in ("mkewf", "chckewf"):
+				proof = out_dir / ("proof_%s.c" % name)
+				Installer._run_build(
+					["python3", f"{embed}", f"{proof}", f"{src}", f"{license_path}"]
+				)
+				Installer._run_build([*flags, "-o", f"{dst}", f"{src}", f"{proof}", *libs])
+			else:
+				Installer._run_build([*flags, "-o", f"{dst}", f"{src}", *libs])
+			Installer._mark_image_isa_baseline(dst)
+			dst.chmod(0o755)
+			found[name] = dst
+		return found
+
+	@staticmethod
+	def locate_tools() -> dict[str, Path]:
+		"""Paths of the make-fbimage builds. Raises if any is missing."""
+		found: dict[str, Path] = {}
+		missing: list[str] = []
+		base = Installer.image_tool_dir()
+		for name in Installer.TOOLS:
+			path = base / name
+			if path.is_file() and os.access(path, os.X_OK):
+				found[name] = path
+			else:
+				missing.append(name)
+		if missing:
+			raise FileNotFoundError(
+				"%s not found in %s" % (", ".join(missing), base)
+			)
+		return found
+
+	def _install_tool(self, src: Path, dst: Path) -> None:
+		"""Copy one executable onto the mounted Debian root and set mode 0755."""
+		self._cu.mkdir(dst.parent, parents=True, chown=False)
+		self._cu.cp(src, dst)
+		_stdout, stderr = self._cu.run(["chmod", "0755", f"{dst}"], as_root=True)
+		if stderr:
+			raise ChildProcessError(stderr)
+		if not dst.is_file():
+			raise FileNotFoundError("Failed to install %s on the Debian image" % dst)
+
+	def verify_image_tools(self) -> None:
+		"""Raise if mkewf, chckewf or blockdevsro is missing from the Debian image."""
+		if not self.root_mnt:
+			raise FileNotFoundError("Debian root is not mounted")
+		missing: list[str] = []
+		for name in self.TOOLS:
+			for rel in self.TOOL_DEST[name]:
+				path = self.root_mnt / rel
+				if not path.is_file():
+					missing.append("/" + rel)
+		if missing:
+			raise FileNotFoundError(
+				"Debian image is missing: %s" % ", ".join(missing)
+			)
+
+	def verify_image_runtime(self) -> None:
+		"""Raise if the mounted image cannot run fallbackup.py or the C tools."""
+		if not self.root_mnt:
+			raise FileNotFoundError("Debian root is not mounted")
+		self.verify_runtime(self.root_mnt)
+		self.verify_image_tools()
+		mounted = self._setup_chroot(self.root_mnt)
+		try:
+			env = [
+				"chroot", f"{self.root_mnt}", "env",
+				"PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+				"PYTHONPATH=/opt/fallbackimager",
+			]
+			checks = (
+				["mkewf", "-h"],
+				["chckewf", "-h"],
+				["blockdevsro", "-h"],
+				["file", "--version"],
+				["ps", "--version"],
+				["python3", "-c",
+					"from utils import CoreUtils; from utils.ewf import EWFImager; "
+					"from utils.pick import pick; from utils.tools import find_tool; "
+					"from utils.config import Config"],
+			)
+			for cmd in checks:
+				proc = self._cu.popen(
+					[*env, *cmd],
+					stdout=DEVNULL,
+					stderr=PIPE,
+					as_root=True,
+				)
+				_stdout, stderr = proc.communicate()
+				if proc.returncode != 0:
+					detail = (stderr or "").strip()
+					raise ChildProcessError(
+						"Debian image cannot run %s%s"
+						% (" ".join(cmd), (": " + detail) if detail else "")
+					)
+		finally:
+			self._teardown_chroot(mounted)
+
 	def cp_fallbackimager(self) -> Path:
-		"""Copy fallbackup.py, its Python deps, and C tools to /opt/fallbackimager."""
+		"""Copy fallbackup.py, its Python deps, and C tools onto the Debian image.
+
+		mkewf, chckewf and blockdevsro go to /opt/fallbackimager and also to
+		/usr/bin or /usr/sbin so the installed system can run them.
+		"""
 		pkg = self.root_mnt / "opt" / "fallbackimager"
 		self._cu.mkdir(pkg / "utils", parents=True, chown=False)
 		for rel in self.IMAGE_PY:
@@ -852,17 +1474,15 @@ fi
 			dst = pkg / rel
 			self._cu.mkdir(dst.parent, parents=True, chown=False)
 			self._cu.cp(src, dst)
-		for name in self.TOOLS:
-			found = find_tool(name)
-			if not found:
-				raise FileNotFoundError("%s not found; run ./make-bin.sh first" % name)
-			src = Path(found)
-			self._cu.cp(src, pkg / name)
-			self._cu.run(["chmod", "0755", str(pkg / name)])
+		tools = self.build_image_tools()
+		for name, src in tools.items():
+			for rel in self.TOOL_DEST[name]:
+				self._install_tool(src, self.root_mnt / rel)
 		for extra in self.IMAGE_SRC:
 			src = find_data(extra)
 			if src:
 				self._cu.cp(src, pkg / Path(extra).name)
+		self.verify_image_runtime()
 		return pkg
 
 	def gen_settings(self, keymap: str | None = None, examiner: str | None = None) -> Path:
@@ -886,8 +1506,8 @@ fi
 		"""
 		exceptions = list[Exception]()
 		if self.root_mnt:
-			for rel in ("dev", "sys", "proc"):
-				self._cu.run(["umount", "-l", f"{self.root_mnt / rel}"], as_root=True)
+			for rel in ("dev/pts", "dev", "sys", "proc"):
+				self._cu.run(["umount", "-R", "-l", f"{self.root_mnt / rel}"], as_root=True)
 		if self.efi_mnt:
 			try:
 				self._cu.umount(self.efi_mnt, rmdir=False)

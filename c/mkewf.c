@@ -66,7 +66,7 @@
 
 #define _GNU_SOURCE
 
-const char *VERSION = "1.1.1_2026-12-24";
+const char *VERSION = "1.2.0_2026-12-29";
 
 #include <ctype.h>
 #include <dirent.h>
@@ -115,6 +115,7 @@ const char *VERSION = "1.1.1_2026-12-24";
 #define ADVISE_CHUNKS		64
 #define BLK_READAHEAD_SECT	16384	/* 8 MiB kernel readahead on block devices */
 #define PROGRESS_INTERVAL	1	/* seconds between progress flushes */
+#define PROGRESS_ETA_DELAY	60	/* seconds before ETA is shown */
 #define SPIN_FRAMES		"-/|\\"
 #define LIVE_MAX		512	/* one terminal row; never wrap a live status line */
 
@@ -455,6 +456,32 @@ static void human_bytes(char *dst, size_t dstsz, uint64_t n) {
 	while (v >= 1024.0 && i < 5) { v /= 1024.0; i++; }
 	if (i == 0) snprintf(dst, dstsz, "%" PRIu64 " B", n);
 	else snprintf(dst, dstsz, "%.1f %s", v, u[i]);
+}
+
+/* Info line: always 3 digits, e.g. 1.23 TiB, 30.2 MiB, 320 KiB. */
+static void human_bytes_info(char *dst, size_t dstsz, uint64_t n) {
+	static const char *u[] = { "B", "KiB", "MiB", "GiB", "TiB", "PiB" };
+	double v = (double)n;
+	int i = 0;
+	while (v >= 1024.0 && i < 5) { v /= 1024.0; i++; }
+	if (i == 0) {
+		snprintf(dst, dstsz, "%" PRIu64 " B", n);
+		return;
+	}
+	for (;;) {
+		int dec = (v >= 99.95) ? 0 : (v >= 9.995) ? 1 : 2;
+		double scale = (dec == 0) ? 1.0 : (dec == 1) ? 10.0 : 100.0;
+		double shown = (double)((long long)(v * scale + 0.5)) / scale;
+		if (shown >= 1024.0 && i < 5) {
+			v /= 1024.0;
+			i++;
+			continue;
+		}
+		if (dec == 0) snprintf(dst, dstsz, "%.0f %s", shown, u[i]);
+		else if (dec == 1) snprintf(dst, dstsz, "%.1f %s", shown, u[i]);
+		else snprintf(dst, dstsz, "%.2f %s", shown, u[i]);
+		return;
+	}
 }
 
 static void human_duration(char *dst, size_t dstsz, double sec) {
@@ -2471,7 +2498,9 @@ static void print_status(mkewf_t *m, uint64_t done_bytes, int force) {
 	elapsed = (now.tv_sec - m->t0.tv_sec) + (now.tv_nsec - m->t0.tv_nsec) / 1e9;
 	if (elapsed <= 0) elapsed = 0.001;
 	rate = (uint64_t)(done_bytes / elapsed);
-	if (done_bytes >= m->acquire_size)
+	if (elapsed < PROGRESS_ETA_DELAY)
+		remain = -1;
+	else if (done_bytes >= m->acquire_size)
 		remain = 0;
 	else if (rate)
 		remain = (double)(m->acquire_size - done_bytes) / (double)rate;
@@ -2479,7 +2508,7 @@ static void print_status(mkewf_t *m, uint64_t done_bytes, int force) {
 		remain = -1;
 	pct = m->acquire_size ? (int)((done_bytes * 100) / m->acquire_size) : 100;
 	if (pct > 100) pct = 100;
-	human_bytes(t, sizeof(t), m->acquire_size);
+	human_bytes_info(t, sizeof(t), m->acquire_size);
 	if (remain < 0)
 		snprintf(eta, sizeof(eta), "--:--:--");
 	else {

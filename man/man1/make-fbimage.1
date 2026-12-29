@@ -6,7 +6,8 @@ make-fbimage \- build a Debian FallbackImager boot image
 [\fIOPTION\fR]...
 .I TARGET
 .SH DESCRIPTION
-Builds a bootable Debian stable image for a USB or portable drive.
+Builds a bootable Debian stable amd64 image for a USB or portable drive.
+The media is meant to boot on any amd64 machine.
 .I TARGET
 is the last argument: an image file, or a whole disk
 (not a partition).
@@ -32,7 +33,13 @@ The file is sized to fit the EFI and system partitions
 .RB ( \-z
 and
 .BR \-o ,
-or the values in the config) plus GPT overhead.
+or the values in the config) plus GPT overhead,
+unless
+.B \-s
+gives the image size.
+.B \-s
+is refused for a physical block device, and when the size is
+smaller than the EFI partition plus the system partition.
 .PP
 If already root, commands run as root (no sudo).
 Otherwise sudo is used for an image file and for a whole disk
@@ -41,16 +48,45 @@ Also needs Python 3.13 or newer (Debian stable 3.13; also 3.14),
 .BR debootstrap ,
 .BR debian\-archive\-keyring ,
 .BR parted ,
+.BR gcc ,
 and the filesystem tools for the chosen partitions.
-Build the C tools first with
-.BR ./make\-c.sh
-(mkewf and chckewf link libdeflate statically).
+.B make\-fbimage
+compiles its own
+.BR mkewf ,
+.BR chckewf
+and
+.BR blockdevsro
+into
+.I build/fbimage
+on every run
+(baseline
+.BR x86\-64 ,
+for Intel Celeron and older AMD).
+The ELF ISA note is set to baseline so Debian starts the programs on
+those CPUs.
+Those builds stay separate from
+.BR ./make\-bin.sh ,
+which builds the tools for the host that runs gcc and fallbackimager.
+Needs
+.BR gcc .
+mkewf and chckewf link libdeflate statically.
+Those three programs are copied onto the Debian image.
 .B \-\-download
 fetches Debian into
 .I /var/cache/debootstrap
 (or
 .BR \-l ).
 Later runs reuse that cache.
+The image needs the runtime packages for
+.BR fallbackup.py ,
+including
+.BR python3 ,
+.BR util\-linux ,
+.BR file ,
+.BR procps ,
+.BR ntfs\-3g
+and the C tools.
+A reused cache is checked; missing runtime packages are installed.
 .PP
 CLI flags override the loaded config and are written back to the user file, or to the project file when that is the copy that was loaded.
 .I TARGET
@@ -59,7 +95,8 @@ is not stored.
 On boot the media runs
 .BR blockdevsro (8)
 (the mounted boot disk stays writable) and then the acquire dialog
-.RB ( fallbackup.py ).
+.RB ( fallbackup.py )
+on tty1. Root autologin on tty1 is the only console.
 Other disks are offered for imaging.
 If a data partition is on the boot media you can save there or plug in another drive.
 .PP
@@ -124,6 +161,13 @@ On a drive with a data partition the rest of the disk is the data partition.
 Debian release for debootstrap (default
 .BR stable ).
 .TP
+.BI \-s ", " \-\-size " SIZE"
+Size of the image file to build.
+Only for a file
+.IR TARGET .
+Refused for a physical block device.
+Must be at least the EFI partition size plus the system partition size.
+.TP
 .I TARGET
 Image file or whole disk (not a partition).
 Last argument; not stored.
@@ -161,6 +205,7 @@ Missing target, bad size, confirmation refused, sudo failed, or install error.
 sudo apt install debootstrap debian\-archive\-keyring parted dosfstools e2fsprogs ntfs\-3g
 make\-fbimage \-h
 make\-fbimage \-\-download /tmp/fbimage.raw
+make\-fbimage \-\-download \-s 4GiB /tmp/fbimage.raw
 make\-fbimage \-\-download /dev/sdX
 make\-fbimage \-\-download \-a \-o 8GiB /dev/sdX
 .fi

@@ -570,6 +570,7 @@ MAKE_FBIMAGE_DEFAULTS = {
 		"bash", "util-linux", "util-linux-extra", "fdisk", "kmod", "kbd", "console-data",
 		"python3", "e2fsprogs", "ntfs-3g", "exfatprogs",
 		"dosfstools", "locales", "ca-certificates",
+		"file", "procps", "udev",
 	],
 }
 MAKE_FBIMAGE_MKEWF_DEFAULTS = {
@@ -618,6 +619,11 @@ class MakeFbimageConfig:
 				obj.defaults.pop(drop, None)
 			obj.mkewf.update(data.get("mkewf") or {})
 			obj.chckewf.update(data.get("chckewf") or {})
+		include = list(obj.defaults.get("debootstrap_include") or [])
+		for pkg in MAKE_FBIMAGE_DEFAULTS["debootstrap_include"]:
+			if pkg not in include:
+				include.append(pkg)
+		obj.defaults["debootstrap_include"] = include
 		obj.install = obj.defaults
 		return obj
 

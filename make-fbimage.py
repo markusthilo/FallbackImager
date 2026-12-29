@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Build a bootable FallbackImager image for a portable drive.
+"""Build a bootable FallbackImager USB with Debian amd64.
 
-Debian stable. GPT: EFI, system, optional data partition for mkewf.
+The image is meant to boot on any amd64 machine. mkewf, chckewf and
+blockdevsro are compiled here with baseline x86-64 flags, separate from
+./make-bin.sh (those binaries are for the host that runs gcc).
+GPT: EFI, system, optional data partition for mkewf.
 Defaults: make-fbimage.config.toml
 """
 
@@ -157,7 +160,6 @@ if __name__ == "__main__":
 	pre_args, _ = pre.parse_known_args()
 	config_path = MakeFbimageConfig.resolve_path(pre_args.config)
 	fb = MakeFbimageConfig.load(config_path)
-	default_name = fb.mk("examiner_name") or __user__.upper()
 	root_size_help = fb.inst("root_size") or "8GiB"
 	if isinstance(root_size_help, str) and "%" in root_size_help:
 		root_size_help = root_size_help.replace("%", "%%")
@@ -165,120 +167,110 @@ if __name__ == "__main__":
 		description=f"FallbackImager boot image builder v{__version__}",
 		formatter_class=RawDescriptionHelpFormatter,
 		epilog=(
-			"Creates a bootable Debian stable image for a USB / portable drive.\n"
-			"TARGET is the last argument: an image file or a whole disk\n"
-			"(not a partition, e.g. /dev/sdb not /dev/sdb1).\n"
-			"A file gets EFI + system sized to -z/-o (or the config). A disk\n"
-			"is partitioned in place (confirm with arrow keys).\n"
-			"Already-root uses no sudo. Otherwise sudo is used for file and\n"
-			"disk (password at most once if sudo needs one).\n"
-			"You are offered a data partition for the image(s) only on a\n"
-			"drive; -a skips the question.\n"
-			"Config is looked up in ~/.config/fallbackimager,\n"
-			"/etc/fallbackimager, then the project directory. CLI flags are\n"
-			"written back to the user file, or to the project file when that\n"
-			"is the copy that was loaded. TARGET is not stored.\n"
-			"On boot: blockdevsro, then fallbackup.py.\n"
-			"See man make-fbimage, README.md, DISCLAIMER and LICENSE.\n"
-			"\n"
-			"Disclaimer:\n"
-			"Stable release. Provided AS IS, without warranty of any kind.\n"
-			"Use at your own risk. No liability for data loss, evidence issues,\n"
-			"or other damages, except where United States or European Union law\n"
-			"does not allow that limit. You are responsible for lawful use,\n"
-			"validation, and chain of custody. Software write-blocking is not a\n"
-			"hardware write-blocker.\n"
+			"TARGET is an image file or a whole disk, not a partition.\n"
+			"See man make-fbimage.\n"
 		),
 	)
 	arg_parser.add_argument(
 		"-a", "--data",
 		action="store_true",
-		help="On a whole disk, add a data partition without asking (ignored for image files)",
+		help="Add a data partition on a disk",
 	)
 	arg_parser.add_argument(
 		"-b", "--buname",
 		type=str,
-		help=f"Label of the data partition (default: {fb.inst('bu_name') or 'DATA'})",
+		help=f"Data partition label (default: {fb.inst('bu_name') or 'DATA'})",
 		metavar="STRING",
 	)
 	arg_parser.add_argument(
 		"-c", "--config",
 		type=Path,
-		help=(
-			"Path to make-fbimage.config.toml (default: "
-			f"{MakeFbimageConfig.resolve_path()})"
-		),
+		help="Config file",
 		metavar="FILE",
 	)
 	arg_parser.add_argument(
 		"-d", "--download",
 		action="store_true",
-		help="Download Debian with debootstrap (set cache dir with -l/--local)",
+		help="Download Debian",
 	)
 	arg_parser.add_argument(
 		"-e", "--examiner",
 		type=str,
-		help=f"Examiner name stored on the image (default: {default_name})",
+		help="Examiner name",
 		metavar="STRING",
 	)
 	arg_parser.add_argument(
 		"-f", "--fs",
 		type=str,
-		help=f"Filesystem for the data partition (default: {fb.inst('bu_fs') or 'ntfs'})",
+		help=f"Data filesystem (default: {fb.inst('bu_fs') or 'ntfs'})",
 		metavar="STRING",
 	)
 	arg_parser.add_argument(
 		"-l", "--local",
 		type=Path,
-		help=f"Debootstrap cache directory (default: {fb.inst('local_debootstrap') or '/var/cache/debootstrap'})",
+		help="Debootstrap cache",
 		metavar="DIRECTORY",
 	)
 	arg_parser.add_argument(
 		"-k", "--keymap",
 		type=str,
-		help=f"Initial keymap (default: {fb.inst('keymap') or 'us'})",
+		help=f"Keymap (default: {fb.inst('keymap') or 'us'})",
 		metavar="STRING",
 	)
 	arg_parser.add_argument(
 		"-n", "--name",
 		type=str,
-		help=f"Name of the system partition (default: {fb.inst('root_name') or 'FALLBACKIMAGER'})",
+		help=f"System partition name (default: {fb.inst('root_name') or 'FALLBACKIMAGER'})",
 		metavar="STRING",
 	)
 	arg_parser.add_argument(
 		"-o", "--rootsize",
 		type=str,
-		help=f"Size of the system partition (default: {root_size_help})",
+		help=f"System partition size (default: {root_size_help})",
 		metavar="SIZE",
 	)
 	arg_parser.add_argument(
 		"-r", "--release",
 		type=str,
-		help=f"Debian release for debootstrap (default: {fb.inst('release') or 'stable'})",
+		help=f"Debian release (default: {fb.inst('release') or 'stable'})",
 		metavar="STRING",
+	)
+	arg_parser.add_argument(
+		"-s", "--size",
+		type=str,
+		help="Image file size",
+		metavar="SIZE",
 	)
 	arg_parser.add_argument(
 		"-u", "--url",
 		type=str,
-		help=f"Debian mirror (default: {fb.inst('url') or 'http://deb.debian.org/debian'})",
+		help="Debian mirror",
 		metavar="URL",
 	)
 	arg_parser.add_argument(
 		"-z", "--efisize",
 		type=Size,
-		help=f"Size of the EFI partition (default: {fb.inst('efi_size') or '1GiB'})",
+		help=f"EFI partition size (default: {fb.inst('efi_size') or '1GiB'})",
 		metavar="SIZE",
 	)
 	arg_parser.add_argument(
 		"target",
 		type=Path,
-		help="Image file or whole disk (last argument, not a partition, not stored)",
+		help="Image file or whole disk",
 		metavar="TARGET",
 	)
 	args = arg_parser.parse_args()
 	if args.config:
 		fb = MakeFbimageConfig.load(args.config)
 	fb.apply_cli(args)
+	print("Compiling image tools")
+	try:
+		image_tools = Installer.build_image_tools()
+	except (FileNotFoundError, ChildProcessError) as e:
+		raise SystemExit(str(e))
+	print("Image tools:")
+	for name in Installer.TOOLS:
+		print("  %s: %s" % (name, image_tools[name]))
 	target = args.target.expanduser()
 	if target.exists() and target.is_dir():
 		raise SystemExit("TARGET is a directory: %s" % target)
@@ -287,13 +279,42 @@ if __name__ == "__main__":
 		_require_drive(target)
 	efi_size = _part_size(args.efisize or fb.inst("efi_size") or "1GiB", "EFI size")
 	root_size = _part_size(args.rootsize or fb.inst("root_size") or "1GiB", "system partition size")
+	if args.size is not None and is_disk:
+		raise SystemExit("-s/--size cannot be used with a physical block device")
 	if is_disk:
 		_confirm_drive(target)
 		with_data = True if args.data else _offer_data()
 		if with_data and str(args.rootsize or fb.inst("root_size") or "").strip() in ("", "100%"):
 			raise SystemExit("A data partition needs -o/--rootsize (or defaults.root_size) less than 100%")
+		image_size = None
 	else:
 		with_data = False
+		min_parts = efi_size + root_size
+		if args.size is not None:
+			image_size = _part_size(args.size, "image size")
+			if int(image_size) < int(min_parts):
+				raise SystemExit(
+					"Image size %s is smaller than EFI %s plus system %s"
+					% (
+						image_size.string(precision=0),
+						efi_size.string(precision=0),
+						root_size.string(precision=0),
+					)
+				)
+			min_image = Installer.min_image_size(efi_size, root_size)
+			if int(image_size) < int(min_image):
+				raise SystemExit(
+					"Image size %s (%d bytes) is too small for EFI %s plus system %s plus GPT (need %d bytes)"
+					% (
+						image_size.string(precision=0),
+						int(image_size),
+						efi_size.string(precision=0),
+						root_size.string(precision=0),
+						int(min_image),
+					)
+				)
+		else:
+			image_size = Installer.min_image_size(efi_size, root_size)
 	saved = fb.save()
 	print("Wrote %s" % saved)
 
@@ -320,7 +341,6 @@ if __name__ == "__main__":
 	if is_disk:
 		print("Installing %s to %s" % (installer.name, installer.init_disk(target)))
 	else:
-		image_size = Installer.min_image_size(efi_size, root_size)
 		installer.init_image(target, image_size)
 		print("Installing %s to %s (%s)" % (
 			installer.name,
@@ -337,6 +357,11 @@ if __name__ == "__main__":
 	installer.gen_autostart()
 	print("Generated autostart (blockdevsro, then acquire dialog)")
 	print("Copied fallbackup.py to %s" % installer.cp_fallbackimager())
+	print("Verified Debian runtime commands and tools")
+	print("Installed on the Debian system:")
+	print("  /opt/fallbackimager/mkewf  /usr/bin/mkewf")
+	print("  /opt/fallbackimager/chckewf  /usr/bin/chckewf")
+	print("  /opt/fallbackimager/blockdevsro  /usr/sbin/blockdevsro")
 	print("Generated settings in %s" % installer.gen_settings(keymap=args.keymap, examiner=args.examiner))
 	installer.umount()
 	print("All done.")

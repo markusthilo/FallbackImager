@@ -65,9 +65,10 @@ runs as that user and can then append to those files.
 Needs Python 3.13 or newer (Debian stable 3.13; also 3.14),
 `python3-curses`, and `gcc`. Runtime Python is the standard library
 only: see [requirements.txt](requirements.txt) (`pip install -r` is a
-no-op). `./make-bin.sh` fetches libdeflate 1.22 once and links it
-statically into mkewf and chckewf, so no libdeflate package is needed
-at runtime.
+no-op). `./make-bin.sh` builds mkewf, chckewf, blckd and blockdevsro
+for this host (the machine where gcc and fallbackimager run). It
+fetches libdeflate 1.22 once and links it statically into mkewf and
+chckewf, so no libdeflate package is needed at runtime.
 
 ```
 sudo apt install python3 python3-curses gcc curl
@@ -170,16 +171,26 @@ copy that was loaded. The target is not stored.
 
 GPT layout is EFI, then the system partition. A file target is sized
 to those partitions (`-z` / `-o`, or the config) and has no data
-partition. A whole disk (not a partition, e.g. `/dev/sdb` not
+partition. `-s` / `--size` sets the image file size; it is refused
+for a physical block device, and when it is smaller than EFI plus
+system. A whole disk (not a partition, e.g. `/dev/sdb` not
 `/dev/sdb1`) is partitioned in place. Confirm overwrite with arrow
 keys (starts on No). You are offered a data partition for the
 image(s); `-a` accepts without asking.
 
 If already root, no sudo. Otherwise sudo is used for an image file and
 for a whole disk (password at most once, only if sudo needs one). Needs
-`debootstrap`, `debian-archive-keyring`, `parted`, and the filesystems tools. Build
-the C tools first (`./make-bin.sh`). Pass `--download` to fetch Debian
+`debootstrap`, `debian-archive-keyring`, `parted`, `gcc`, and the filesystem tools.
+`make-fbimage` builds a Debian amd64 USB that boots on any amd64 machine.
+It compiles its own `mkewf`, `chckewf` and `blockdevsro` into
+`build/fbimage` on every run, with baseline `x86-64` flags, separate
+from `./make-bin.sh`. The binaries are marked for baseline amd64 so
+they start on Intel Celeron and older AMD.
+Pass `--download` to fetch Debian
 into `/var/cache/debootstrap` (or `-l`). Later runs reuse that cache.
+The builder checks that the Debian tree has the runtime packages
+(`python3`, `file`, `procps`, `util-linux`, `ntfs-3g`, and the rest)
+and installs any that are missing.
 
 ```
 sudo apt install debootstrap debian-archive-keyring parted dosfstools e2fsprogs ntfs-3g
